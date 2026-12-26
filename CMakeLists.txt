@@ -33,7 +33,14 @@ if(ENABLE_CUDA)
     target_compile_options(p2m_phase2_bench PRIVATE
         $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false -O3>
     )
+    add_executable(p2m_phase3_bench src/p2m_phase3_bench.cpp src/harmonic_dwg_cuda.cu)
+    target_compile_definitions(p2m_phase3_bench PRIVATE P2M_HAS_CUDA=1)
+    target_compile_options(p2m_phase3_bench PRIVATE
+        $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false -O3>
+    )
 else()
     add_executable(p2m_phase2_bench src/p2m_phase2_bench.cpp)
+    add_executable(p2m_phase3_bench src/p2m_phase3_bench.cpp)
 endif()
 target_link_libraries(p2m_phase2_bench PRIVATE p2m_headers)
+target_link_libraries(p2m_phase3_bench PRIVATE p2m_headers)

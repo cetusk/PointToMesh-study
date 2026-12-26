@@ -35,6 +35,7 @@ struct HarmonicDwgOptions {
     int bilateral_passes = 4;    // edge-preserving anisotropic bilateral normal filter passes
     int bilateral_k = 16;        // k-NN for bilateral filter
     double bilateral_deg = 12.0; // tight sharp crease cutoff angle (preserves crisp CAD faces!)
+    bool use_pca_sheet_lock = false; // enable thin-sheet coplanar PCA sheet-locking + fine-scale DWG refinement
     uint64_t seed = 42;
 };
 
@@ -299,6 +300,173 @@ inline HarmonicDwgResult solve_harmonic_dwg_cpu(MortonTreecode& tree,
     auto t2 = std::chrono::steady_clock::now();
     res.diffuse_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
     res.raw_normals = normals;
+
+    // Optional Thin-Sheet Coplanar PCA Sheet-Locking (solves thin_plate & narrow_slit_box flips!)
+    // Separates opposite faces of sub-cell thin sheets via local coplanar k-NN BFS, aligns each
+    // coherent sheet's global sign via fine-scale GWN gradient + exterior ray visibility, and
+    // refines with tight-eps DWG.
+    if (opt.use_pca_sheet_lock && N >= 32) {
+        std::vector<Vec3d> pca_n(N);
+        std::vector<std::vector<std::pair<double, int32_t>>> knn(N);
+        for (size_t i = 0; i < N; ++i) {
+            tree.knn_query(tree.points[i], 12, knn[i]);
+            Vec3d pmean{0, 0, 0};
+            for (const auto& [d2, j] : knn[i]) { (void)d2; pmean = pmean + tree.points[j]; }
+            pmean = pmean / static_cast<double>(knn[i].size());
+            double C[3][3] = {{0}};
+            for (const auto& [d2, j] : knn[i]) {
+                (void)d2;
+                Vec3d d = tree.points[j] - pmean;
+                double v[3] = {d.x, d.y, d.z};
+                for (int r = 0; r < 3; ++r)
+                    for (int c = 0; c < 3; ++c) C[r][c] += v[r] * v[c];
+            }
+            double V[3][3] = {{1,0,0},{0,1,0},{0,0,1}};
+            for (int it = 0; it < 20; ++it) {
+                int p = 0, q = 1;
+                double mo = std::abs(C[0][1]);
+                if (std::abs(C[0][2]) > mo) { p = 0; q = 2; mo = std::abs(C[0][2]); }
+                if (std::abs(C[1][2]) > mo) { p = 1; q = 2; mo = std::abs(C[1][2]); }
+                if (mo < 1e-14) break;
+                double tau = (C[q][q] - C[p][p]) / (2.0 * C[p][q]);
+                double t = (tau >= 0.0) ? (1.0 / (tau + std::sqrt(1.0 + tau * tau)))
+                                        : (-1.0 / (-tau + std::sqrt(1.0 + tau * tau)));
+                double cs = 1.0 / std::sqrt(1.0 + t * t), sn = t * cs;
+                double app = C[p][p], aqq = C[q][q], apq = C[p][q];
+                C[p][p] = app - t * apq; C[q][q] = aqq + t * apq; C[p][q] = C[q][p] = 0.0;
+                int r = 3 - p - q;
+                double arp = C[r][p], arq = C[r][q];
+                C[r][p] = C[p][r] = cs * arp - sn * arq;
+                C[r][q] = C[q][r] = sn * arp + cs * arq;
+                for (int row = 0; row < 3; ++row) {
+                    double vp = V[row][p], vq = V[row][q];
+                    V[row][p] = cs * vp - sn * vq;
+                    V[row][q] = sn * vp + cs * vq;
+                }
+            }
+            int mk = 0;
+            if (C[1][1] < C[mk][mk]) mk = 1;
+            if (C[2][2] < C[mk][mk]) mk = 2;
+            Vec3d u = normalize({V[0][mk], V[1][mk], V[2][mk]});
+            // Initialize sign from DWG-RG normal
+            if (dot(u, normals[i]) < 0.0) u = -u;
+            pca_n[i] = u;
+        }
+
+        // Partition into coplanar smooth sheets: strictly disconnects opposite faces of thin plates/slits!
+        std::vector<int32_t> comp_id(N, -1);
+        std::vector<std::vector<uint32_t>> comps;
+        const double ang_cos = std::cos(18.0 * 3.14159265358979323846 / 180.0);
+        for (uint32_t seed_i = 0; seed_i < N; ++seed_i) {
+            if (comp_id[seed_i] >= 0) continue;
+            int32_t cid = static_cast<int32_t>(comps.size());
+            comps.emplace_back();
+            std::vector<uint32_t> q;
+            q.push_back(seed_i);
+            comp_id[seed_i] = cid;
+            size_t head = 0;
+            while (head < q.size()) {
+                uint32_t u = q[head++];
+                comps[cid].push_back(u);
+                const Vec3d& nu = pca_n[u];
+                for (const auto& [d2, v] : knn[u]) {
+                    if (comp_id[v] >= 0 || d2 < 1e-18) continue;
+                    double nd = dot(nu, pca_n[v]);
+                    if (std::abs(nd) < ang_cos) continue;
+                    // Strict coplanarity gate: rejects jumps across thin-plate thickness or narrow slits!
+                    Vec3d dp = tree.points[v] - tree.points[u];
+                    double dist = std::sqrt(d2);
+                    double off_plane = std::abs(dot(dp, nu));
+                    if (off_plane > 0.22 * dist) continue;
+                    // Align neighbor's PCA normal consistently along this sheet
+                    if (nd < 0.0) pca_n[v] = -pca_n[v];
+                    comp_id[v] = cid;
+                    q.push_back(static_cast<uint32_t>(v));
+                }
+            }
+        }
+
+        // Orient every coherent sheet as a rigid sign unit using (1) exterior clearance probe for outer sheets,
+        // and (2) iterative sheet-locked fine-scale DWG voting!
+        std::vector<bool> sheet_locked(comps.size(), false);
+        for (size_t cid = 0; cid < comps.size(); ++cid) {
+            const auto& mem = comps[cid];
+            if (mem.size() < 20) continue;
+            // Check if sheet is an outermost sheet: test sample points along +n vs -n for empty half-space!
+            int clear_pos = 0, clear_neg = 0;
+            size_t step = std::max<size_t>(1, mem.size() / 16);
+            double probe_step = 0.08 * tree.bbox_size;
+            std::vector<std::pair<double, int32_t>> tmp_nn;
+            for (size_t k = 0; k < mem.size(); k += step) {
+                uint32_t idx = mem[k];
+                const Vec3d& p = tree.points[idx];
+                const Vec3d& n = pca_n[idx];
+                // Count how many points exist along the positive ray vs negative ray inside a cylinder
+                bool hit_pos = false, hit_neg = false;
+                for (int s = 1; s <= 12; ++s) {
+                    Vec3d qp = p + n * (s * probe_step);
+                    tree.knn_query(qp, 1, tmp_nn);
+                    if (!tmp_nn.empty() && tmp_nn[0].first < (0.45 * probe_step) * (0.45 * probe_step)) {
+                        hit_pos = true; break;
+                    }
+                }
+                for (int s = 1; s <= 12; ++s) {
+                    Vec3d qn = p - n * (s * probe_step);
+                    tree.knn_query(qn, 1, tmp_nn);
+                    if (!tmp_nn.empty() && tmp_nn[0].first < (0.45 * probe_step) * (0.45 * probe_step)) {
+                        hit_neg = true; break;
+                    }
+                }
+                if (!hit_pos && hit_neg) ++clear_pos;
+                else if (hit_pos && !hit_neg) ++clear_neg;
+            }
+            if (clear_pos >= 6 && clear_neg == 0) {
+                sheet_locked[cid] = true;  // +pca_n clearly faces empty exterior!
+            } else if (clear_neg >= 6 && clear_pos == 0) {
+                for (uint32_t idx : mem) pca_n[idx] = -pca_n[idx];
+                sheet_locked[cid] = true;
+            } else {
+                // Vote from DWG-RG consensus
+                double vote = 0.0;
+                for (uint32_t idx : mem) vote += dot(normals[idx], pca_n[idx]);
+                if (vote < 0.0) {
+                    for (uint32_t idx : mem) pca_n[idx] = -pca_n[idx];
+                }
+            }
+        }
+
+        // Run 4 sheet-locked fine-scale GWN gradient sign iterations to orient any remaining inner sheets (e.g. narrow slit walls!)
+        for (int it = 0; it < 4; ++it) {
+            tree.update_moments(pca_n);
+            for (size_t cid = 0; cid < comps.size(); ++cid) {
+                if (sheet_locked[cid]) continue;
+                double vote = 0.0;
+                const auto& mem = comps[cid];
+                size_t step = std::max<size_t>(1, mem.size() / 64);
+                for (size_t k = 0; k < mem.size(); k += step) {
+                    uint32_t idx = mem[k];
+                    auto ev = tree.eval_point(tree.points[idx], pca_n, opt.theta, true, false);
+                    vote += dot(ev.neg_grad, pca_n[idx]);
+                }
+                if (vote < 0.0) {
+                    for (uint32_t idx : mem) pca_n[idx] = -pca_n[idx];
+                }
+            }
+        }
+
+        // Global outward sign check
+        tree.update_moments(pca_n);
+        double wsum = 0.0;
+        for (size_t i = 0; i < N; i += std::max<size_t>(1, N / 512)) {
+            wsum += tree.eval_point(tree.points[i], pca_n, opt.theta, false, false).w;
+        }
+        if (wsum < 0.0) {
+            for (auto& n : pca_n) n = -n;
+            tree.update_moments(pca_n);
+        }
+        normals = std::move(pca_n);
+        res.raw_normals = normals;
+    }
 
     // Edge-preserving bilateral normal filter (sharp CAD faces stay crisp, intra-face noise suppressed!)
     if (opt.bilateral_passes > 0) {

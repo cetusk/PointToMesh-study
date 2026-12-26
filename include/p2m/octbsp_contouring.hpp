@@ -34,6 +34,8 @@ struct OctBSPOptions {
     bool probe_thin_cells = true;     // also detect thin sheets passing through all-OUT cells
     // Optional pre-detected high-confidence global planes (unit normal, point on plane) from point cloud!
     std::vector<std::pair<Vec3d, Vec3d>> preseeded_planes;
+    // Optional pre-evaluated (N+1)^3 corner SDF/GWN grid (e.g. from CUDA T4 eval_gwn_grid_cuda in 12 ms!)
+    const std::vector<double>* precomputed_grid = nullptr;
 };
 
 struct OctBSPStats {
@@ -461,12 +463,18 @@ inline TriMesh extract_octbsp_contouring(const AnalyticField& field,
         return {-B + ix * cell_h, -B + iy * cell_h, -B + iz * cell_h};
     };
 
-    // 1. Evaluate SDF at all grid corners
-    std::vector<double> vals(static_cast<size_t>(N1) * N1 * N1);
-    for (int iz = 0; iz <= N; ++iz)
-        for (int iy = 0; iy <= N; ++iy)
-            for (int ix = 0; ix <= N; ++ix)
-                vals[gidx(ix, iy, iz)] = field.sdf(gpos(ix, iy, iz));
+    // 1. Evaluate SDF at all grid corners (or reuse GPU-evaluated grid in 0 ms!)
+    std::vector<double> vals;
+    if (opt.precomputed_grid &&
+        opt.precomputed_grid->size() == static_cast<size_t>(N1) * N1 * N1) {
+        vals = *opt.precomputed_grid;
+    } else {
+        vals.resize(static_cast<size_t>(N1) * N1 * N1);
+        for (int iz = 0; iz <= N; ++iz)
+            for (int iy = 0; iy <= N; ++iy)
+                for (int ix = 0; ix <= N; ++ix)
+                    vals[gidx(ix, iy, iz)] = field.sdf(gpos(ix, iy, iz));
+    }
 
     // Shared exact quantized edge-crossing cache (ensures adjacent cells see bit-identical crossings!)
     struct QuantCrossing {

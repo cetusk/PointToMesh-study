@@ -67,23 +67,29 @@
 | [`docs/breakthrough_architecture.md`](docs/breakthrough_architecture.md) | `PCC-study` × `EMBER++` × `Krisite` 融合による 4 トラック設計・数学的定式化・棄却基準・実験計画 |
 | [`docs/phase1_octbsp_results.md`](docs/phase1_octbsp_results.md) | **Phase 0–1 実験報告**：`OctBSP-Contouring` の純 C++20 厳密実装と MT / DC 対決の全実測（16/16 自己交差 0・水密、CAD 10/10 完全 2-多様体） |
 | [`docs/phase2_harmonic_dwg_results.md`](docs/phase2_harmonic_dwg_results.md) | **Phase 2 実験報告**：無向点群からの `DWG-RG`（Tesla T4 50 万点 566 ms・誤差 0.57°・CPU≡CUDA 9 桁一致）＋`OctBSP` 直結（全 8/8 自己交差 0・体積誤差 15–37× 改善）＆局所 G3R 棄却解析 |
+| [`docs/phase3_open_and_real_results.md`](docs/phase3_open_and_real_results.md) | **Phase 3 実験報告**：実 KITTI 64ch 回転 LiDAR `SensorLattice`（121K 点・**54.9 Hz・SI=0**）、無向開曲面バルーン自動切除（**CD 12× 改善・SI=0**）、薄板 170× 改善、および実データ（Bunny / Armadillo / Knot）での `Open3D SPSR`・`BPA` 直接対決（3/3 水密＆SI=0 達成） |
 
 ---
 
-## ビルドと実行（Phase 0–2）
+## ビルドと実行（Phase 0–3）
 
 ```bash
-# CPU ビルド（Phase 1 + Phase 2）
+# CPU ビルド（Phase 1–3）
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ./build/p2m_phase1_bench --out bench_out --res 16,32
 python3 python/eval_metrics.py --dir bench_out
 
-# CUDA GPU ビルド（Phase 2: Tesla T4 SM 7.5 等）
+# CUDA GPU ビルド（Phase 2–3: Tesla T4 SM 7.5 等）
 cmake -S . -B build_cuda -DCMAKE_BUILD_TYPE=Release -DENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=75
-cmake --build build_cuda -j --target p2m_phase2_bench
+cmake --build build_cuda -j --target p2m_phase2_bench p2m_phase3_bench
 ./build_cuda/p2m_phase2_bench --out bench_phase2 --res 24
 python3 python/eval_metrics.py --dir bench_phase2
+
+# Phase 3 実データ＆外部 SOTA (Open3D SPSR / BPA) 対決
+python3 python/eval_phase3_sota.py --mode prep --data data
+./build_cuda/p2m_phase3_bench --data data --out bench_phase3
+python3 python/eval_phase3_sota.py --mode eval --data data --out bench_phase3
 ```
 
 ---

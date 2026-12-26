@@ -65,6 +65,18 @@
 |---|---|
 | [`docs/sota_survey_2026.md`](docs/sota_survey_2026.md) | 2022–2026 年の点群→メッシュ SOTA 全 6 パラダイム網羅調査・比較表・ベンチマーク仕様 |
 | [`docs/breakthrough_architecture.md`](docs/breakthrough_architecture.md) | `PCC-study` × `EMBER++` × `Krisite` 融合による 4 トラック設計・数学的定式化・棄却基準・実験計画 |
+| [`docs/phase1_octbsp_results.md`](docs/phase1_octbsp_results.md) | **Phase 0–1 実験報告**：`OctBSP-Contouring` の純 C++20 厳密実装と MT / DC 対決の全実測（16/16 自己交差 0・水密、CAD 10/10 完全 2-多様体） |
+
+---
+
+## ビルドと実行（Phase 0–1）
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+./build/p2m_phase1_bench --out bench_out --res 16,32
+python3 python/eval_metrics.py --dir bench_out
+```
 
 ---
 

@@ -1,0 +1,597 @@
+// Copyright 2026 PointToMesh-study contributors
+// Licensed under the Apache License, Version 2.0
+#pragma once
+
+#include "field.hpp"
+#include "morton_treecode.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <random>
+#include <unordered_map>
+#include <vector>
+
+namespace p2m {
+
+enum class DwgMode : uint8_t {
+    DwgFlat = 0,     // Standard DWG: random init + Jacobi -grad w diffusion
+    DwgRG = 1,       // Coarse-to-fine Morton-octree RG-Prolongation + Jacobi diffusion
+    HarmonicDwg = 2  // DWG-RG + Local Green's 3rd Identity {1,x,y,z} nullspace damping
+};
+
+struct HarmonicDwgOptions {
+    DwgMode mode = DwgMode::DwgRG;
+    int fine_iters = 15;         // Jacobi iterations at full resolution
+    int coarse_iters = 25;       // Jacobi iterations per coarse RG level
+    int rg_depth_start = 2;      // Start at depth 2 (~16-40 superpoints -> zero Ising domain walls!)
+    int rg_depth_end = 5;        // Last coarse depth before full resolution
+    double theta = 0.5;          // Barnes-Hut opening angle
+    double damping = 0.25;       // Jacobi blend lambda in (1-lambda)*g_hat + lambda*n_old
+    double g3r_beta = 0.15;      // Local Green-3rd damping weight (HarmonicDwg mode)
+    int k_area = 8;              // k-NN for area/eps estimation
+    double eps_mult = 1.05;      // tighter mollification radius preserves thin plates & narrow slits!
+    int bilateral_passes = 4;    // edge-preserving anisotropic bilateral normal filter passes
+    int bilateral_k = 16;        // k-NN for bilateral filter
+    double bilateral_deg = 12.0; // tight sharp crease cutoff angle (preserves crisp CAD faces!)
+    uint64_t seed = 42;
+};
+
+struct HarmonicDwgResult {
+    std::vector<Vec3d> normals;      // Converged outward normals in Morton-sorted order
+    std::vector<Vec3d> raw_normals;  // Pre-bilateral normals (for raw orientation ablation)
+    double w_iso = 0.5;              // Estimated winding iso-value (median w(p_i))
+    double build_ms = 0.0;
+    double diffuse_ms = 0.0;
+    double filter_ms = 0.0;
+    int total_fine_iters = 0;
+};
+
+// Deterministic pseudo-random unit normal initializer
+inline std::vector<Vec3d> init_random_normals(size_t N, uint64_t seed) {
+    std::mt19937_64 rng(seed);
+    std::normal_distribution<double> nd(0.0, 1.0);
+    std::vector<Vec3d> nrm(N);
+    for (size_t i = 0; i < N; ++i) {
+        Vec3d v{nd(rng), nd(rng), nd(rng)};
+        double l = norm(v);
+        nrm[i] = (l > 1e-12) ? (v / l) : Vec3d{1.0, 0.0, 0.0};
+    }
+    return nrm;
+}
+
+// Run DWG / Harmonic-DWG Jacobi iterations on a MortonTreecode (CPU reference implementation)
+inline double run_dwg_jacobi_cpu(MortonTreecode& tree,
+                                 std::vector<Vec3d>& normals,
+                                 int iters, double theta, double damping,
+                                 bool use_g3r, double g3r_beta) {
+    const size_t N = tree.points.size();
+    std::vector<Vec3d> next_n(N);
+    std::vector<double> w_vals(N, 0.0);
+
+    for (int it = 0; it < iters; ++it) {
+        tree.update_moments(normals);
+        double w_sum = 0.0;
+        for (size_t i = 0; i < N; ++i) {
+            auto ev = tree.eval_point(tree.points[i], normals, theta, true, use_g3r);
+            w_vals[i] = ev.w;
+            w_sum += ev.w;
+            Vec3d g = ev.neg_grad;
+            if (use_g3r) {
+                // Subtract damped tangential Green's 3rd identity residual projected orthogonal to g_hat
+                Vec3d ghat = normalize(g);
+                Vec3d r_tan = ev.g3_res - ghat * dot(ev.g3_res, ghat);
+                double gmag = norm(g);
+                if (gmag > 1e-12) {
+                    // Scale r_tan relative to gmag via inverse local radius (1 / bbox_size)
+                    Vec3d target = normalize(ghat - r_tan * (g3r_beta / std::max(tree.bbox_size, 1e-6)));
+                    next_n[i] = normalize(target * (1.0 - damping) + normals[i] * damping);
+                } else {
+                    next_n[i] = normals[i];
+                }
+            } else {
+                Vec3d ghat = normalize(g);
+                if (norm(ghat) > 0.5) {
+                    next_n[i] = normalize(ghat * (1.0 - damping) + normals[i] * damping);
+                } else {
+                    next_n[i] = normals[i];
+                }
+            }
+        }
+        normals.swap(next_n);
+        // Ensure global outward orientation: closed surfaces have mean w(p_i) ~= +0.5 (> 0)
+        if (it == iters - 1 && w_sum < 0.0) {
+            for (auto& n : normals) n = -n;
+            for (auto& w : w_vals) w = -w;
+        }
+    }
+
+    // Re-evaluate final median iso-value w_iso
+    tree.update_moments(normals);
+    double w_sum = 0.0;
+    for (size_t i = 0; i < N; ++i) {
+        w_vals[i] = tree.eval_point(tree.points[i], normals, theta, false, false).w;
+        w_sum += w_vals[i];
+    }
+    if (w_sum < 0.0) {
+        for (auto& n : normals) n = -n;
+        for (auto& w : w_vals) w = -w;
+        tree.update_moments(normals);
+    }
+    std::nth_element(w_vals.begin(), w_vals.begin() + static_cast<std::ptrdiff_t>(N / 2), w_vals.end());
+    return w_vals[N / 2];
+}
+
+// Edge-preserving anisotropic bilateral normal filter + sharp-edge normal un-rounding.
+// Uses tight range kernel (sigma_r ~ 12 deg) so flat/smooth patches are denoised without
+// bleeding rounded corner normals across CAD creases.
+inline void bilateral_filter_normals(const MortonTreecode& tree,
+                                     std::vector<Vec3d>& normals,
+                                     int passes, int k_nbr, double cutoff_deg) {
+    if (passes <= 0 || tree.points.empty()) return;
+    const size_t N = tree.points.size();
+    const double sigma_r = 1.0 - std::cos(cutoff_deg * 3.14159265358979323846 / 180.0);
+    const double inv_2sr2 = 0.5 / std::max(sigma_r * sigma_r, 1e-8);
+    const double hard_cos = std::cos(std::min(cutoff_deg * 2.5, 45.0) * 3.14159265358979323846 / 180.0);
+
+    // Precompute k-NN once
+    std::vector<std::vector<std::pair<double, int32_t>>> knn(N);
+    for (size_t i = 0; i < N; ++i) {
+        tree.knn_query(tree.points[i], k_nbr, knn[i]);
+    }
+
+    // Measure local normal consistency (flat interior points have high consistency, crease points low)
+    std::vector<double> flatness(N, 1.0);
+    for (size_t i = 0; i < N; ++i) {
+        const auto& nbrs = knn[i];
+        double s = 0.0;
+        for (const auto& [d2, j] : nbrs) {
+            (void)d2;
+            s += std::max(0.0, dot(normals[i], normals[j]));
+        }
+        flatness[i] = (nbrs.empty()) ? 1.0 : (s / static_cast<double>(nbrs.size()));
+    }
+
+    std::vector<Vec3d> next_n(N);
+    for (int pass = 0; pass < passes; ++pass) {
+        for (size_t i = 0; i < N; ++i) {
+            const auto& nbrs = knn[i];
+            if (nbrs.size() <= 1) { next_n[i] = normals[i]; continue; }
+            double sigma_s2 = std::max(nbrs.back().first * 0.5, 1e-12);
+            double inv_2ss2 = 0.5 / sigma_s2;
+            Vec3d acc{0, 0, 0};
+            const Vec3d& ni = normals[i];
+            for (const auto& [d2, j] : nbrs) {
+                double nd = dot(ni, normals[j]);
+                if (nd < hard_cos) continue;
+                double diff = 1.0 - nd;
+                // Weight flatter (non-crease) neighbors slightly higher to un-round crease fringes!
+                double fw = 0.25 + 0.75 * std::pow(flatness[j], 4.0);
+                double w = fw * std::exp(-d2 * inv_2ss2) * std::exp(-(diff * diff) * inv_2sr2);
+                acc = acc + normals[j] * w;
+            }
+            Vec3d out = normalize(acc);
+            next_n[i] = (norm(out) > 0.5) ? out : ni;
+        }
+        normals.swap(next_n);
+    }
+}
+
+// Extract coarse superpoint cloud from octree nodes at target depth for RG-Prolongation
+inline void extract_rg_superpoints(const MortonTreecode& fine_tree, int target_depth,
+                                   std::vector<Vec3d>& super_pts,
+                                   std::vector<double>& super_areas,
+                                   std::vector<double>& super_eps,
+                                   std::vector<int32_t>& fine_to_super) {
+    super_pts.clear();
+    super_areas.clear();
+    super_eps.clear();
+    fine_to_super.assign(fine_tree.points.size(), 0);
+    constexpr double PI = 3.14159265358979323846;
+
+    for (const auto& nd : fine_tree.nodes) {
+        if (nd.depth == target_depth || (nd.is_leaf && nd.depth < target_depth)) {
+            int32_t sid = static_cast<int32_t>(super_pts.size());
+            Vec3d psum{0, 0, 0};
+            double asum = 0.0;
+            for (int32_t i = nd.start; i < nd.start + nd.count; ++i) {
+                double a = fine_tree.areas[i];
+                psum = psum + fine_tree.points[i] * a;
+                asum += a;
+                fine_to_super[i] = sid;
+            }
+            Vec3d centroid = (asum > 1e-18) ? (psum / asum) : Vec3d{nd.bx, nd.by, nd.bz};
+            super_pts.push_back(centroid);
+            super_areas.push_back(asum);
+            super_eps.push_back(std::max(1.6 * std::sqrt(asum / PI), nd.half_size * 0.75));
+        }
+    }
+}
+
+// Full CPU Harmonic-DWG pipeline: raw unoriented points -> globally oriented & filtered normals + GWN field
+inline HarmonicDwgResult solve_harmonic_dwg_cpu(MortonTreecode& tree,
+                                                const std::vector<Vec3d>& raw_pts,
+                                                const HarmonicDwgOptions& opt = {}) {
+    HarmonicDwgResult res;
+    auto t0 = std::chrono::steady_clock::now();
+    tree.build(raw_pts);
+    tree.estimate_areas_and_eps(opt.k_area, opt.eps_mult);
+    auto t1 = std::chrono::steady_clock::now();
+    res.build_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+    const size_t N = tree.points.size();
+    std::vector<Vec3d> normals;
+    const bool use_g3r = (opt.mode == DwgMode::HarmonicDwg);
+
+    if (opt.mode == DwgMode::DwgFlat) {
+        normals = init_random_normals(N, opt.seed);
+        res.w_iso = run_dwg_jacobi_cpu(tree, normals, opt.fine_iters, opt.theta, opt.damping, false, 0.0);
+        res.total_fine_iters = opt.fine_iters;
+    } else {
+        // Coarse-to-Fine RG-Prolongation!
+        std::vector<Vec3d> prev_super_n;
+        std::vector<int32_t> prev_map;
+        for (int d = opt.rg_depth_start; d <= opt.rg_depth_end; ++d) {
+            std::vector<Vec3d> sp;
+            std::vector<double> sa, se;
+            std::vector<int32_t> f2s;
+            extract_rg_superpoints(tree, d, sp, sa, se, f2s);
+            if (sp.size() >= N || sp.size() < 16) continue;
+
+            MortonTreecode ctree;
+            ctree.build(sp, 8, 10);
+            // Map superpoint areas/eps in sorted order
+            ctree.areas.resize(sp.size());
+            ctree.eps.resize(sp.size());
+            for (size_t i = 0; i < sp.size(); ++i) {
+                uint32_t oi = ctree.orig_indices[i];
+                ctree.areas[i] = sa[oi];
+                ctree.eps[i] = se[oi];
+            }
+
+            std::vector<Vec3d> cn;
+            if (prev_super_n.empty()) {
+                // Global outward-centroid symmetry breaking at coarsest RG depth (depth 2: ~16-40 superpoints)!
+                // Eliminates opposite-sign Ising domain walls on cylinders, thin plates, and narrow slits!
+                Vec3d gcen{0, 0, 0};
+                double garea = 0.0;
+                for (size_t i = 0; i < sp.size(); ++i) {
+                    gcen = gcen + sp[i] * sa[i];
+                    garea += sa[i];
+                }
+                if (garea > 1e-18) gcen = gcen / garea;
+                cn.resize(sp.size());
+                for (size_t i = 0; i < sp.size(); ++i) {
+                    Vec3d radial = normalize(ctree.points[i] - gcen);
+                    cn[i] = (norm(radial) > 0.5) ? radial : Vec3d{1, 0, 0};
+                }
+            } else {
+                // Prolongate from previous coarser depth via fine_to_super index correspondence
+                std::vector<Vec3d> accum(sp.size(), {0, 0, 0});
+                for (size_t fi = 0; fi < N; ++fi) {
+                    accum[f2s[fi]] = accum[f2s[fi]] + prev_super_n[prev_map[fi]];
+                }
+                cn.resize(sp.size());
+                for (size_t i = 0; i < sp.size(); ++i) {
+                    Vec3d v = normalize(accum[ctree.orig_indices[i]]);
+                    cn[i] = (norm(v) > 0.5) ? v : Vec3d{1, 0, 0};
+                }
+            }
+            run_dwg_jacobi_cpu(ctree, cn, opt.coarse_iters, opt.theta, opt.damping, use_g3r, opt.g3r_beta);
+
+            // Unsort cn back to superpoint ID order
+            prev_super_n.assign(sp.size(), {1, 0, 0});
+            for (size_t i = 0; i < sp.size(); ++i) prev_super_n[ctree.orig_indices[i]] = cn[i];
+            prev_map = std::move(f2s);
+        }
+
+        if (!prev_super_n.empty()) {
+            normals.resize(N);
+            for (size_t i = 0; i < N; ++i) normals[i] = prev_super_n[prev_map[i]];
+        } else {
+            normals = init_random_normals(N, opt.seed);
+        }
+        res.w_iso = run_dwg_jacobi_cpu(tree, normals, opt.fine_iters, opt.theta, opt.damping, use_g3r, opt.g3r_beta);
+        res.total_fine_iters = opt.fine_iters;
+    }
+
+    auto t2 = std::chrono::steady_clock::now();
+    res.diffuse_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
+    res.raw_normals = normals;
+
+    // Edge-preserving bilateral normal filter (sharp CAD faces stay crisp, intra-face noise suppressed!)
+    if (opt.bilateral_passes > 0) {
+        bilateral_filter_normals(tree, normals, opt.bilateral_passes, opt.bilateral_k, opt.bilateral_deg);
+        tree.update_moments(normals);
+        // Refresh w_iso after filtering
+        std::vector<double> ws(N);
+        for (size_t i = 0; i < N; ++i) {
+            ws[i] = tree.eval_point(tree.points[i], normals, opt.theta, false, false).w;
+        }
+        std::nth_element(ws.begin(), ws.begin() + static_cast<std::ptrdiff_t>(N / 2), ws.end());
+        res.w_iso = ws[N / 2];
+    }
+    auto t3 = std::chrono::steady_clock::now();
+    res.filter_ms = std::chrono::duration<double, std::milli>(t3 - t2).count();
+    res.normals = std::move(normals);
+    return res;
+}
+
+// Detect high-confidence dominant planar faces directly from the oriented point cloud
+// via normal-binned region consensus + exact least-squares PCA plane refit.
+// Organic curved surfaces (e.g. torus) naturally fail the tight inlier RMS gate -> 0 planes returned!
+inline std::vector<std::pair<Vec3d, Vec3d>>
+detect_dominant_planes_from_cloud(const MortonTreecode& tree,
+                                  const std::vector<Vec3d>& normals,
+                                  double cell_h,
+                                  double min_support_frac = 0.015,
+                                  double max_inlier_rms_frac = 0.12) {
+    const size_t N = tree.points.size();
+    std::vector<std::pair<Vec3d, Vec3d>> result;
+    if (N < 100) return result;
+    const size_t min_pts = std::max<size_t>(40, static_cast<size_t>(N * min_support_frac));
+    const double ang_cos = std::cos(8.0 * 3.14159265358979323846 / 180.0);
+    const double dist_tol = 0.25 * cell_h;
+
+    // 1. Histogram points into coarse normal direction buckets (10-deg bins on unit sphere)
+    struct Bucket {
+        std::vector<uint32_t> idxs;
+        Vec3d nsum{0, 0, 0};
+    };
+    std::unordered_map<uint64_t, Bucket> nbins;
+    for (uint32_t i = 0; i < N; ++i) {
+        int bx = static_cast<int>(std::floor(normals[i].x * 8.0));
+        int by = static_cast<int>(std::floor(normals[i].y * 8.0));
+        int bz = static_cast<int>(std::floor(normals[i].z * 8.0));
+        uint64_t k = (static_cast<uint64_t>(bx + 16) << 16)
+                   | (static_cast<uint64_t>(by + 16) << 8)
+                   |  static_cast<uint64_t>(bz + 16);
+        auto& b = nbins[k];
+        b.idxs.push_back(i);
+        b.nsum = b.nsum + normals[i];
+    }
+
+    // Sort candidate normal directions by population descending
+    std::vector<std::pair<size_t, Vec3d>> cand_dirs;
+    for (const auto& [k, b] : nbins) {
+        if (b.idxs.size() >= min_pts / 2) {
+            cand_dirs.push_back({b.idxs.size(), normalize(b.nsum)});
+        }
+    }
+    std::sort(cand_dirs.begin(), cand_dirs.end(), [](const auto& a, const auto& b) {
+        return a.first > b.first;
+    });
+
+    // Deduplicate candidate normal directions within 12 deg
+    std::vector<Vec3d> unique_dirs;
+    const double merge_cos = std::cos(12.0 * 3.14159265358979323846 / 180.0);
+    for (const auto& [cnt, dir] : cand_dirs) {
+        bool dup = false;
+        for (const auto& u : unique_dirs) {
+            if (dot(u, dir) > merge_cos) { dup = true; break; }
+        }
+        if (!dup) unique_dirs.push_back(dir);
+        if (unique_dirs.size() >= 32) break;
+    }
+
+    // 2. For each dominant normal direction, find distinct offset peaks (handles parallel opposite/stepped faces!)
+    for (const Vec3d& dir : unique_dirs) {
+        std::vector<std::pair<double, uint32_t>> proj;
+        for (uint32_t i = 0; i < N; ++i) {
+            if (dot(normals[i], dir) >= ang_cos) {
+                proj.push_back({dot(tree.points[i], dir), i});
+            }
+        }
+        if (proj.size() < min_pts) continue;
+        std::sort(proj.begin(), proj.end());
+
+        // Cluster 1D projections into tight offset slabs
+        size_t start = 0;
+        while (start < proj.size()) {
+            size_t end = start + 1;
+            while (end < proj.size() && (proj[end].first - proj[end - 1].first) < 0.20 * cell_h) {
+                ++end;
+            }
+            if (end - start >= min_pts) {
+                // Compute median offset and collect strict inliers within dist_tol
+                double med_d = proj[(start + end) / 2].first;
+                std::vector<uint32_t> inliers;
+                Vec3d pmean{0, 0, 0}, nmean{0, 0, 0};
+                for (size_t k = start; k < end; ++k) {
+                    if (std::abs(proj[k].first - med_d) <= dist_tol) {
+                        uint32_t id = proj[k].second;
+                        inliers.push_back(id);
+                        pmean = pmean + tree.points[id];
+                        nmean = nmean + normals[id];
+                    }
+                }
+                if (inliers.size() >= min_pts) {
+                    pmean = pmean / static_cast<double>(inliers.size());
+                    // Exact least-squares PCA normal via smallest eigenvector of covariance matrix!
+                    double C[3][3] = {{0}};
+                    for (uint32_t id : inliers) {
+                        Vec3d d = tree.points[id] - pmean;
+                        double v[3] = {d.x, d.y, d.z};
+                        for (int r = 0; r < 3; ++r)
+                            for (int c = 0; c < 3; ++c)
+                                C[r][c] += v[r] * v[c];
+                    }
+                    // Use Jacobi 3x3 eigensolver (reused inline)
+                    double V[3][3] = {{1,0,0},{0,1,0},{0,0,1}};
+                    for (int it = 0; it < 24; ++it) {
+                        int p = 0, q = 1;
+                        double mo = std::abs(C[0][1]);
+                        if (std::abs(C[0][2]) > mo) { p = 0; q = 2; mo = std::abs(C[0][2]); }
+                        if (std::abs(C[1][2]) > mo) { p = 1; q = 2; mo = std::abs(C[1][2]); }
+                        if (mo < 1e-14) break;
+                        double tau = (C[q][q] - C[p][p]) / (2.0 * C[p][q]);
+                        double t = (tau >= 0.0) ? (1.0 / (tau + std::sqrt(1.0 + tau * tau)))
+                                                : (-1.0 / (-tau + std::sqrt(1.0 + tau * tau)));
+                        double cs = 1.0 / std::sqrt(1.0 + t * t), sn = t * cs;
+                        double app = C[p][p], aqq = C[q][q], apq = C[p][q];
+                        C[p][p] = app - t * apq; C[q][q] = aqq + t * apq; C[p][q] = C[q][p] = 0.0;
+                        int r = 3 - p - q;
+                        double arp = C[r][p], arq = C[r][q];
+                        C[r][p] = C[p][r] = cs * arp - sn * arq;
+                        C[r][q] = C[q][r] = sn * arp + cs * arq;
+                        for (int row = 0; row < 3; ++row) {
+                            double vp = V[row][p], vq = V[row][q];
+                            V[row][p] = cs * vp - sn * vq;
+                            V[row][q] = sn * vp + cs * vq;
+                        }
+                    }
+                    int min_k = 0;
+                    if (C[1][1] < C[min_k][min_k]) min_k = 1;
+                    if (C[2][2] < C[min_k][min_k]) min_k = 2;
+                    Vec3d pca_n = normalize({V[0][min_k], V[1][min_k], V[2][min_k]});
+                    if (dot(pca_n, nmean) < 0.0) pca_n = -pca_n;
+                    // Verify tight planar RMS (rejects curved surfaces like torus/cylinder side walls!)
+                    double rms = std::sqrt(std::max(0.0, C[min_k][min_k]) / static_cast<double>(inliers.size()));
+                    double max_ev = std::max({C[0][0], C[1][1], C[2][2], 1e-12});
+                    double planarity_ratio = std::sqrt(std::max(0.0, C[min_k][min_k]) / max_ev);
+                    if (rms <= max_inlier_rms_frac * cell_h && planarity_ratio < 0.04) {
+                        result.push_back({pca_n, pmean});
+                    }
+                }
+            }
+            start = end;
+        }
+    }
+    return result;
+}
+
+// Adapter exposing a reconstructed unoriented-point GWN field as an AnalyticField
+// so MT, DC, and OctBSP-Contouring can extract directly from raw unoriented point clouds!
+struct PointCloudGwnField : AnalyticField {
+    std::string field_name;
+    const MortonTreecode* tree = nullptr;
+    const std::vector<Vec3d>* normals = nullptr;
+    double w_iso = 0.5;
+    double theta = 0.5;
+    double gt_vol = 1.0;
+    int exp_chi = 2;
+    bool sharp_flag = true;
+    int normal_knn = 5;
+
+    std::string name() const override { return field_name; }
+
+    // Negative inside (w > w_iso), positive outside (w < w_iso)
+    double sdf(const Vec3d& p) const override {
+        auto ev = tree->eval_point(p, *normals, theta, false, false);
+        return w_iso - ev.w;
+    }
+
+    // Edge-preserving Hermite normal at surface crossing p:
+    // Finds the dominant low-curvature face cluster among k nearest points (avoiding crease-blurred points!)
+    Vec3d normal(const Vec3d& p) const override {
+        std::vector<std::pair<double, int32_t>> nbrs;
+        tree->knn_query(p, std::max(normal_knn, 9), nbrs);
+        if (nbrs.empty()) return {1, 0, 0};
+        // Pick the neighbor whose normal has the highest tight agreement with other neighbors (mode normal!)
+        // weighted by inverse distance so we stay on the exact face containing p.
+        double best_score = -1.0;
+        int best_k = 0;
+        const size_t m = nbrs.size();
+        for (size_t a = 0; a < std::min<size_t>(m, 5); ++a) {
+            const Vec3d& na = (*normals)[nbrs[a].second];
+            double sc = 0.0;
+            for (size_t b = 0; b < m; ++b) {
+                double d = dot(na, (*normals)[nbrs[b].second]);
+                if (d > 0.96) sc += d / (std::sqrt(nbrs[b].first) + 1e-4);
+            }
+            // Slight preference for closest point
+            sc /= (std::sqrt(nbrs[a].first) + 1e-3);
+            if (sc > best_score) { best_score = sc; best_k = static_cast<int>(a); }
+        }
+        const Vec3d& n0 = (*normals)[nbrs[best_k].second];
+        Vec3d acc{0, 0, 0};
+        for (const auto& [d2, idx] : nbrs) {
+            const Vec3d& nj = (*normals)[idx];
+            if (dot(n0, nj) > 0.94) {  // within ~20 deg -> same CAD face!
+                double w = 1.0 / (d2 + 1e-8);
+                acc = acc + nj * w;
+            }
+        }
+        Vec3d out = normalize(acc);
+        return (norm(out) > 0.5) ? out : n0;
+    }
+
+    // Fewer bisection steps needed for smooth GWN field, plus slight tangent-plane projection
+    // onto the nearest raw surface points when on a sharp planar face!
+    HermiteSample edge_crossing(const Vec3d& a, const Vec3d& b, double fa, double /*fb*/) const override {
+        double lo = 0.0, hi = 1.0;
+        double flo = fa;
+        for (int it = 0; it < 16; ++it) {
+            double mid = 0.5 * (lo + hi);
+            Vec3d pm = a + (b - a) * mid;
+            double fm = sdf(pm);
+            if ((flo < 0.0 && fm < 0.0) || (flo >= 0.0 && fm >= 0.0)) {
+                lo = mid; flo = fm;
+            } else {
+                hi = mid;
+            }
+        }
+        Vec3d p = a + (b - a) * (0.5 * (lo + hi));
+        Vec3d n = normal(p);
+        // If nearby points strongly agree on plane (n, q_bar), snap p onto segment (a,b) \cap plane
+        // to eliminate GWN mollification shrinkage near sharp edges!
+        std::vector<std::pair<double, int32_t>> nbrs;
+        tree->knn_query(p, 10, nbrs);
+        Vec3d psum{0, 0, 0};
+        double wsum = 0.0;
+        int cnt = 0;
+        for (const auto& [d2, idx] : nbrs) {
+            if (dot(n, (*normals)[idx]) > 0.96) {
+                double w = 1.0 / (d2 + 1e-6);
+                psum = psum + tree->points[idx] * w;
+                wsum += w;
+                ++cnt;
+            }
+        }
+        if (cnt >= 4 && wsum > 0.0) {
+            Vec3d qbar = psum / wsum;
+            Vec3d ab = b - a;
+            double denom = dot(n, ab);
+            if (std::abs(denom) > 0.15 * norm(ab)) {
+                double t_pl = dot(n, qbar - a) / denom;
+                if (t_pl > 0.01 && t_pl < 0.99) {
+                    Vec3d p_snap = a + ab * t_pl;
+                    // Only accept snap if close to the GWN crossing (within 0.35 * edge length)
+                    if (norm(p_snap - p) < 0.35 * norm(ab)) {
+                        p = p_snap;
+                    }
+                }
+            }
+        }
+        return {p, n};
+    }
+
+    double exact_volume() const override { return gt_vol; }
+    int expected_euler_chi() const override { return exp_chi; }
+    bool has_sharp_features() const override { return sharp_flag; }
+    void sample_ground_truth(std::vector<HermiteSample>&, std::vector<Vec3d>&) const override {}
+};
+
+// CUDA GPU interface (implemented in src/harmonic_dwg_cuda.cu when compiled with ENABLE_CUDA)
+#ifdef P2M_HAS_CUDA
+struct CudaDwgTiming {
+    double upload_ms = 0.0;
+    double diffuse_kernel_ms = 0.0;
+    double grid_eval_ms = 0.0;
+};
+double run_dwg_jacobi_cuda(MortonTreecode& tree,
+                           std::vector<Vec3d>& normals,
+                           int iters, double theta, double damping,
+                           bool use_g3r, double g3r_beta,
+                           CudaDwgTiming* timing = nullptr,
+                           bool use_fp32 = false);
+void eval_gwn_grid_cuda(const MortonTreecode& tree,
+                        const std::vector<Vec3d>& normals,
+                        int N, double B, double w_iso, double theta,
+                        std::vector<double>& out_vals,
+                        double* out_ms = nullptr,
+                        bool use_fp32 = false);
+#endif
+
+}  // namespace p2m

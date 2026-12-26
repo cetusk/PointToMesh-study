@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(PointToMeshStudy LANGUAGES CXX)
 
+option(ENABLE_CUDA "Build CUDA GPU Harmonic-DWG accelerator" OFF)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -12,10 +14,26 @@ if(MSVC)
     target_compile_options(p2m_headers INTERFACE /W4 /fp:precise)
 else()
     target_compile_options(p2m_headers INTERFACE
-        -Wall -Wextra -Wpedantic
-        -ffp-contract=off
+        $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wpedantic -ffp-contract=off>
     )
 endif()
 
 add_executable(p2m_phase1_bench src/p2m_phase1_bench.cpp)
 target_link_libraries(p2m_phase1_bench PRIVATE p2m_headers)
+
+if(ENABLE_CUDA)
+    enable_language(CUDA)
+    set(CMAKE_CUDA_STANDARD 17)
+    set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+    if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+        set(CMAKE_CUDA_ARCHITECTURES 75)
+    endif()
+    add_executable(p2m_phase2_bench src/p2m_phase2_bench.cpp src/harmonic_dwg_cuda.cu)
+    target_compile_definitions(p2m_phase2_bench PRIVATE P2M_HAS_CUDA=1)
+    target_compile_options(p2m_phase2_bench PRIVATE
+        $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false -O3>
+    )
+else()
+    add_executable(p2m_phase2_bench src/p2m_phase2_bench.cpp)
+endif()
+target_link_libraries(p2m_phase2_bench PRIVATE p2m_headers)

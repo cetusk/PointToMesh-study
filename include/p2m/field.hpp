@@ -82,7 +82,8 @@ struct AnalyticField {
     // Solve edge crossing along segment (a, b) with sdf(a)*sdf(b) <= 0
     virtual HermiteSample edge_crossing(const Vec3d& a, const Vec3d& b, double fa, double fb) const {
         double lo = 0.0, hi = 1.0;
-        double flo = fa, fhi = fb;
+        double flo = fa;
+        (void)fb;
         for (int it = 0; it < 36; ++it) {
             double mid = 0.5 * (lo + hi);
             Vec3d pm = a + (b - a) * mid;
@@ -90,10 +91,9 @@ struct AnalyticField {
             if ((flo < 0.0 && fm < 0.0) || (flo >= 0.0 && fm >= 0.0)) {
                 lo = mid; flo = fm;
             } else {
-                hi = mid; fhi = fm;
+                hi = mid;
             }
         }
-        (void)fhi;
         double t = 0.5 * (lo + hi);
         Vec3d p = a + (b - a) * t;
         return {p, normal(p)};

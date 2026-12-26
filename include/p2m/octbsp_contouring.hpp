@@ -32,6 +32,8 @@ struct OctBSPOptions {
     double pool_dist_frac = 0.015;    // distance snap tolerance / cell_h for shared global plane pool
     int max_planes_per_cell = 4;      // max tangent planes in a single sharp cell
     bool probe_thin_cells = true;     // also detect thin sheets passing through all-OUT cells
+    // Optional pre-detected high-confidence global planes (unit normal, point on plane) from point cloud!
+    std::vector<std::pair<Vec3d, Vec3d>> preseeded_planes;
 };
 
 struct OctBSPStats {
@@ -574,6 +576,29 @@ inline TriMesh extract_octbsp_contouring(const AnalyticField& field,
         return pl_glob;
     };
 
+    // Pre-seed global plane pool with high-confidence dominant CAD planes (if provided)
+    const size_t num_preseeded = opt.preseeded_planes.size();
+    for (const auto& [pn, pp] : opt.preseeded_planes) {
+        quantize_or_reuse_plane(pn, pp);
+    }
+
+    // Match a Hermite sample (p, n) to a pre-seeded high-confidence PCA plane if within (ang_cos, dist_tol)
+    auto match_preseeded = [&](const Vec3d& n, const Vec3d& p) -> int {
+        int best = -1;
+        double best_score = 1e30;
+        const double max_dist = 0.35 * cell_h;
+        for (size_t idx = 0; idx < std::min(num_preseeded, global_planes.size()); ++idx) {
+            const auto& gp = global_planes[idx];
+            double nd = dot(gp.unit_n, n);
+            if (nd < 0.78) continue;  // within ~38 deg (catches GWN-rounded crease fringe normals!)
+            double dist = std::abs(dot(gp.unit_n, p) + gp.world_d);
+            if (dist > max_dist) continue;
+            double score = dist / cell_h + (1.0 - nd) * 0.5;
+            if (score < best_score) { best_score = score; best = static_cast<int>(idx); }
+        }
+        return best;
+    };
+
     OctBSPStats stats;
 
     // 2. Process every grid cell C = (ix, iy, iz)
@@ -871,19 +896,47 @@ inline TriMesh extract_octbsp_contouring(const AnalyticField& field,
                 std::vector<PlaneD> loc_planes;
                 ExactConvexPoly root_cube = ExactConvexPoly::make_cube(H, loc_planes);
 
-                for (const auto& cl : clusters) {
-                    auto pl_opt = quantize_or_reuse_plane(cl.mean_n(), cl.mean_p());
-                    if (!pl_opt) continue;
-                    PlaneD pl_loc = pl_opt->shifted_to_local(origin);
-                    // Skip duplicate planes already in loc_planes
-                    bool dup = false;
-                    for (const auto& ex : loc_planes) {
-                        if ((ex.a == pl_loc.a && ex.b == pl_loc.b && ex.c == pl_loc.c && ex.d == pl_loc.d) ||
-                            (ex.a == -pl_loc.a && ex.b == -pl_loc.b && ex.c == -pl_loc.c && ex.d == -pl_loc.d)) {
-                            dup = true; break;
+                // If pre-seeded high-confidence CAD planes explain the cell's Hermite samples, use them directly
+                // (prevents GWN-rounded crease fringes from spawning spurious 45-deg bevel planes!).
+                bool used_preseeded = false;
+                if (num_preseeded > 0 && !hsamples.empty()) {
+                    std::vector<int> matched_ids;
+                    int matched_cnt = 0;
+                    for (const auto& hs : hsamples) {
+                        int pid = match_preseeded(hs.normal, hs.pos);
+                        if (pid >= 0) {
+                            ++matched_cnt;
+                            if (std::find(matched_ids.begin(), matched_ids.end(), pid) == matched_ids.end()) {
+                                matched_ids.push_back(pid);
+                            }
                         }
                     }
-                    if (!dup) loc_planes.push_back(pl_loc);
+                    if (matched_cnt >= static_cast<int>((hsamples.size() * 3) / 4) &&
+                        !matched_ids.empty() &&
+                        static_cast<int>(matched_ids.size()) <= opt.max_planes_per_cell) {
+                        used_preseeded = true;
+                        for (int pid : matched_ids) {
+                            PlaneD pl_loc = global_planes[pid].pl_glob.shifted_to_local(origin);
+                            loc_planes.push_back(pl_loc);
+                        }
+                    }
+                }
+
+                if (!used_preseeded) {
+                    for (const auto& cl : clusters) {
+                        auto pl_opt = quantize_or_reuse_plane(cl.mean_n(), cl.mean_p());
+                        if (!pl_opt) continue;
+                        PlaneD pl_loc = pl_opt->shifted_to_local(origin);
+                        // Skip duplicate planes already in loc_planes
+                        bool dup = false;
+                        for (const auto& ex : loc_planes) {
+                            if ((ex.a == pl_loc.a && ex.b == pl_loc.b && ex.c == pl_loc.c && ex.d == pl_loc.d) ||
+                                (ex.a == -pl_loc.a && ex.b == -pl_loc.b && ex.c == -pl_loc.c && ex.d == -pl_loc.d)) {
+                                dup = true; break;
+                            }
+                        }
+                        if (!dup) loc_planes.push_back(pl_loc);
+                    }
                 }
 
                 // Build full conforming hyperplane arrangement inside cell C

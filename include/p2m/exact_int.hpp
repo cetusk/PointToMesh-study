@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cstdint>
 #include <type_traits>
 
@@ -157,10 +156,19 @@ constexpr FixedInt<4> mul128_exact(i128 a, i128 b) noexcept {
 inline u128 gcd_u128(u128 a, u128 b) noexcept {
     if (a == 0) return b;
     if (b == 0) return a;
-    auto ctz128 = [](u128 x) -> unsigned {
+    auto ctz64 = [](uint64_t v) noexcept -> unsigned {
+#if defined(__GNUC__) || defined(__clang__)
+        return static_cast<unsigned>(__builtin_ctzll(v));
+#else
+        unsigned c = 0;
+        while ((v & 1u) == 0u) { v >>= 1; ++c; }
+        return c;
+#endif
+    };
+    auto ctz128 = [&](u128 x) noexcept -> unsigned {
         uint64_t lo = static_cast<uint64_t>(x);
-        if (lo != 0) return static_cast<unsigned>(std::countr_zero(lo));
-        return 64u + static_cast<unsigned>(std::countr_zero(static_cast<uint64_t>(x >> 64)));
+        if (lo != 0) return ctz64(lo);
+        return 64u + ctz64(static_cast<uint64_t>(x >> 64));
     };
     const unsigned shift = std::min(ctz128(a), ctz128(b));
     a >>= ctz128(a);

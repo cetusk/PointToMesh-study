@@ -1,0 +1,75 @@
+# PointToMesh-study — 高速・高精度・厳密位相保証の点群→メッシュ再構成研究
+
+本リポジトリは、既存プロジェクト群である点群可逆圧縮（`PCC-study`: PCC3–PCC7）および固定幅整数による厳密平面幾何・ブール演算（`Krisite` / `EMBER++`）の間を繋ぐ **高速・高精度・自己交差ゼロの点群→メッシュ曲面再構成（Point-to-Mesh Surface Reconstruction）** の調査・設計・実装・検証を行う研究リポジトリである。
+
+---
+
+## 研究動機とエコシステム上の位置づけ
+
+```text
+  [点群データ: CAD / 3Dスキャン / 車載・航空 LiDAR / 4D動的]
+                         │
+                         ▼
+   PCC-study (PCC3–PCC7): 純整数・決定論的・完全可逆点群圧縮
+     - Morton 八分木 (OctRG / OctGPU, 214M pts/s @ T4)
+     - ブラインド 2D 走査格子 (SensorLattice, 145 Hz @ T4)
+     - 4D 非剛体ブロック最適輸送 (BlockOT-4D)
+                         │
+                         ▼
+ ★ PointToMesh-study (本リポジトリ): 高速・高精度・厳密位相メッシュ再構成 ★
+     - 無向点群からの高速・大域整合陰関数場 (並列 GPU 拡散 + 局所 Green 第 3 公式補正)
+     - 鋭利特徴保存かつ自己交差ゼロの局所厳密 BSP 等値面抽出
+     - 閉曲面（水密 CAD/スキャン）と開曲面（LiDAR/室内）の統一処理
+                         │
+                         ▼
+   Krisite / EMBER++: 固定幅整数・厳密平面幾何による CSG・ブール演算・圧縮
+     - 同次平面 [a,b,c,d] / 構成点 intersect3(p1,p2,p3)
+     - 八分木埋め込み局所 BSP・厳密 WNV 分類・接触分裂・非退化三角形化
+     - CPU スレッド非依存ビット一致 ＆ CUDA GPU 99.78% 葉ヒット
+```
+
+---
+
+## 2026 年時点の SOTA 調査と未解決の 5 つの壁
+
+詳細は [`docs/sota_survey_2026.md`](docs/sota_survey_2026.md) を参照。2022–2026 年の主要トップ会議（SIGGRAPH 2024–2026, SIGGRAPH Asia 2024, CVPR 2023–2025, ICCV 2023, ECCV 2024）を網羅調査した結果、現行最高峰手法であっても以下の 5 要件を同時に満たす方式は存在しない。
+
+| 未解決の壁 | 現行 SOTA の代表例と限界 |
+|---|---|
+| **1. 鋭利特徴 vs. 自己交差のジレンマ** | `SPSR`/`WNNC`/`DWG`/`G3R`（Marching Cubes 系）は水密・自己交差ゼロだが鋭利な稜線・角を丸める。`DC`/`MDC`/`NDC`/`UNDC`/`OffsetOPT` は鋭利特徴を再現できるが、鋭角や薄板で自己交差や非多様体を起こす。`PolyFit`/`KSR` は区分平面に限定され、有機曲面で破綻し CGAL（GPL/LGPL）依存かつ大規模化が困難。 |
+| **2. 無向点群における速度 vs. 接線零空間** | `DWG`（SIGGRAPH 2025）は線形方程式ソルバ不要の GPU 並列拡散で iPSR 比 30–120× 高速だが、薄板・疎領域・鋭角で巻き数場の接線零空間による劣化が残る。`G3R`（SIGGRAPH 2026）は Green 第 3 公式で接線零空間を解消したが大域線形求解コストを伴う。 |
+| **3. 閉曲面 vs. 開曲面の分断** | 巻き数（GWN）系（`iPSR`/`PGR`/`GCNO`/`WNNC`/`DWG`/`G3R`）は閉曲面前提であり、開曲面（LiDAR・室内スキャン・衣服）で偽の閉鎖膜（バルーン）を生成する。一方 UDF 系（`MeshUDF`/`DCUDF2`）は最適化が遅く、閉曲面の厳密水密性を保証しにくい。 |
+| **4. 外部学習重み・浮動小数点非決定性** | ニューラル系（`NKSR`/`NDC`/`PoNQ`/`OffsetOPT`/`Points as Tori`）はドメインシフト・大量 VRAM・GPU 浮動小数点非決定性を避けられず、厳密幾何パイプラインと接続できない。 |
+| **5. 圧縮・CSG との断絶** | 既存再構成器はすべて浮動小数点座標メッシュを出力するため、下流の厳密ブール演算や圧縮の前段で再量子化・空間木再構築・自己交差修復が毎回必要になる。 |
+
+---
+
+## ブレイクスルー研究ロードマップ（4 トラック）
+
+詳細は [`docs/breakthrough_architecture.md`](docs/breakthrough_architecture.md) を参照。
+
+1. **Track 1 — `OctBSP-Contouring`（自己交差ゼロ・鋭利特徴保存の局所厳密 BSP 抽出）**
+   - `Krisite`/`EMBER++` の固定幅整数平面幾何（`PlaneD` / `HPointD = intersect3`）を用い、平滑葉は高速線形切断、鋭利稜線・角葉は局所接平面群（$k \le 6$）の **八分木葉内厳密 BSP アレンジメント** で抽出する。25 年来の Dual Contouring 自己交差問題を数学的に解消し、そのまま厳密 CSG に入力可能な水密 2-多様体メッシュを直接生成する。
+2. **Track 2 — `Harmonic-DWG`（線形ソルバ不要・接線零空間抑制の並列 GPU 陰関数場）**
+   - `PCC-study` の Morton 八分木（`OctGPU` / `OctRG`）上で `DWG`（SIGGRAPH 2025）の並列 Jacobi 巻き数勾配拡散を粗→密（RG-Prolongation）実行し、高曲率・薄板葉のみに `G3R`（SIGGRAPH 2026）の局所 Green 第 3 公式モーメント整合（$u \in \{1,x,y,z\}$）を適用して大域行列求解なしに接線零空間を抑制する。
+3. **Track 3 — `Open/Closed Unified Reconstruction`（開曲面 LiDAR と閉曲面の統一再構成）**
+   - 回転 LiDAR では `PCC4` のブラインド `SensorLattice` から工場校正ゼロで可視性光線と外向き法線を直接復元。一般無向点群では GWN 信頼度・局所点密度・境界固有値による適応境界クリッピングを導入し、閉曲面の水密性と開曲面の非バルーン性を両立する。
+4. **Track 4 — `Bitstream-Native & 4D Coherent Pipeline`（圧縮・CSG・4D 統合）**
+   - `.pcc3` 復号済み Morton 八分木の直接再利用、`BlockOT-4D` による動的 4D 法線拡散のウォームスタート（収束反復数 3–5× 削減）、および `Krisite` 互換 MIT ヘッダオンリー／CUDA 決定論的実装（GPL/LGPL 汚染ゼロ）。
+
+---
+
+## ドキュメント構成
+
+| ファイル | 内容 |
+|---|---|
+| [`docs/sota_survey_2026.md`](docs/sota_survey_2026.md) | 2022–2026 年の点群→メッシュ SOTA 全 6 パラダイム網羅調査・比較表・ベンチマーク仕様 |
+| [`docs/breakthrough_architecture.md`](docs/breakthrough_architecture.md) | `PCC-study` × `EMBER++` × `Krisite` 融合による 4 トラック設計・数学的定式化・棄却基準・実験計画 |
+
+---
+
+## ライセンス・実装原則
+
+- 本リポジトリのコアライブラリは **MIT ライセンス** を維持し、`Krisite` / `PCC-study` と直接統合可能とする。
+- **GPL / LGPL コード（CGAL, VCGlib, Indirect_Predicates, OpenMeshCraft 等）は参照・引用・移植しない**（外部ブラックボックスの比較ベースライン実行のみ）。
+- すべての評価は標準ベンチマーク（`Thingi10K`, `ABC`, `Famous`/`Stanford`, `ScanNet`, `KITTI`）上で幾何精度（CD, F-score, NC, ECD）・位相厳密性（自己交差数, 非多様体辺, 水密性, 境界辺）・速度・メモリを定量記録し、仮説が外れた場合は棄却理由ごと正直に公開する。

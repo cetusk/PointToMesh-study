@@ -68,6 +68,7 @@
 | [`docs/phase1_octbsp_results.md`](docs/phase1_octbsp_results.md) | **Phase 0–1 実験報告**：`OctBSP-Contouring` の純 C++20 厳密実装と MT / DC 対決の全実測（16/16 自己交差 0・水密、CAD 10/10 完全 2-多様体） |
 | [`docs/phase2_harmonic_dwg_results.md`](docs/phase2_harmonic_dwg_results.md) | **Phase 2 実験報告**：無向点群からの `DWG-RG`（Tesla T4 50 万点 566 ms・誤差 0.57°・CPU≡CUDA 9 桁一致）＋`OctBSP` 直結（全 8/8 自己交差 0・体積誤差 15–37× 改善）＆局所 G3R 棄却解析 |
 | [`docs/phase3_open_and_real_results.md`](docs/phase3_open_and_real_results.md) | **Phase 3 実験報告**：実 KITTI 64ch 回転 LiDAR `SensorLattice`（121K 点・**54.9 Hz・SI=0**）、無向開曲面バルーン自動切除（**CD 12× 改善・SI=0**）、薄板 170× 改善、および実データ（Bunny / Armadillo / Knot）での `Open3D SPSR`・`BPA` 直接対決（3/3 水密＆SI=0 達成） |
+| [`docs/sota_7way_pcl_open3d_comparison.md`](docs/sota_7way_pcl_open3d_comparison.md) | **外部 SOTA 7 手法直接対決**：**PCL 1.14**（`GP3` / `Poisson d=8` / `MarchingCubesHoppe`）＋**Open3D 0.20**（`SPSR d=8` / `BPA`）＋提案 `DWG-RG+OctBSP (N=64/128)` の統一厳密自己交差監査比較（全 7 手法中、提案法のみ 4/4 で厳密 SI=0・完全水密・Deg=0 を同時達成） |
 
 ---
 

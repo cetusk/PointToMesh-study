@@ -36,6 +36,8 @@ struct OctBSPOptions {
     std::vector<std::pair<Vec3d, Vec3d>> preseeded_planes;
     // Optional pre-evaluated (N+1)^3 corner SDF/GWN grid (e.g. from CUDA T4 eval_gwn_grid_cuda in 12 ms!)
     const std::vector<double>* precomputed_grid = nullptr;
+    // Optional pre-bisected edge crossing parameters keyed by ((min(u,v)<<32)|max(u,v)) -> t from min(u,v) to max(u,v)
+    const std::unordered_map<uint64_t, double>* precomputed_edge_t = nullptr;
 };
 
 struct OctBSPStats {
@@ -494,12 +496,35 @@ inline TriMesh extract_octbsp_contouring(const AnalyticField& field,
         auto it = edge_cache.find(key);
         if (it != edge_cache.end()) return it->second;
 
-        HermiteSample hs = (u < v)
-            ? field.edge_crossing(pu, pv, fu, fv)
-            : field.edge_crossing(pv, pu, fv, fu);
-        Vec3d d = pv - pu;
-        double dd = dot(d, d);
-        double t = (dd > 1e-18) ? dot(hs.pos - pu, d) / dd : 0.5;
+        Vec3d world_pos, normal;
+        double t = 0.5;
+        if (opt.precomputed_edge_t) {
+            auto pit = opt.precomputed_edge_t->find(key);
+            if (pit != opt.precomputed_edge_t->end()) {
+                double t_lo_hi = pit->second;
+                t = (u < v) ? t_lo_hi : (1.0 - t_lo_hi);
+                world_pos = pu + (pv - pu) * t;
+                normal = field.normal(world_pos);
+            } else {
+                HermiteSample hs = (u < v)
+                    ? field.edge_crossing(pu, pv, fu, fv)
+                    : field.edge_crossing(pv, pu, fv, fu);
+                Vec3d d = pv - pu;
+                double dd = dot(d, d);
+                t = (dd > 1e-18) ? dot(hs.pos - pu, d) / dd : 0.5;
+                world_pos = hs.pos;
+                normal = hs.normal;
+            }
+        } else {
+            HermiteSample hs = (u < v)
+                ? field.edge_crossing(pu, pv, fu, fv)
+                : field.edge_crossing(pv, pu, fv, fu);
+            Vec3d d = pv - pu;
+            double dd = dot(d, d);
+            t = (dd > 1e-18) ? dot(hs.pos - pu, d) / dd : 0.5;
+            world_pos = hs.pos;
+            normal = hs.normal;
+        }
         // Quantize strictly inside [1, H-1] so exact points on cube/diagonal edges never collapse to corners
         int64_t qt = std::clamp<int64_t>(std::llround(t * static_cast<double>(H)), 1, H - 1);
         IPoint ip{
@@ -507,7 +532,7 @@ inline TriMesh extract_octbsp_contouring(const AnalyticField& field,
             iu.y + (iv.y - iu.y) * qt / H,
             iu.z + (iv.z - iu.z) * qt / H
         };
-        QuantCrossing qc{ip, hs.pos, hs.normal};
+        QuantCrossing qc{ip, world_pos, normal};
         return edge_cache.emplace(key, qc).first->second;
     };
 

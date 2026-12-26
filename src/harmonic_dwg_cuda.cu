@@ -532,4 +532,107 @@ void eval_gwn_grid_cuda(const MortonTreecode& tree,
     CUDA_CHECK(cudaFree(d_areas)); CUDA_CHECK(cudaFree(d_eps)); CUDA_CHECK(cudaFree(d_out));
 }
 
+namespace {
+__global__ void kernel_bisect_edges_fp32(
+    int32_t E, float w_iso, float theta2,
+    const OctNodeF* __restrict__ nodes,
+    const DevVec3f* __restrict__ points,
+    const DevVec3f* __restrict__ normals,
+    const float* __restrict__ areas,
+    const float* __restrict__ eps2,
+    const DevVec3f* __restrict__ ea,
+    const DevVec3f* __restrict__ eb,
+    const float* __restrict__ efa,
+    float* __restrict__ out_t)
+{
+    int32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= E) return;
+    const DevVec3f a = ea[i], b = eb[i];
+    const float dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+    float lo = 0.0f, hi = 1.0f;
+    float flo = efa[i];
+    for (int it = 0; it < 14; ++it) {
+        float mid = 0.5f * (lo + hi);
+        float w = 0.0f; DevVec3f g{0,0,0};
+        eval_treecode_fp32(a.x + dx * mid, a.y + dy * mid, a.z + dz * mid,
+                           nodes, points, normals, areas, eps2, theta2, false, w, g);
+        float fm = w_iso - w;
+        if ((flo < 0.0f && fm < 0.0f) || (flo >= 0.0f && fm >= 0.0f)) {
+            lo = mid; flo = fm;
+        } else {
+            hi = mid;
+        }
+    }
+    out_t[i] = 0.5f * (lo + hi);
+}
+}  // namespace
+
+void bisect_gwn_edges_cuda(const MortonTreecode& tree,
+                           const std::vector<Vec3d>& normals,
+                           double w_iso, double theta,
+                           const std::vector<Vec3d>& edge_a,
+                           const std::vector<Vec3d>& edge_b,
+                           const std::vector<double>& edge_fa,
+                           std::vector<double>& out_t,
+                           double* out_ms) {
+    const int32_t E = static_cast<int32_t>(edge_a.size());
+    out_t.resize(static_cast<size_t>(E));
+    if (E == 0) { if (out_ms) *out_ms = 0.0; return; }
+    const int32_t P = static_cast<int32_t>(tree.points.size());
+
+    std::vector<OctNodeF> h_nodes;
+    pack_nodes_fp32(tree.nodes, h_nodes);
+    std::vector<DevVec3f> h_pts(P), h_nrm(P), h_ea(E), h_eb(E);
+    std::vector<float> h_areas(P), h_eps2(P), h_efa(E), h_out(E);
+    for (int32_t i = 0; i < P; ++i) {
+        h_pts[i] = {static_cast<float>(tree.points[i].x), static_cast<float>(tree.points[i].y), static_cast<float>(tree.points[i].z)};
+        h_nrm[i] = {static_cast<float>(normals[i].x), static_cast<float>(normals[i].y), static_cast<float>(normals[i].z)};
+        h_areas[i] = static_cast<float>(tree.areas[i]);
+        h_eps2[i] = static_cast<float>(tree.eps[i] * tree.eps[i]);
+    }
+    for (int32_t i = 0; i < E; ++i) {
+        h_ea[i] = {static_cast<float>(edge_a[i].x), static_cast<float>(edge_a[i].y), static_cast<float>(edge_a[i].z)};
+        h_eb[i] = {static_cast<float>(edge_b[i].x), static_cast<float>(edge_b[i].y), static_cast<float>(edge_b[i].z)};
+        h_efa[i] = static_cast<float>(edge_fa[i]);
+    }
+
+    OctNodeF* d_nodes = nullptr;
+    DevVec3f *d_pts = nullptr, *d_nrm = nullptr, *d_ea = nullptr, *d_eb = nullptr;
+    float *d_areas = nullptr, *d_eps2 = nullptr, *d_efa = nullptr, *d_out = nullptr;
+    CUDA_CHECK(cudaMalloc(&d_nodes, h_nodes.size() * sizeof(OctNodeF)));
+    CUDA_CHECK(cudaMalloc(&d_pts, P * sizeof(DevVec3f)));
+    CUDA_CHECK(cudaMalloc(&d_nrm, P * sizeof(DevVec3f)));
+    CUDA_CHECK(cudaMalloc(&d_areas, P * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_eps2, P * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_ea, E * sizeof(DevVec3f)));
+    CUDA_CHECK(cudaMalloc(&d_eb, E * sizeof(DevVec3f)));
+    CUDA_CHECK(cudaMalloc(&d_efa, E * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_out, E * sizeof(float)));
+
+    CUDA_CHECK(cudaMemcpy(d_nodes, h_nodes.data(), h_nodes.size() * sizeof(OctNodeF), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_pts, h_pts.data(), P * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_nrm, h_nrm.data(), P * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_areas, h_areas.data(), P * sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_eps2, h_eps2.data(), P * sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_ea, h_ea.data(), E * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_eb, h_eb.data(), E * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_efa, h_efa.data(), E * sizeof(float), cudaMemcpyHostToDevice));
+
+    const int block = 128;
+    const int grid = (E + block - 1) / block;
+    auto t0 = std::chrono::steady_clock::now();
+    kernel_bisect_edges_fp32<<<grid, block>>>(E, static_cast<float>(w_iso), static_cast<float>(theta * theta),
+                                              d_nodes, d_pts, d_nrm, d_areas, d_eps2, d_ea, d_eb, d_efa, d_out);
+    CUDA_CHECK(cudaDeviceSynchronize());
+    auto t1 = std::chrono::steady_clock::now();
+    if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+    CUDA_CHECK(cudaMemcpy(h_out.data(), d_out, E * sizeof(float), cudaMemcpyDeviceToHost));
+    for (int32_t i = 0; i < E; ++i) out_t[i] = static_cast<double>(h_out[i]);
+
+    CUDA_CHECK(cudaFree(d_nodes)); CUDA_CHECK(cudaFree(d_pts)); CUDA_CHECK(cudaFree(d_nrm));
+    CUDA_CHECK(cudaFree(d_areas)); CUDA_CHECK(cudaFree(d_eps2));
+    CUDA_CHECK(cudaFree(d_ea)); CUDA_CHECK(cudaFree(d_eb)); CUDA_CHECK(cudaFree(d_efa)); CUDA_CHECK(cudaFree(d_out));
+}
+
 }  // namespace p2m

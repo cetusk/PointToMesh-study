@@ -155,7 +155,7 @@ GWN 系（DWG / WNNC / G3R）が **開曲面（車載 LiDAR・航空 LiDAR・室
 
 ### Phase 1: Track 1 (`OctBSP-Contouring`) 最小実証プロトタイプ（CPU・厳密性優先）
 - 既知の正確な陰関数場／Hermite データ（解析的 CAD 形状：立方体、鋭角くさび、薄板、CSG 複合体、および `ABC` 標本）を入力とし、**純粋に「抽出器単体」で Marching Cubes / Dual Contouring / Manifold DC と対決**。
-- 固定幅整数平面幾何コア（`Krisite` 互換 MIT 設計、外部依存ゼロ）上で、適応平滑葉＋鋭利葉局所厳密 BSP 抽出（案 1A / 案 1B）を実装。
+- 固定幅整数平面幾何コア（`Krisite` 互換の純粋な Apache-2.0 設計、外部依存ゼロ）上で、適応平滑葉＋鋭利葉局所厳密 BSP 抽出（案 1A / 案 1B）を実装。
 - **Phase 1 完了条件**:
   - 鋭角くさび・薄板・`ABC` 標本すべてで **自己交差 = 0、非多様体辺 = 0、境界辺 = 0、退化三角形 = 0**。
   - MC 比で ECD を桁違いに改善し、DC/MDC が自己交差を起こすケースを無傷で完走。

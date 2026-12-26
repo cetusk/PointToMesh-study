@@ -55,7 +55,7 @@
 3. **Track 3 — `Open/Closed Unified Reconstruction`（開曲面 LiDAR と閉曲面の統一再構成）**
    - 回転 LiDAR では `PCC4` のブラインド `SensorLattice` から工場校正ゼロで可視性光線と外向き法線を直接復元。一般無向点群では GWN 信頼度・局所点密度・境界固有値による適応境界クリッピングを導入し、閉曲面の水密性と開曲面の非バルーン性を両立する。
 4. **Track 4 — `Bitstream-Native & 4D Coherent Pipeline`（圧縮・CSG・4D 統合）**
-   - `.pcc3` 復号済み Morton 八分木の直接再利用、`BlockOT-4D` による動的 4D 法線拡散のウォームスタート（収束反復数 3–5× 削減）、および `Krisite` 互換 MIT ヘッダオンリー／CUDA 決定論的実装（GPL/LGPL 汚染ゼロ）。
+   - `.pcc3` 復号済み Morton 八分木の直接再利用、`BlockOT-4D` による動的 4D 法線拡散のウォームスタート（収束反復数 3–5× 削減）、および `PCC-study` 準拠の Apache-2.0 ヘッダオンリー／CUDA 決定論的実装（GPL/LGPL 汚染ゼロ）。
 
 ---
 
@@ -70,6 +70,6 @@
 
 ## ライセンス・実装原則
 
-- 本リポジトリのコアライブラリは **MIT ライセンス** を維持し、`Krisite` / `PCC-study` と直接統合可能とする。
+- 本リポジトリのライセンスは `PCC-study` と同じく **Apache License 2.0** とし、外部依存ゼロの純粋な研究・実装基盤を維持する。
 - **GPL / LGPL コード（CGAL, VCGlib, Indirect_Predicates, OpenMeshCraft 等）は参照・引用・移植しない**（外部ブラックボックスの比較ベースライン実行のみ）。
 - すべての評価は標準ベンチマーク（`Thingi10K`, `ABC`, `Famous`/`Stanford`, `ScanNet`, `KITTI`）上で幾何精度（CD, F-score, NC, ECD）・位相厳密性（自己交差数, 非多様体辺, 水密性, 境界辺）・速度・メモリを定量記録し、仮説が外れた場合は棄却理由ごと正直に公開する。

@@ -1,12 +1,19 @@
 // Copyright 2026 PointToMesh-study contributors
 // Licensed under the Apache License, Version 2.0
-// Phase 9 Unified SOTA Runner:
+// Unified SOTA Runner (Phases 9-18):
 //   - Oblate-Spheroidal Harmonic Disk GWN (OD-GWN, Q_1(i*t)*P_1(eta))
 //   - Polyhedral CAD: PeelPlanes + CSG-VHO + Link-Condition Coplanar Half-Edge Collapse (12-tri cube!)
-//   - Phase 9 Breakthrough 1: Weingarten-Spectral Analytic Primitive Peeling (Planes+Cylinders+Spheres)
-//                             + Exact Continuous Analytic-CSG-VHO + Manifold-Safe Crease-Snap
-//   - Phase 9 Breakthrough 2: Persistent GPU-Resident Treecode + Direct Brick-Indexed 7-Direction
-//                             Freudenthal/Kuhn-6 GPU Contouring (SubSec-1M @ N_eff=256/512!)
+//   - Weingarten-Spectral Analytic Primitive Peeling (Planes+Cylinders+Spheres) + Analytic-CSG-VHO
+//   - Persistent GPU-Resident Treecode + Direct Brick-Indexed 7-Direction Kuhn-6 GPU Contouring
+//   - Phase 14: Curvature-Debiased QBJP + 7-pt JetSubdiv-OD + GPU Open-Surface Trimming
+//   - Phase 15: 4D Temporal Normal Advection Warm-Start (.p2mn)
+//   - Phase 16: Opt-in HybridCrease-Snap
+//   - Phase 18: Universal Real-World Point-Cloud Support:
+//       * Multi-format zero-dep I/O (.ply, .las 1.0-1.4, .xyz/.txt/.pts, KITTI .bin) + RGB color transfer + .ply mesh export
+//       * Robust Median/MAD Statistical Outlier Removal (--sor / --auto-sor / --no-sor)
+//       * Automatic Open-Surface Balloon Cap Detection (--auto-open)
+//       * Unified Blind Rotating LiDAR SensorLattice Mode (--lidar / auto on .bin)
+//       * Out-of-Core / Anisotropic Spatial Tiling (--tile-size / --tiles / --tile-res) with SI=0 guarantee
 
 #include "p2m/analytic_csg.hpp"
 #include "p2m/harmonic_dwg.hpp"
@@ -14,6 +21,8 @@
 #include "p2m/io_pointcloud.hpp"
 #include "p2m/octbsp_contouring.hpp"
 #include "p2m/open_surface.hpp"
+#include "p2m/real_world_io.hpp"
+#include "p2m/spatial_tiling.hpp"
 #include "p2m/temporal_4d.hpp"
 #include "p2m/topology_audit.hpp"
 
@@ -23,10 +32,12 @@
 #include <cmath>
 #include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#ifdef P2M_HAS_CUDA
 static void collect_sign_change_edges(int N, double B, const std::vector<double>& vals,
                                       std::vector<uint64_t>& out_keys,
                                       std::vector<p2m::Vec3d>& out_a,
@@ -92,9 +103,9 @@ static void collect_sign_change_edges(int N, double B, const std::vector<double>
         }
     }
 }
+#endif
 
-int main(int argc, char** argv) {
-    std::string ply_path, out_obj;
+struct RunnerOptions {
     int grid_N = 64;
     bool cad_mode = false;
     bool use_mls = false;
@@ -107,99 +118,87 @@ int main(int argc, char** argv) {
     bool use_vho = true;
     bool use_peel = true;
     bool use_brep = true;
-    bool use_jet = true;           // Phase 14: auto 2nd-order Quadric-Jet normals on smooth non-CAD clouds
-    bool use_qbjp = true;          // Phase 14 Breakthrough 1: Curvature-Debiased Quadratic Bilateral Jet Denoising
-    bool use_jet_subdiv = true;    // Phase 14 Breakthrough 2: 7-point Osculating Quadric-Jet Dipole Subdivision (sparse <=12K)
-    bool use_hybrid_crease = false; // Phase 16: Opt-in HybridCrease-Snap (disabled by default; see Phase 16 negative result on fixed-topology ECD)
+    bool use_jet = true;
+    bool use_qbjp = true;
+    bool use_jet_subdiv = true;
+    bool use_hybrid_crease = false;
     bool use_hybrid = false;
-    std::string prev_normals_path; // Phase 15 (Track 4): 4D temporal warm-start previous frame .p2mn
-    std::string save_normals_path; // Phase 15 (Track 4): save oriented frame .p2mn for next frame
-    int warm_iters = 2;            // Phase 15: GPU DWG refinement steps when warm-started (vs 8 cold!)
-    bool use_analytic_csg = true;  // Phase 9 Breakthrough 1: Weingarten-Spectral Planes+Cylinders+Spheres CSG-VHO
-    bool use_gpu_sparse = true;    // Phase 9 Breakthrough 2: Persistent GPU Treecode + Direct Brick Kuhn-6
+    std::string prev_normals_path;
+    std::string save_normals_path;
+    int warm_iters = 2;
+    bool use_analytic_csg = true;
+    bool use_gpu_sparse = true;
     bool use_gpu_pca = true;
     bool force_sparse = false;
-    bool skip_audit = false;
     bool open_mode = false;
+    bool auto_open = false;
     double open_mult = 3.5;
     bool prune_dust = true;
+};
 
-    for (int i = 1; i < argc; ++i) {
-        std::string a = argv[i];
-        try {
-            if (a == "--ply" && i + 1 < argc) ply_path = argv[++i];
-            else if (a == "--out" && i + 1 < argc) out_obj = argv[++i];
-            else if (a == "--res" && i + 1 < argc) grid_N = std::stoi(argv[++i]);
-            else if (a == "--cad") cad_mode = true;
-            else if (a == "--mls") { use_mls = true; use_od = false; }
-            else if (a == "--od-gwn") { use_od = true; use_mls = false; }
-            else if (a == "--flat-od") { use_od = true; use_qod = false; use_mls = false; }
-            else if (a == "--qod") { use_od = true; use_qod = true; use_mls = false; }
-            else if (a == "--iso-gwn") { use_od = false; use_qod = false; use_mls = false; }
-            else if (a == "--disk-alpha" && i + 1 < argc) disk_alpha = std::stod(argv[++i]);
-            else if (a == "--no-patch") use_patch = false;
-            else if (a == "--no-adapt") auto_noise_adapt = false;
-            else if (a == "--no-cad-lock") allow_cad_lock = false;
-            else if (a == "--no-vho") use_vho = false;
-            else if (a == "--no-peel") use_peel = false;
-            else if (a == "--no-brep") use_brep = false;
-            else if (a == "--jet") use_jet = true;
-            else if (a == "--no-jet") use_jet = false;
-            else if (a == "--no-qbjp") use_qbjp = false;
-            else if (a == "--no-jet-subdiv") use_jet_subdiv = false;
-            else if (a == "--hybrid-crease") use_hybrid_crease = true;
-        else if (a == "--no-hybrid-crease") use_hybrid_crease = false;
-            else if (a == "--prev-normals" && i + 1 < argc) prev_normals_path = argv[++i];
-            else if (a == "--save-normals" && i + 1 < argc) save_normals_path = argv[++i];
-            else if (a == "--warm-iters" && i + 1 < argc) warm_iters = std::clamp(std::stoi(argv[++i]), 0, 8);
-            else if (a == "--hybrid") use_hybrid = true;
-            else if (a == "--no-hybrid") use_hybrid = false;
-            else if (a == "--analytic-csg") use_analytic_csg = true;
-            else if (a == "--no-analytic-csg") use_analytic_csg = false;
-            else if (a == "--gpu-sparse") use_gpu_sparse = true;
-            else if (a == "--no-gpu-sparse") use_gpu_sparse = false;
-            else if (a == "--no-gpu-pca") use_gpu_pca = false;
-            else if (a == "--sparse") force_sparse = true;
-            else if (a == "--skip-audit") skip_audit = true;
-            else if (a == "--open") open_mode = true;
-            else if (a == "--open-mult" && i + 1 < argc) open_mult = std::stod(argv[++i]);
-            else if (a == "--no-prune") prune_dust = false;
-            else {
-                std::cerr << "Unknown or incomplete argument: " << a << "\n";
-                return 1;
-            }
-        } catch (const std::exception& e) {
-            std::cerr << "Invalid argument for " << a << ": " << e.what() << "\n";
-            return 1;
-        }
-    }
-    if (ply_path.empty() || out_obj.empty()) {
-        std::cerr << "Usage: p2m_sota_runner --ply <in.ply> --out <out.obj> [--res N ...]\n";
-        return 1;
-    }
-    if (grid_N < 8 || grid_N > 1024 || !(disk_alpha > 0.0)) {
-        std::cerr << "Invalid parameters: --res must be in [8, 1024] and --disk-alpha > 0.\n";
-        return 1;
-    }
+struct SingleRunStats {
+    double tree_ms = 0.0;
+    double gpu_pca_ms = 0.0;
+    double patch_ms = 0.0;
+    double gpu_diff_ms = 0.0;
+    double prim_ms = 0.0;
+    double contour_ms = 0.0;
+    double gpu_grid_ms = 0.0;
+    double gpu_edge_ms = 0.0;
+#ifdef P2M_HAS_CUDA
+    p2m::CudaSparseKuhnStats gk_stats{};
+#endif
+    size_t dom_planes = 0;
+    double plane_cov = 0.0;
+    p2m::AnalyticDetectionResult adet{};
+    size_t n_large_patches = 0;
+    double med_planarity = 0.0;
+    double w_iso = 0.5;
+    double mean_eps = 0.0;
+    double noise_ratio = 0.0;
+    double disk_alpha_eff = 2.0;
+    bool used_qbjp = false;
+    bool used_jet_subdiv = false;
+    bool used_warm_4d = false;
+    p2m::Temporal4DStats t4d_stats{};
+    bool morton_fastpath = false;
+    p2m::HybridCreaseStats hc_stats{};
+    size_t pruned_dust_tris = 0;
+    size_t open_trimmed_tris = 0;
+    bool auto_open_trig = false;
+    bool used_analytic_csg = false;
+    bool used_cad_lock = false;
+    bool used_brep = false;
+    size_t sparse_corners = 0;
+    bool use_direct_gpu_sparse = false;
+    bool use_legacy_sparse = false;
+    bool used_curv = false;
+    int reported_N = 64;
+    p2m::NormTransform tf{};
+    bool has_normalized_mesh = false;
+};
 
-    p2m::PointCloud pc;
-    if (!p2m::load_ply_points(ply_path, pc) || pc.points.size() < 4) {
-        std::cerr << "Failed to load valid PLY (>= 4 finite points): " << ply_path << "\n";
-        return 1;
-    }
-    std::vector<p2m::Vec3d> pts = pc.points;
+static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pts,
+                                     const RunnerOptions& opt,
+                                     p2m::TriMesh& out_mesh,
+                                     SingleRunStats& out_st,
+                                     bool unnormalize_output = true) {
+    out_mesh.clear();
+    out_st = SingleRunStats{};
+    if (raw_world_pts.size() < 4) return false;
+
+    std::vector<p2m::Vec3d> pts = raw_world_pts;
     auto tf = p2m::normalize_point_cloud(pts, 0.80);
-
-    auto t_total0 = std::chrono::steady_clock::now();
+    out_st.tf = tf;
 
     // 1. Morton Treecode Build
     auto t_tree0 = std::chrono::steady_clock::now();
     p2m::MortonTreecode tree;
     tree.build(pts, 16, 12);
-    double tree_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_tree0).count();
+    out_st.tree_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_tree0).count();
+    out_st.morton_fastpath = tree.skipped_morton_sort;
 
     // 2. Persistent GPU Context + Unified GPU k-NN + Area/Eps + 3x3 Jacobi PCA
-    double gpu_pca_ms = 0.0;
     std::vector<p2m::Vec3d> gpu_pca_n;
     std::vector<double> gpu_plan;
     std::vector<int32_t> gpu_knn_idx;
@@ -207,12 +206,12 @@ int main(int argc, char** argv) {
 
 #ifdef P2M_HAS_CUDA
     p2m::CudaTreecodeContext gpu_ctx;
-    bool use_ctx = use_gpu_pca;
+    bool use_ctx = opt.use_gpu_pca;
     if (use_ctx) {
         auto tp0 = std::chrono::steady_clock::now();
         gpu_ctx.upload_geometry(tree);
         gpu_ctx.compute_knn_pca_area(tree, 14, 1.05, gpu_pca_n, gpu_plan, gpu_knn_idx, nullptr);
-        gpu_pca_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tp0).count();
+        out_st.gpu_pca_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tp0).count();
         have_gpu_pca = true;
     } else
 #endif
@@ -223,24 +222,25 @@ int main(int argc, char** argv) {
     double mean_eps = 0.0;
     for (double e : tree.eps) mean_eps += e;
     mean_eps /= static_cast<double>(std::max<size_t>(1, tree.eps.size()));
+    out_st.mean_eps = mean_eps;
 
-    // 3. Coarse RG-Prolongation (or Phase 15 4D Temporal Advection Warm-Start!) + Patch-DWG orientation
+    // 3. Coarse RG-Prolongation (or Phase 15 4D Temporal Advection Warm-Start) + Patch-DWG orientation
     auto t_patch0 = std::chrono::steady_clock::now();
     std::vector<p2m::Vec3d> nrm(pts.size());
     bool used_warm_4d = false;
-    p2m::Temporal4DStats t4d_stats{};
-    if (!prev_normals_path.empty()) {
+    if (!opt.prev_normals_path.empty()) {
         std::vector<p2m::Vec3d> prev_world, prev_n;
-        if (p2m::load_oriented_frame_p2mn(prev_normals_path, prev_world, prev_n)) {
+        if (p2m::load_oriented_frame_p2mn(opt.prev_normals_path, prev_world, prev_n)) {
             std::vector<p2m::Vec3d> prev_norm(prev_world.size());
             for (size_t i = 0; i < prev_world.size(); ++i) {
                 prev_norm[i] = (prev_world[i] - tf.center) * tf.scale;
             }
-            p2m::advect_temporal_normals_4d(prev_norm, prev_n, tree, mean_eps, nrm, &t4d_stats);
-            t4d_stats.warm_iters_used = warm_iters;
+            p2m::advect_temporal_normals_4d(prev_norm, prev_n, tree, mean_eps, nrm, &out_st.t4d_stats);
+            out_st.t4d_stats.warm_iters_used = opt.warm_iters;
             used_warm_4d = true;
         }
     }
+    out_st.used_warm_4d = used_warm_4d;
 
     if (!used_warm_4d) {
         std::vector<p2m::Vec3d> prev_sn;
@@ -294,39 +294,35 @@ int main(int argc, char** argv) {
         }
     }
 
-    double w_iso = 0.5, gpu_diff_ms = 0.0, gpu_grid_ms = 0.0, gpu_edge_ms = 0.0;
-    size_t n_large_patches = 0;
+    double w_iso = 0.5;
     bool noise_adapted = false;
-    double med_planarity = 0.0;
 
-    if (use_patch) {
+    if (opt.use_patch) {
         auto patches = p2m::build_tangent_patches(
-            tree, 14, 0.84, 0.35, 0.42, 16, auto_noise_adapt,
+            tree, 14, 0.84, 0.35, 0.42, 16, opt.auto_noise_adapt,
             have_gpu_pca ? &gpu_pca_n : nullptr,
             have_gpu_pca ? &gpu_plan : nullptr,
             have_gpu_pca ? &gpu_knn_idx : nullptr,
             have_gpu_pca ? 14 : 0);
-        n_large_patches = patches.num_large_patches;
+        out_st.n_large_patches = patches.num_large_patches;
         noise_adapted = patches.noise_adapted;
-        med_planarity = patches.median_planarity;
+        out_st.med_planarity = patches.median_planarity;
         if (used_warm_4d) {
-            // Phase 15 4D Temporal Coherent Warm-Start: vote patch signs directly from advected
-            // temporal normals, followed by only warm_iters (default 2 vs 8 cold!) GPU DWG steps!
             std::vector<p2m::Vec3d> synced;
             p2m::vote_patch_signs(patches, nrm, synced, 16);
             nrm.swap(synced);
             p2m::fix_parallel_slab_patches(tree, patches, nrm);
-            if (warm_iters > 0) {
+            if (opt.warm_iters > 0) {
 #ifdef P2M_HAS_CUDA
                 if (use_ctx) {
-                    w_iso = gpu_ctx.run_dwg_jacobi(tree, nrm, warm_iters, 0.5, 0.0, &gpu_diff_ms);
+                    w_iso = gpu_ctx.run_dwg_jacobi(tree, nrm, opt.warm_iters, 0.5, 0.0, &out_st.gpu_diff_ms);
                 } else {
                     p2m::CudaDwgTiming gt{};
-                    w_iso = p2m::run_dwg_jacobi_cuda(tree, nrm, warm_iters, 0.5, 0.0, false, 0.0, &gt, true);
-                    gpu_diff_ms = gt.diffuse_kernel_ms;
+                    w_iso = p2m::run_dwg_jacobi_cuda(tree, nrm, opt.warm_iters, 0.5, 0.0, false, 0.0, &gt, true);
+                    out_st.gpu_diff_ms = gt.diffuse_kernel_ms;
                 }
 #else
-                w_iso = p2m::run_dwg_jacobi_cpu(tree, nrm, warm_iters, 0.5, 0.0, false, 0.0);
+                w_iso = p2m::run_dwg_jacobi_cpu(tree, nrm, opt.warm_iters, 0.5, 0.0, false, 0.0);
 #endif
                 p2m::vote_patch_signs(patches, nrm, synced, 16);
                 nrm.swap(synced);
@@ -334,64 +330,71 @@ int main(int argc, char** argv) {
             }
         } else {
 #ifdef P2M_HAS_CUDA
-        double k1 = 0.0, k2 = 0.0;
-        if (use_ctx && pts.size() > 100000) {
-            // Phase 9 SubSec-1M Breakthrough: Multiscale RG-Superpoint GPU Dipole Voting!
-            // On 1M-point clouds, voting patch binary signs via depth-6 RG superpoints (~30K-60K pts
-            // with exact summed areas & multipoles) produces IDENTICAL global signs at 30x higher speed!
-            std::vector<p2m::Vec3d> sp;
-            std::vector<double> sa, se;
-            std::vector<int32_t> f2s;
-            p2m::extract_rg_superpoints(tree, 6, sp, sa, se, f2s);
-            if (sp.size() >= 256 && sp.size() < pts.size() / 4) {
-                p2m::MortonTreecode sptree;
-                sptree.build(sp, 16, 10);
-                sptree.areas.resize(sp.size());
-                sptree.eps.resize(sp.size());
-                std::vector<p2m::Vec3d> sp_n(sp.size(), {0, 0, 0});
-                std::vector<p2m::Vec3d> acc_n(sp.size(), {0, 0, 0});
-                for (size_t fi = 0; fi < pts.size(); ++fi) acc_n[f2s[fi]] = acc_n[f2s[fi]] + nrm[fi];
-                for (size_t i = 0; i < sp.size(); ++i) {
-                    uint32_t oi = sptree.orig_indices[i];
-                    sptree.areas[i] = sa[oi];
-                    sptree.eps[i] = se[oi];
-                    p2m::Vec3d v = p2m::normalize(acc_n[oi]);
-                    sp_n[i] = (p2m::norm(v) > 0.5) ? v : p2m::Vec3d{1, 0, 0};
-                }
-                p2m::CudaTreecodeContext sp_ctx;
-                sp_ctx.upload_geometry(sptree);
-                w_iso = sp_ctx.run_dwg_jacobi(sptree, sp_n, 6, 0.5, 0.25, &k1);
-                // Prolongate superpoint dipole field to fine points & vote patch signs
-                std::vector<p2m::Vec3d> sp_n_orig(sp.size());
-                for (size_t i = 0; i < sp.size(); ++i) sp_n_orig[sptree.orig_indices[i]] = sp_n[i];
-                for (size_t fi = 0; fi < pts.size(); ++fi) nrm[fi] = sp_n_orig[f2s[fi]];
-                std::vector<p2m::Vec3d> synced;
-                p2m::vote_patch_signs(patches, nrm, synced, 16);
-                nrm.swap(synced);
-                p2m::fix_parallel_slab_patches(tree, patches, nrm);
-                // Stage 2: restrict synced patch normals to superpoints, 2 GPU DWG steps, re-vote!
-                acc_n.assign(sp.size(), {0, 0, 0});
-                for (size_t fi = 0; fi < pts.size(); ++fi) acc_n[f2s[fi]] = acc_n[f2s[fi]] + nrm[fi] * tree.areas[fi];
-                for (size_t i = 0; i < sp.size(); ++i) {
-                    p2m::Vec3d v = p2m::normalize(acc_n[sptree.orig_indices[i]]);
-                    sp_n[i] = (p2m::norm(v) > 0.5) ? v : sp_n[i];
-                }
-                w_iso = sp_ctx.run_dwg_jacobi(sptree, sp_n, 2, 0.5, 0.0, &k2);
-                for (size_t i = 0; i < sp.size(); ++i) sp_n_orig[sptree.orig_indices[i]] = sp_n[i];
-                for (size_t fi = 0; fi < pts.size(); ++fi) {
-                    const p2m::Vec3d& ref_d = sp_n_orig[f2s[fi]];
-                    if (have_gpu_pca) {
-                        const p2m::Vec3d& pn = gpu_pca_n[fi];
-                        nrm[fi] = (p2m::dot(pn, ref_d) >= 0.0) ? pn : -pn;
-                    } else {
-                        nrm[fi] = ref_d;
+            double k1 = 0.0, k2 = 0.0;
+            if (use_ctx && pts.size() > 100000) {
+                std::vector<p2m::Vec3d> sp;
+                std::vector<double> sa, se;
+                std::vector<int32_t> f2s;
+                p2m::extract_rg_superpoints(tree, 6, sp, sa, se, f2s);
+                if (sp.size() >= 256 && sp.size() < pts.size() / 4) {
+                    p2m::MortonTreecode sptree;
+                    sptree.build(sp, 16, 10);
+                    sptree.areas.resize(sp.size());
+                    sptree.eps.resize(sp.size());
+                    std::vector<p2m::Vec3d> sp_n(sp.size(), {0, 0, 0});
+                    std::vector<p2m::Vec3d> acc_n(sp.size(), {0, 0, 0});
+                    for (size_t fi = 0; fi < pts.size(); ++fi) acc_n[f2s[fi]] = acc_n[f2s[fi]] + nrm[fi];
+                    for (size_t i = 0; i < sp.size(); ++i) {
+                        uint32_t oi = sptree.orig_indices[i];
+                        sptree.areas[i] = sa[oi];
+                        sptree.eps[i] = se[oi];
+                        p2m::Vec3d v = p2m::normalize(acc_n[oi]);
+                        sp_n[i] = (p2m::norm(v) > 0.5) ? v : p2m::Vec3d{1, 0, 0};
                     }
+                    p2m::CudaTreecodeContext sp_ctx;
+                    sp_ctx.upload_geometry(sptree);
+                    w_iso = sp_ctx.run_dwg_jacobi(sptree, sp_n, 6, 0.5, 0.25, &k1);
+                    std::vector<p2m::Vec3d> sp_n_orig(sp.size());
+                    for (size_t i = 0; i < sp.size(); ++i) sp_n_orig[sptree.orig_indices[i]] = sp_n[i];
+                    for (size_t fi = 0; fi < pts.size(); ++fi) nrm[fi] = sp_n_orig[f2s[fi]];
+                    std::vector<p2m::Vec3d> synced;
+                    p2m::vote_patch_signs(patches, nrm, synced, 16);
+                    nrm.swap(synced);
+                    p2m::fix_parallel_slab_patches(tree, patches, nrm);
+                    acc_n.assign(sp.size(), {0, 0, 0});
+                    for (size_t fi = 0; fi < pts.size(); ++fi) acc_n[f2s[fi]] = acc_n[f2s[fi]] + nrm[fi] * tree.areas[fi];
+                    for (size_t i = 0; i < sp.size(); ++i) {
+                        p2m::Vec3d v = p2m::normalize(acc_n[sptree.orig_indices[i]]);
+                        sp_n[i] = (p2m::norm(v) > 0.5) ? v : sp_n[i];
+                    }
+                    w_iso = sp_ctx.run_dwg_jacobi(sptree, sp_n, 2, 0.5, 0.0, &k2);
+                    for (size_t i = 0; i < sp.size(); ++i) sp_n_orig[sptree.orig_indices[i]] = sp_n[i];
+                    for (size_t fi = 0; fi < pts.size(); ++fi) {
+                        const p2m::Vec3d& ref_d = sp_n_orig[f2s[fi]];
+                        if (have_gpu_pca) {
+                            const p2m::Vec3d& pn = gpu_pca_n[fi];
+                            nrm[fi] = (p2m::dot(pn, ref_d) >= 0.0) ? pn : -pn;
+                        } else {
+                            nrm[fi] = ref_d;
+                        }
+                    }
+                    p2m::vote_patch_signs(patches, nrm, synced, 16);
+                    nrm.swap(synced);
+                    p2m::fix_parallel_slab_patches(tree, patches, nrm);
+                    out_st.gpu_diff_ms = k1 + k2;
+                } else {
+                    w_iso = gpu_ctx.run_dwg_jacobi(tree, nrm, 6, 0.5, 0.25, &k1);
+                    std::vector<p2m::Vec3d> synced;
+                    p2m::vote_patch_signs(patches, nrm, synced, 16);
+                    nrm.swap(synced);
+                    p2m::fix_parallel_slab_patches(tree, patches, nrm);
+                    w_iso = gpu_ctx.run_dwg_jacobi(tree, nrm, 2, 0.5, 0.0, &k2);
+                    p2m::vote_patch_signs(patches, nrm, synced, 16);
+                    nrm.swap(synced);
+                    p2m::fix_parallel_slab_patches(tree, patches, nrm);
+                    out_st.gpu_diff_ms = k1 + k2;
                 }
-                p2m::vote_patch_signs(patches, nrm, synced, 16);
-                nrm.swap(synced);
-                p2m::fix_parallel_slab_patches(tree, patches, nrm);
-                gpu_diff_ms = k1 + k2;
-            } else {
+            } else if (use_ctx) {
                 w_iso = gpu_ctx.run_dwg_jacobi(tree, nrm, 6, 0.5, 0.25, &k1);
                 std::vector<p2m::Vec3d> synced;
                 p2m::vote_patch_signs(patches, nrm, synced, 16);
@@ -401,42 +404,30 @@ int main(int argc, char** argv) {
                 p2m::vote_patch_signs(patches, nrm, synced, 16);
                 nrm.swap(synced);
                 p2m::fix_parallel_slab_patches(tree, patches, nrm);
-                gpu_diff_ms = k1 + k2;
+                out_st.gpu_diff_ms = k1 + k2;
+            } else {
+                p2m::CudaDwgTiming gt1{}, gt2{};
+                w_iso = p2m::run_dwg_jacobi_cuda(tree, nrm, 6, 0.5, 0.25, false, 0.0, &gt1, true);
+                std::vector<p2m::Vec3d> synced;
+                p2m::vote_patch_signs(patches, nrm, synced, 16);
+                nrm.swap(synced);
+                p2m::fix_parallel_slab_patches(tree, patches, nrm);
+                w_iso = p2m::run_dwg_jacobi_cuda(tree, nrm, 2, 0.5, 0.0, false, 0.0, &gt2, true);
+                p2m::vote_patch_signs(patches, nrm, synced, 16);
+                nrm.swap(synced);
+                p2m::fix_parallel_slab_patches(tree, patches, nrm);
+                out_st.gpu_diff_ms = gt1.diffuse_kernel_ms + gt2.diffuse_kernel_ms;
             }
-        } else if (use_ctx) {
-            w_iso = gpu_ctx.run_dwg_jacobi(tree, nrm, 6, 0.5, 0.25, &k1);
-            std::vector<p2m::Vec3d> synced;
-            p2m::vote_patch_signs(patches, nrm, synced, 16);
-            nrm.swap(synced);
-            p2m::fix_parallel_slab_patches(tree, patches, nrm);
-            w_iso = gpu_ctx.run_dwg_jacobi(tree, nrm, 2, 0.5, 0.0, &k2);
-            p2m::vote_patch_signs(patches, nrm, synced, 16);
-            nrm.swap(synced);
-            p2m::fix_parallel_slab_patches(tree, patches, nrm);
-            gpu_diff_ms = k1 + k2;
-        } else {
-            p2m::CudaDwgTiming gt1{}, gt2{};
-            w_iso = p2m::run_dwg_jacobi_cuda(tree, nrm, 6, 0.5, 0.25, false, 0.0, &gt1, true);
-            std::vector<p2m::Vec3d> synced;
-            p2m::vote_patch_signs(patches, nrm, synced, 16);
-            nrm.swap(synced);
-            p2m::fix_parallel_slab_patches(tree, patches, nrm);
-            w_iso = p2m::run_dwg_jacobi_cuda(tree, nrm, 2, 0.5, 0.0, false, 0.0, &gt2, true);
-            p2m::vote_patch_signs(patches, nrm, synced, 16);
-            nrm.swap(synced);
-            p2m::fix_parallel_slab_patches(tree, patches, nrm);
-            gpu_diff_ms = gt1.diffuse_kernel_ms + gt2.diffuse_kernel_ms;
-        }
 #else
-        w_iso = p2m::run_dwg_jacobi_cpu(tree, nrm, 6, 0.5, 0.25, false, 0.0);
-        std::vector<p2m::Vec3d> synced;
-        p2m::vote_patch_signs(patches, nrm, synced, 16);
-        nrm.swap(synced);
-        p2m::fix_parallel_slab_patches(tree, patches, nrm);
-        w_iso = p2m::run_dwg_jacobi_cpu(tree, nrm, 2, 0.5, 0.0, false, 0.0);
-        p2m::vote_patch_signs(patches, nrm, synced, 16);
-        nrm.swap(synced);
-        p2m::fix_parallel_slab_patches(tree, patches, nrm);
+            w_iso = p2m::run_dwg_jacobi_cpu(tree, nrm, 6, 0.5, 0.25, false, 0.0);
+            std::vector<p2m::Vec3d> synced;
+            p2m::vote_patch_signs(patches, nrm, synced, 16);
+            nrm.swap(synced);
+            p2m::fix_parallel_slab_patches(tree, patches, nrm);
+            w_iso = p2m::run_dwg_jacobi_cpu(tree, nrm, 2, 0.5, 0.0, false, 0.0);
+            p2m::vote_patch_signs(patches, nrm, synced, 16);
+            nrm.swap(synced);
+            p2m::fix_parallel_slab_patches(tree, patches, nrm);
 #endif
         }
         p2m::snap_unpatched_normals(tree, patches, nrm, 14, 16,
@@ -450,11 +441,11 @@ int main(int argc, char** argv) {
     } else {
 #ifdef P2M_HAS_CUDA
         if (use_ctx) {
-            w_iso = gpu_ctx.run_dwg_jacobi(tree, nrm, 12, 0.5, 0.25, &gpu_diff_ms);
+            w_iso = gpu_ctx.run_dwg_jacobi(tree, nrm, 12, 0.5, 0.25, &out_st.gpu_diff_ms);
         } else {
             p2m::CudaDwgTiming gt{};
             w_iso = p2m::run_dwg_jacobi_cuda(tree, nrm, 12, 0.5, 0.25, false, 0.0, &gt, true);
-            gpu_diff_ms = gt.diffuse_kernel_ms;
+            out_st.gpu_diff_ms = gt.diffuse_kernel_ms;
         }
 #else
         w_iso = p2m::run_dwg_jacobi_cpu(tree, nrm, 12, 0.5, 0.25, false, 0.0);
@@ -464,22 +455,16 @@ int main(int argc, char** argv) {
                                       have_gpu_pca ? 14 : 0);
     }
 
-    // Phase 14 Breakthrough 1: Scale-Invariant Normal Noise Ratio + Quadratic Bilateral Jet Projection (QBJP)
-    double noise_ratio = 0.0;
-    double disk_alpha_eff = disk_alpha;
-    bool used_qbjp = false;
-    bool used_jet_subdiv = false;
-    if (noise_adapted && use_qbjp && !cad_mode) {
-        noise_ratio = p2m::estimate_normal_noise_ratio(
+    // Phase 14 Breakthrough 1: QBJP Denoising
+    double disk_alpha_eff = opt.disk_alpha;
+    if (noise_adapted && opt.use_qbjp && !opt.cad_mode) {
+        out_st.noise_ratio = p2m::estimate_normal_noise_ratio(
             tree, nrm, have_gpu_pca ? &gpu_knn_idx : nullptr, have_gpu_pca ? 14 : 0);
-        // Quadratic-residual noise_ratio cleanly separates genuine 3D noise (0.20-0.65)
-        // from clean high-curvature sparse shapes (<0.12, e.g. 5K armadillo)!
-        if (noise_ratio > 0.16 && pts.size() <= 120000) {
+        if (out_st.noise_ratio > 0.16 && pts.size() <= 120000) {
             std::vector<p2m::Vec3d> denoised_pts;
-            const int qpasses = (noise_ratio > 0.34) ? 3 : 2;
-            const int qk = (noise_ratio > 0.34) ? 28 : 22;
+            const int qpasses = (out_st.noise_ratio > 0.34) ? 3 : 2;
+            const int qk = (out_st.noise_ratio > 0.34) ? 28 : 22;
             p2m::denoise_points_quadric_bilateral(tree, nrm, denoised_pts, qpasses, qk);
-            // Rebuild Morton tree on curvature-debiased denoised points (remapping normals!)
             p2m::MortonTreecode dtree;
             dtree.build(denoised_pts, 16, 12);
             std::vector<p2m::Vec3d> dnrm(denoised_pts.size());
@@ -500,30 +485,29 @@ int main(int argc, char** argv) {
             p2m::bilateral_filter_normals(tree, nrm, 1, 16, 18.0,
                                           have_gpu_pca ? &gpu_knn_idx : nullptr,
                                           have_gpu_pca ? 14 : 0);
-            disk_alpha_eff = std::clamp(disk_alpha + 3.0 * (noise_ratio - 0.14), disk_alpha, 3.2);
-            used_qbjp = true;
+            disk_alpha_eff = std::clamp(opt.disk_alpha + 3.0 * (out_st.noise_ratio - 0.14), opt.disk_alpha, 3.2);
+            out_st.used_qbjp = true;
         }
     }
-    double patch_ms = std::max(0.0, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_patch0).count() - gpu_diff_ms);
+    out_st.disk_alpha_eff = disk_alpha_eff;
+    out_st.patch_ms = std::max(0.0, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_patch0).count() - out_st.gpu_diff_ms);
 
-    // Optional osculating paraboloid curvature H_i for QOD-GWN
     std::vector<double> mean_curv;
     const std::vector<double>* curv_ptr = nullptr;
-    if (use_od && use_qod && !noise_adapted && !cad_mode) {
+    (void)curv_ptr;
+    if (opt.use_od && opt.use_qod && !noise_adapted && !opt.cad_mode) {
         p2m::compute_signed_mean_curvature(tree, nrm, disk_alpha_eff, mean_curv,
                                            have_gpu_pca ? &gpu_knn_idx : nullptr,
                                            have_gpu_pca ? 14 : 0);
         curv_ptr = &mean_curv;
+        out_st.used_curv = true;
     }
 
-    // Helper lambda: Global outward winding check & Gauss-integral area self-calibration
     auto calibrate_gwn_field = [&](double alpha_use) {
         (void)alpha_use;
         tree.update_moments(nrm);
 #ifdef P2M_HAS_CUDA
-        if (use_ctx) {
-            gpu_ctx.sync_normals_and_moments(tree, nrm, alpha_use, curv_ptr);
-        }
+        if (use_ctx) gpu_ctx.sync_normals_and_moments(tree, nrm, alpha_use, curv_ptr);
 #endif
         std::vector<p2m::Vec3d> sample_pts;
         size_t step = std::max<size_t>(1, tree.points.size() / 1024);
@@ -531,13 +515,10 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < tree.points.size(); i += step) sample_pts.push_back(tree.points[i]);
         std::vector<double> ws(sample_pts.size(), 0.0);
 #ifdef P2M_HAS_CUDA
-        if (use_od) {
+        if (opt.use_od) {
             std::vector<double> f0;
-            if (use_ctx) {
-                gpu_ctx.eval_od_gwn_points(sample_pts, 0.0, 0.5, f0, nullptr);
-            } else {
-                p2m::eval_od_gwn_points_cuda(tree, nrm, sample_pts, 0.0, 0.5, alpha_use, f0, nullptr, curv_ptr);
-            }
+            if (use_ctx) gpu_ctx.eval_od_gwn_points(sample_pts, 0.0, 0.5, f0, nullptr);
+            else p2m::eval_od_gwn_points_cuda(tree, nrm, sample_pts, 0.0, 0.5, alpha_use, f0, nullptr, curv_ptr);
             for (size_t i = 0; i < f0.size(); ++i) ws[i] = -f0[i];
         } else {
             std::vector<double> f0;
@@ -561,7 +542,6 @@ int main(int argc, char** argv) {
         }
         std::nth_element(ws.begin(), ws.begin() + static_cast<std::ptrdiff_t>(ws.size() / 2), ws.end());
         double ws_med = ws[ws.size() / 2];
-        // First-principles Gauss-integral area self-calibration
         if (ws_med > 0.56 && ws_med < 8.0) {
             const double area_scale = 0.5 / ws_med;
             for (double& a : tree.areas) a *= area_scale;
@@ -575,16 +555,16 @@ int main(int argc, char** argv) {
         }
     };
     calibrate_gwn_field(disk_alpha_eff);
+    out_st.w_iso = w_iso;
 
     // 4. Plane Peeling + Weingarten-Spectral Analytic Primitive Peeling
-    //    Phase 14: Fast strided screening for massive (>80K) clouds eliminates multi-second CPU waste!
     auto t_prim0 = std::chrono::steady_clock::now();
-    const double cell_h = 2.0 / static_cast<double>(grid_N);
+    const double cell_h = 2.0 / static_cast<double>(opt.grid_N);
     double plane_cov = 0.0;
     std::vector<p2m::DominantPlane> dom_det;
     p2m::AnalyticDetectionResult adet{};
-    bool skip_heavy_prims = false;
-    if (!cad_mode && pts.size() > 80000) {
+    bool skip_heavy_prims = (!opt.allow_cad_lock && !opt.use_brep && !opt.use_analytic_csg && !opt.use_hybrid && !opt.use_hybrid_crease);
+    if (!skip_heavy_prims && !opt.cad_mode && pts.size() > 80000) {
         const size_t stride = std::max<size_t>(1, tree.points.size() / 32000);
         std::vector<p2m::Vec3d> sub_p, sub_n;
         sub_p.reserve(32000); sub_n.reserve(32000);
@@ -604,10 +584,10 @@ int main(int argc, char** argv) {
         }
     }
     if (!skip_heavy_prims) {
-        dom_det = use_peel
+        dom_det = opt.use_peel
             ? p2m::detect_dominant_planes_peeling(tree, nrm, cell_h, &plane_cov, 0.012, 0.12)
             : p2m::detect_dominant_planes_detailed(tree, nrm, cell_h, &plane_cov, 0.012, 0.12);
-        if (use_analytic_csg && !noise_adapted && !cad_mode &&
+        if (opt.use_analytic_csg && !noise_adapted && !opt.cad_mode &&
             (pts.size() <= 150000 || plane_cov >= 0.08)) {
             adet = p2m::detect_analytic_primitives_weingarten(
                 tree, nrm, cell_h, dom_det,
@@ -615,7 +595,10 @@ int main(int argc, char** argv) {
                 have_gpu_pca ? 14 : 0);
         }
     }
-    double prim_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_prim0).count();
+    out_st.prim_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_prim0).count();
+    out_st.dom_planes = dom_det.size();
+    out_st.plane_cov = plane_cov;
+    out_st.adet = adet;
 
     double curved_cov = 0.0;
     if (!adet.prims.empty() && !tree.points.empty()) {
@@ -625,20 +608,17 @@ int main(int argc, char** argv) {
         }
         curved_cov = static_cast<double>(curved_inliers) / static_cast<double>(tree.points.size());
     }
-    const bool is_analytic_csg = use_analytic_csg && !cad_mode &&
+    const bool is_analytic_csg = opt.use_analytic_csg && !opt.cad_mode &&
                                  (adet.num_cylinders + adet.num_spheres >= 1) &&
                                  (curved_cov >= 0.05) && (plane_cov < 0.95) &&
                                  (adet.total_coverage >= 0.78);
     const bool is_polyhedral_cad = (!is_analytic_csg) &&
-                                   (cad_mode || (dom_det.size() >= 3 && plane_cov >= 0.78));
-    const bool is_hybrid_cad_organic = (!is_analytic_csg && !is_polyhedral_cad) && use_hybrid &&
+                                   (opt.cad_mode || (opt.allow_cad_lock && dom_det.size() >= 3 && plane_cov >= 0.78));
+    const bool is_hybrid_cad_organic = (!is_analytic_csg && !is_polyhedral_cad) && opt.use_hybrid &&
                                        (!dom_det.empty()) && (plane_cov >= 0.15);
 
-    // Phase 14 Breakthroughs 2 & 3:
-    //   - Clean smooth non-CAD clouds: 2nd-order Quadric-Jet normal refinement (eliminates PCA curvature bias -> higher NC!)
-    //   - Clean ultra-sparse smooth clouds (N <= 12K, !used_qbjp): 7-Point Osculating Quadric-Jet Dipole Subdivision (JetSubdiv-OD!)
-    if (!used_qbjp && !is_polyhedral_cad && !is_analytic_csg && !is_hybrid_cad_organic) {
-        if (use_jet_subdiv && tree.points.size() <= 12000 && tree.points.size() >= 64) {
+    if (!out_st.used_qbjp && !is_polyhedral_cad && !is_analytic_csg && !is_hybrid_cad_organic) {
+        if (opt.use_jet_subdiv && tree.points.size() <= 12000 && tree.points.size() >= 64) {
             std::vector<p2m::Vec3d> s_pts, s_nrm;
             std::vector<double> s_areas, s_eps;
             p2m::subdivide_sparse_quadric_dipoles(tree, nrm, s_pts, s_nrm, s_areas, s_eps, 18);
@@ -657,83 +637,70 @@ int main(int argc, char** argv) {
                 }
                 tree = std::move(stree);
                 nrm = std::move(snrm);
-                // Area was split 7-way -> sqrt(a_m/pi) shrinks by 1/sqrt(7)=0.378;
-                // disk_alpha_eff = 3.6 restores exact 2.0x sub-dipole overlap so sparse gaps seal smoothly!
                 disk_alpha_eff = std::max(disk_alpha_eff, 3.6);
+                out_st.disk_alpha_eff = disk_alpha_eff;
 #ifdef P2M_HAS_CUDA
-                if (use_ctx) {
-                    gpu_ctx.upload_geometry(tree);
-                }
+                if (use_ctx) gpu_ctx.upload_geometry(tree);
 #endif
                 calibrate_gwn_field(disk_alpha_eff);
-                used_jet_subdiv = true;
+                out_st.w_iso = w_iso;
+                out_st.used_jet_subdiv = true;
             }
-        } else if (use_jet && !noise_adapted && tree.points.size() <= 150000) {
+        } else if (opt.use_jet && !noise_adapted && tree.points.size() <= 150000) {
             p2m::refine_normals_quadric_jet(tree, nrm, 20,
                                             have_gpu_pca ? &gpu_knn_idx : nullptr,
                                             have_gpu_pca ? 14 : 0);
             calibrate_gwn_field(disk_alpha_eff);
+            out_st.w_iso = w_iso;
         }
     }
+
     const bool use_direct_gpu_sparse =
 #ifdef P2M_HAS_CUDA
-        use_ctx && use_gpu_sparse && use_od && !use_mls &&
+        use_ctx && opt.use_gpu_sparse && opt.use_od && !opt.use_mls &&
         (!is_analytic_csg && !is_polyhedral_cad && !is_hybrid_cad_organic) &&
-        (force_sparse || grid_N >= 128);
+        (opt.force_sparse || opt.grid_N >= 128);
 #else
         false;
 #endif
     const bool use_legacy_sparse =
         (!use_direct_gpu_sparse) &&
         (!is_analytic_csg && !is_polyhedral_cad && !is_hybrid_cad_organic) &&
-        (force_sparse || grid_N >= 192);
+        (opt.force_sparse || opt.grid_N >= 192);
+    out_st.use_direct_gpu_sparse = use_direct_gpu_sparse;
+    out_st.use_legacy_sparse = use_legacy_sparse;
+    out_st.reported_N = use_direct_gpu_sparse ? (std::max(16, (opt.grid_N + 3) / 4) * 4) : opt.grid_N;
 
     p2m::TriMesh mesh;
     p2m::OctBSPStats st{};
-    bool used_cad_lock = false;
-    bool used_brep = false;
-    bool used_analytic_csg = false;
-    size_t sparse_corners = 0;
-#ifdef P2M_HAS_CUDA
-    p2m::CudaSparseKuhnStats gk_stats{};
-#endif
 
     auto t_cont0 = std::chrono::steady_clock::now();
 
-    if (is_polyhedral_cad && use_brep) {
+    if (is_polyhedral_cad && opt.use_brep) {
         if (auto cvx = p2m::try_extract_exact_convex_polyhedron(tree, dom_det, plane_cov, 1.0)) {
             mesh = std::move(*cvx);
-            used_cad_lock = true;
-            used_brep = true;
+            out_st.used_cad_lock = true;
+            out_st.used_brep = true;
         }
     }
     if (!mesh.tris.empty()) {
-        // Exact theoretical-minimum convex B-Rep extracted directly in < 1 ms!
+        // Exact convex B-Rep extracted in < 1 ms
     } else
 #ifdef P2M_HAS_CUDA
     if (use_direct_gpu_sparse) {
-        // ====================================================================
-        // PHASE 9 BREAKTHROUGH 2: GPU-DIRECT BRICK-INDEXED KUHN-6 CONTOURING!
-        // Zero CPU hash maps, 4-step safeguarded Secant+Bisection, bit-exact
-        // canonical 7-direction edge ownership -> SI=0, BndE=0, NME=0, Deg=0!
-        // ====================================================================
-        gpu_ctx.extract_sparse_od_gwn_kuhn(grid_N, 1.0, w_iso, 0.5, mesh, &gk_stats);
-        gpu_grid_ms = gk_stats.coarse_ms + gk_stats.fine_eval_ms;
-        gpu_edge_ms = gk_stats.edge_root_ms;
-        sparse_corners = gk_stats.fine_corners;
+        gpu_ctx.extract_sparse_od_gwn_kuhn(opt.grid_N, 1.0, w_iso, 0.5, mesh, &out_st.gk_stats);
+        out_st.gpu_grid_ms = out_st.gk_stats.coarse_ms + out_st.gk_stats.fine_eval_ms;
+        out_st.gpu_edge_ms = out_st.gk_stats.edge_root_ms;
+        out_st.sparse_corners = out_st.gk_stats.fine_corners;
     } else if (use_legacy_sparse) {
-        // Phase 6 legacy CPU-hash sparse narrow-band path (kept for honest A/B comparison!)
         const int sub = 4;
-        const int Nc = std::max(16, grid_N / sub);
+        const int Nc = std::max(16, opt.grid_N / sub);
         const int N_eff = Nc * sub;
         const int Nc1 = Nc + 1;
         std::vector<double> cvals;
         double t_cg = 0.0, t_fg = 0.0;
-        if (use_od) {
-            p2m::eval_od_gwn_grid_cuda(tree, nrm, Nc, 1.0, w_iso, 0.5, disk_alpha_eff, cvals, &t_cg, curv_ptr);
-        } else {
-            p2m::eval_gwn_grid_cuda(tree, nrm, Nc, 1.0, w_iso, 0.5, cvals, &t_cg, true);
-        }
+        if (opt.use_od) p2m::eval_od_gwn_grid_cuda(tree, nrm, Nc, 1.0, w_iso, 0.5, disk_alpha_eff, cvals, &t_cg, curv_ptr);
+        else p2m::eval_gwn_grid_cuda(tree, nrm, Nc, 1.0, w_iso, 0.5, cvals, &t_cg, true);
 
         auto cgidx = [Nc1](int ix, int iy, int iz) -> size_t {
             return (static_cast<size_t>(iz) * Nc1 + iy) * Nc1 + ix;
@@ -742,13 +709,12 @@ int main(int argc, char** argv) {
             return (static_cast<size_t>(iz) * Nc + iy) * Nc + ix;
         };
         std::vector<uint8_t> coarse_active(static_cast<size_t>(Nc) * Nc * Nc, 0);
-        for (int iz = 0; iz < Nc; ++iz) {
-            for (int iy = 0; iy < Nc; ++iy) {
+        for (int iz = 0; iz < Nc; ++iz)
+            for (int iy = 0; iy < Nc; ++iy)
                 for (int ix = 0; ix < Nc; ++ix) {
                     int inc = 0;
-                    for (int c = 0; c < 8; ++c) {
+                    for (int c = 0; c < 8; ++c)
                         if (cvals[cgidx(ix + (c & 1), iy + ((c >> 1) & 1), iz + ((c >> 2) & 1))] < 0.0) ++inc;
-                    }
                     if (inc == 0 || inc == 8) continue;
                     for (int dz = -1; dz <= 1; ++dz)
                         for (int dy = -1; dy <= 1; ++dy)
@@ -758,13 +724,8 @@ int main(int argc, char** argv) {
                                     coarse_active[ccidx(nx, ny, nz)] = 1;
                             }
                 }
-            }
-        }
-
         auto fckey = [](int ix, int iy, int iz) noexcept -> uint64_t {
-            return (static_cast<uint64_t>(iz) << 40)
-                 | (static_cast<uint64_t>(iy) << 20)
-                 |  static_cast<uint64_t>(ix);
+            return (static_cast<uint64_t>(iz) << 40) | (static_cast<uint64_t>(iy) << 20) | static_cast<uint64_t>(ix);
         };
         const double fh = 2.0 / static_cast<double>(N_eff);
         std::vector<std::array<int, 3>> fine_cells;
@@ -773,9 +734,8 @@ int main(int argc, char** argv) {
         corner_id_map.reserve(1u << 20);
         query_pts.reserve(1u << 20);
         fine_cells.reserve(1u << 19);
-
-        for (int cz = 0; cz < Nc; ++cz) {
-            for (int cy = 0; cy < Nc; ++cy) {
+        for (int cz = 0; cz < Nc; ++cz)
+            for (int cy = 0; cy < Nc; ++cy)
                 for (int cx = 0; cx < Nc; ++cx) {
                     if (!coarse_active[ccidx(cx, cy, cz)]) continue;
                     int bx = cx * sub, by = cy * sub, bz = cz * sub;
@@ -791,16 +751,11 @@ int main(int argc, char** argv) {
                             for (int fx = 0; fx < sub; ++fx)
                                 fine_cells.push_back({bx + fx, by + fy, bz + fz});
                 }
-            }
-        }
-        sparse_corners = query_pts.size();
+        out_st.sparse_corners = query_pts.size();
         std::vector<double> fvals;
-        if (use_od) {
-            p2m::eval_od_gwn_points_cuda(tree, nrm, query_pts, w_iso, 0.5, disk_alpha_eff, fvals, &t_fg, curv_ptr);
-        } else {
-            p2m::eval_gwn_points_cuda(tree, nrm, query_pts, w_iso, 0.5, fvals, &t_fg);
-        }
-        gpu_grid_ms = t_cg + t_fg;
+        if (opt.use_od) p2m::eval_od_gwn_points_cuda(tree, nrm, query_pts, w_iso, 0.5, disk_alpha_eff, fvals, &t_fg, curv_ptr);
+        else p2m::eval_gwn_points_cuda(tree, nrm, query_pts, w_iso, 0.5, fvals, &t_fg);
+        out_st.gpu_grid_ms = t_cg + t_fg;
 
         static constexpr int CUBE_EDGES[12][2] = {
             {0,1},{2,3},{4,5},{6,7}, {0,2},{1,3},{4,6},{5,7}, {0,4},{1,5},{2,6},{3,7}
@@ -834,46 +789,33 @@ int main(int argc, char** argv) {
             for (int e = 0; e < 12; ++e) try_edge(cid[CUBE_EDGES[e][0]], cid[CUBE_EDGES[e][1]]);
             for (int d = 0; d < 7; ++d) try_edge(cid[DIAGS[d][0]], cid[DIAGS[d][1]]);
         }
-        if (use_od) {
-            p2m::bisect_od_gwn_edges_cuda(tree, nrm, w_iso, 0.5, disk_alpha_eff, ea, eb, efa, et, &gpu_edge_ms, curv_ptr);
-        } else {
-            p2m::bisect_gwn_edges_cuda(tree, nrm, w_iso, 0.5, ea, eb, efa, et, &gpu_edge_ms);
-        }
+        if (opt.use_od) p2m::bisect_od_gwn_edges_cuda(tree, nrm, w_iso, 0.5, disk_alpha_eff, ea, eb, efa, et, &out_st.gpu_edge_ms, curv_ptr);
+        else p2m::bisect_gwn_edges_cuda(tree, nrm, w_iso, 0.5, ea, eb, efa, et, &out_st.gpu_edge_ms);
         std::unordered_map<uint64_t, double> edge_t_map;
         edge_t_map.reserve(ekeys.size() * 2);
         for (size_t i = 0; i < ekeys.size(); ++i) edge_t_map.emplace(ekeys[i], et[i]);
-
-        mesh = p2m::extract_sparse_narrowband_kuhn_mt(N_eff, 1.0, 1024, fine_cells,
-                                                      corner_id_map, fvals, edge_t_map);
+        mesh = p2m::extract_sparse_narrowband_kuhn_mt(N_eff, 1.0, 1024, fine_cells, corner_id_map, fvals, edge_t_map);
     } else
 #endif
     if (is_analytic_csg) {
-        // ====================================================================
-        // PHASE 9 BREAKTHROUGH 1: WEINGARTEN-SPECTRAL ANALYTIC-CSG-VHO!
-        // Handles Planes + Outer/Inner Cylinders + Spheres with razor-sharp
-        // 90-deg circular rims, exact Chi, and Link-Condition flat collapse!
-        // ====================================================================
-        used_analytic_csg = true;
+        out_st.used_analytic_csg = true;
         std::vector<double> gvals;
 #ifdef P2M_HAS_CUDA
-        if (use_ctx) {
-            gpu_ctx.eval_od_gwn_grid(grid_N, 1.0, w_iso, 0.5, gvals, &gpu_grid_ms);
-        } else {
-            p2m::eval_od_gwn_grid_cuda(tree, nrm, grid_N, 1.0, w_iso, 0.5, disk_alpha_eff, gvals, &gpu_grid_ms, curv_ptr);
-        }
+        if (use_ctx) gpu_ctx.eval_od_gwn_grid(opt.grid_N, 1.0, w_iso, 0.5, gvals, &out_st.gpu_grid_ms);
+        else p2m::eval_od_gwn_grid_cuda(tree, nrm, opt.grid_N, 1.0, w_iso, 0.5, disk_alpha_eff, gvals, &out_st.gpu_grid_ms, curv_ptr);
 #else
-        const int N1 = grid_N + 1;
-        const double h = 2.0 / grid_N;
+        const int N1 = opt.grid_N + 1;
+        const double h = 2.0 / opt.grid_N;
         gvals.resize(static_cast<size_t>(N1) * N1 * N1);
-        for (int iz = 0; iz <= grid_N; ++iz)
-            for (int iy = 0; iy <= grid_N; ++iy)
-                for (int ix = 0; ix <= grid_N; ++ix)
+        for (int iz = 0; iz <= opt.grid_N; ++iz)
+            for (int iy = 0; iy <= opt.grid_N; ++iy)
+                for (int ix = 0; ix <= opt.grid_N; ++ix)
                     gvals[(static_cast<size_t>(iz) * N1 + iy) * N1 + ix] =
                         w_iso - tree.eval_point({-1.0 + ix * h, -1.0 + iy * h, -1.0 + iz * h}, nrm, 0.5, false, false).w;
 #endif
         p2m::AnalyticPrimitiveVHO avho;
         avho.build(tree, adet.prims);
-        mesh = p2m::extract_analytic_csg_mesh(grid_N, 1.0, gvals, avho, use_brep, &used_brep);
+        mesh = p2m::extract_analytic_csg_mesh(opt.grid_N, 1.0, gvals, avho, opt.use_brep, &out_st.used_brep);
     } else {
         std::vector<double> gvals;
         std::unordered_map<uint64_t, double> edge_t_map;
@@ -881,48 +823,43 @@ int main(int argc, char** argv) {
 
         const double mls_radius = std::max(3.2 * mean_eps, 1.35 * cell_h);
         const double mls_sigma = std::max(1.1 * mean_eps, 0.45 * cell_h);
+        (void)mls_radius; (void)mls_sigma;
 
 #ifdef P2M_HAS_CUDA
-        if (use_mls) {
-            p2m::eval_gwn_mls_grid_cuda(tree, nrm, grid_N, 1.0, w_iso, 0.5,
-                                        mls_radius, mls_sigma, mean_eps, gvals, &gpu_grid_ms);
+        if (opt.use_mls) {
+            p2m::eval_gwn_mls_grid_cuda(tree, nrm, opt.grid_N, 1.0, w_iso, 0.5,
+                                        mls_radius, mls_sigma, mean_eps, gvals, &out_st.gpu_grid_ms);
             std::vector<uint64_t> ekeys;
             std::vector<p2m::Vec3d> ea, eb, en;
             std::vector<double> efa, et;
-            collect_sign_change_edges(grid_N, 1.0, gvals, ekeys, ea, eb, efa);
+            collect_sign_change_edges(opt.grid_N, 1.0, gvals, ekeys, ea, eb, efa);
             p2m::bisect_gwn_mls_edges_cuda(tree, nrm, w_iso, 0.5,
                                            mls_radius, mls_sigma, mean_eps,
-                                           ea, eb, efa, et, en, &gpu_edge_ms);
+                                           ea, eb, efa, et, en, &out_st.gpu_edge_ms);
             edge_t_map.reserve(ekeys.size() * 2);
             edge_n_map.reserve(ekeys.size() * 2);
             for (size_t i = 0; i < ekeys.size(); ++i) {
                 edge_t_map.emplace(ekeys[i], et[i]);
                 edge_n_map.emplace(ekeys[i], en[i]);
             }
-        } else if (use_od) {
-            if (use_ctx) {
-                gpu_ctx.eval_od_gwn_grid(grid_N, 1.0, w_iso, 0.5, gvals, &gpu_grid_ms);
-            } else {
-                p2m::eval_od_gwn_grid_cuda(tree, nrm, grid_N, 1.0, w_iso, 0.5, disk_alpha_eff, gvals, &gpu_grid_ms, curv_ptr);
-            }
+        } else if (opt.use_od) {
+            if (use_ctx) gpu_ctx.eval_od_gwn_grid(opt.grid_N, 1.0, w_iso, 0.5, gvals, &out_st.gpu_grid_ms);
+            else p2m::eval_od_gwn_grid_cuda(tree, nrm, opt.grid_N, 1.0, w_iso, 0.5, disk_alpha_eff, gvals, &out_st.gpu_grid_ms, curv_ptr);
             std::vector<uint64_t> ekeys;
             std::vector<p2m::Vec3d> ea, eb;
             std::vector<double> efa, et;
-            collect_sign_change_edges(grid_N, 1.0, gvals, ekeys, ea, eb, efa);
-            if (use_ctx) {
-                gpu_ctx.bisect_od_gwn_edges(w_iso, 0.5, ea, eb, efa, et, &gpu_edge_ms);
-            } else {
-                p2m::bisect_od_gwn_edges_cuda(tree, nrm, w_iso, 0.5, disk_alpha_eff, ea, eb, efa, et, &gpu_edge_ms, curv_ptr);
-            }
+            collect_sign_change_edges(opt.grid_N, 1.0, gvals, ekeys, ea, eb, efa);
+            if (use_ctx) gpu_ctx.bisect_od_gwn_edges(w_iso, 0.5, ea, eb, efa, et, &out_st.gpu_edge_ms);
+            else p2m::bisect_od_gwn_edges_cuda(tree, nrm, w_iso, 0.5, disk_alpha_eff, ea, eb, efa, et, &out_st.gpu_edge_ms, curv_ptr);
             edge_t_map.reserve(ekeys.size() * 2);
             for (size_t i = 0; i < ekeys.size(); ++i) edge_t_map.emplace(ekeys[i], et[i]);
         } else {
-            p2m::eval_gwn_grid_cuda(tree, nrm, grid_N, 1.0, w_iso, 0.5, gvals, &gpu_grid_ms, true);
+            p2m::eval_gwn_grid_cuda(tree, nrm, opt.grid_N, 1.0, w_iso, 0.5, gvals, &out_st.gpu_grid_ms, true);
             std::vector<uint64_t> ekeys;
             std::vector<p2m::Vec3d> ea, eb;
             std::vector<double> efa, et;
-            collect_sign_change_edges(grid_N, 1.0, gvals, ekeys, ea, eb, efa);
-            p2m::bisect_gwn_edges_cuda(tree, nrm, w_iso, 0.5, ea, eb, efa, et, &gpu_edge_ms);
+            collect_sign_change_edges(opt.grid_N, 1.0, gvals, ekeys, ea, eb, efa);
+            p2m::bisect_gwn_edges_cuda(tree, nrm, w_iso, 0.5, ea, eb, efa, et, &out_st.gpu_edge_ms);
             edge_t_map.reserve(ekeys.size() * 2);
             for (size_t i = 0; i < ekeys.size(); ++i) edge_t_map.emplace(ekeys[i], et[i]);
         }
@@ -939,7 +876,7 @@ int main(int argc, char** argv) {
         for (const auto& dp : dom_det) dom_pl.push_back({dp.normal, dp.point});
 
         p2m::OctBSPOptions bo;
-        bo.grid_res = grid_N;
+        bo.grid_res = opt.grid_N;
         bo.precomputed_grid = gvals.empty() ? nullptr : &gvals;
         bo.precomputed_edge_t = edge_t_map.empty() ? nullptr : &edge_t_map;
         bo.precomputed_edge_n = edge_n_map.empty() ? nullptr : &edge_n_map;
@@ -954,23 +891,23 @@ int main(int argc, char** argv) {
             bo.pool_dist_frac = 0.20;
             bo.allow_unconditional_opposite = true;
 
-            if (allow_cad_lock && plane_cov >= 0.78 && dom_det.size() >= 3) {
-                used_cad_lock = true;
-                locked_cells.resize(static_cast<size_t>(grid_N) * grid_N * grid_N);
+            if (opt.allow_cad_lock && plane_cov >= 0.78 && dom_det.size() >= 3) {
+                out_st.used_cad_lock = true;
+                locked_cells.resize(static_cast<size_t>(opt.grid_N) * opt.grid_N * opt.grid_N);
                 const double pad = 1.05 * cell_h;
-                auto cidx = [grid_N](int ix, int iy, int iz) -> size_t {
-                    return (static_cast<size_t>(iz) * grid_N + iy) * grid_N + ix;
+                auto cidx = [N = opt.grid_N](int ix, int iy, int iz) -> size_t {
+                    return (static_cast<size_t>(iz) * N + iy) * N + ix;
                 };
                 for (int pid = 0; pid < static_cast<int>(dom_det.size()); ++pid) {
                     const auto& dp = dom_det[pid];
                     int x0 = std::max(0, static_cast<int>(std::floor((dp.bbox_min.x - pad + 1.0) / cell_h)));
-                    int x1 = std::min(grid_N - 1, static_cast<int>(std::floor((dp.bbox_max.x + pad + 1.0) / cell_h)));
+                    int x1 = std::min(opt.grid_N - 1, static_cast<int>(std::floor((dp.bbox_max.x + pad + 1.0) / cell_h)));
                     int y0 = std::max(0, static_cast<int>(std::floor((dp.bbox_min.y - pad + 1.0) / cell_h)));
-                    int y1 = std::min(grid_N - 1, static_cast<int>(std::floor((dp.bbox_max.y + pad + 1.0) / cell_h)));
+                    int y1 = std::min(opt.grid_N - 1, static_cast<int>(std::floor((dp.bbox_max.y + pad + 1.0) / cell_h)));
                     int z0 = std::max(0, static_cast<int>(std::floor((dp.bbox_min.z - pad + 1.0) / cell_h)));
-                    int z1 = std::min(grid_N - 1, static_cast<int>(std::floor((dp.bbox_max.z + pad + 1.0) / cell_h)));
-                    for (int iz = z0; iz <= z1; ++iz) {
-                        for (int iy = y0; iy <= y1; ++iy) {
+                    int z1 = std::min(opt.grid_N - 1, static_cast<int>(std::floor((dp.bbox_max.z + pad + 1.0) / cell_h)));
+                    for (int iz = z0; iz <= z1; ++iz)
+                        for (int iy = y0; iy <= y1; ++iy)
                             for (int ix = x0; ix <= x1; ++ix) {
                                 double mn_s = 1e30, mx_s = -1e30;
                                 for (int c = 0; c < 8; ++c) {
@@ -983,18 +920,12 @@ int main(int argc, char** argv) {
                                     mn_s = std::min(mn_s, s);
                                     mx_s = std::max(mx_s, s);
                                 }
-                                if (mn_s <= 1e-6 && mx_s >= -1e-6) {
-                                    locked_cells[cidx(ix, iy, iz)].push_back(pid);
-                                }
+                                if (mn_s <= 1e-6 && mx_s >= -1e-6) locked_cells[cidx(ix, iy, iz)].push_back(pid);
                             }
-                        }
-                    }
                 }
-                if (use_vho) {
+                if (opt.use_vho) {
                     vho.build(tree, dom_det);
-                    bo.locked_subcell_oracle = [&vho](const p2m::Vec3d& wc) -> bool {
-                        return vho.is_inside(wc);
-                    };
+                    bo.locked_subcell_oracle = [&vho](const p2m::Vec3d& wc) -> bool { return vho.is_inside(wc); };
                 }
                 bo.locked_cell_planes = &locked_cells;
             }
@@ -1017,8 +948,8 @@ int main(int argc, char** argv) {
 
         mesh = p2m::extract_octbsp_contouring(gf, bo, &st);
 
-        if (used_cad_lock && use_brep) {
-            if (prune_dust && !open_mode && mesh.tris.size() > 64) {
+        if (out_st.used_cad_lock && opt.use_brep) {
+            if (opt.prune_dust && !opt.open_mode && mesh.tris.size() > 64) {
                 p2m::prune_tiny_closed_components(mesh, 0.002, 0.005);
             }
             p2m::TriMesh collapsed = p2m::collapse_coplanar_halfedge_mesh(mesh, 1e-4, 4e-3);
@@ -1027,13 +958,10 @@ int main(int argc, char** argv) {
                 caud.non_manifold_edges == 0 && caud.degenerate_tris == 0 &&
                 caud.num_tris > 0 && caud.num_tris < mesh.tris.size()) {
                 mesh = std::move(collapsed);
-                used_brep = true;
+                out_st.used_brep = true;
             }
         }
-        // Strict 2-manifold safety net for extreme acute polyhedral CAD (e.g., 20-deg wedges):
-        // If VHO-LockCAD produced any non-manifold edge or self-intersection, fall back to
-        // strict-2-manifold AnalyticPrimitiveVHO + Kuhn-6 + Crease-Snap + Coplanar Collapse!
-        if (used_cad_lock && !dom_det.empty() && !gvals.empty()) {
+        if (out_st.used_cad_lock && !dom_det.empty() && !gvals.empty()) {
             auto laud = p2m::audit_mesh_exact(mesh);
             if (laud.non_manifold_edges > 0 || laud.self_intersections > 0 || laud.boundary_edges > 0) {
                 std::vector<p2m::AnalyticPrimitive> plane_prims;
@@ -1051,60 +979,236 @@ int main(int argc, char** argv) {
                 p2m::AnalyticPrimitiveVHO pvho;
                 pvho.build(tree, plane_prims);
                 bool fb_brep = false;
-                p2m::TriMesh fb = p2m::extract_analytic_csg_mesh(grid_N, 1.0, gvals, pvho, use_brep, &fb_brep);
+                p2m::TriMesh fb = p2m::extract_analytic_csg_mesh(opt.grid_N, 1.0, gvals, pvho, opt.use_brep, &fb_brep);
                 auto faud = p2m::audit_mesh_exact(fb);
                 if (faud.self_intersections == 0 && faud.boundary_edges == 0 &&
                     faud.non_manifold_edges == 0 && faud.degenerate_tris == 0 &&
                     faud.num_tris > 0) {
                     mesh = std::move(fb);
-                    used_analytic_csg = true;
-                    used_brep = fb_brep;
+                    out_st.used_analytic_csg = true;
+                    out_st.used_brep = fb_brep;
                 }
             }
         }
     }
 
     // Phase 15 (Track 4): optionally export oriented frame for next 4D temporal frame warm-start
-    if (!save_normals_path.empty()) {
+    if (!opt.save_normals_path.empty()) {
         std::vector<p2m::Vec3d> world_pts(tree.points.size());
         const double inv_sc = (tf.scale > 1e-12) ? (1.0 / tf.scale) : 1.0;
         for (size_t i = 0; i < tree.points.size(); ++i) {
             world_pts[i] = tree.points[i] * inv_sc + tf.center;
         }
-        p2m::save_oriented_frame_p2mn(save_normals_path, world_pts, nrm);
+        p2m::save_oriented_frame_p2mn(opt.save_normals_path, world_pts, nrm);
     }
 
-    size_t pruned_dust_tris = 0;
-    if (prune_dust && !open_mode && mesh.tris.size() > 16) {
-        pruned_dust_tris = p2m::prune_tiny_closed_components(mesh, 0.002, 0.005);
+    if (opt.prune_dust && !opt.open_mode && mesh.tris.size() > 16) {
+        out_st.pruned_dust_tris = p2m::prune_tiny_closed_components(mesh, 0.002, 0.005);
     }
 
-    // Phase 16: Hybrid CAD + Freeform Sharp Crease Locking (HybridCrease-Snap)
-    // Auto-activates on mixed mechanical+sculpted shapes (e.g. Fandisk) while preserving SI=0!
-    p2m::HybridCreaseStats hc_stats{};
-    if (use_hybrid_crease && !open_mode && !used_qbjp && !is_polyhedral_cad && !is_analytic_csg &&
+    // Phase 16: Opt-in HybridCrease-Snap
+    if (opt.use_hybrid_crease && !opt.open_mode && !out_st.used_qbjp && !is_polyhedral_cad && !is_analytic_csg &&
         !mesh.tris.empty() && tree.points.size() <= 150000) {
         mesh = p2m::snap_hybrid_sharp_creases(
             mesh, tree, nrm, cell_h, plane_cov, dom_det,
             have_gpu_pca ? &gpu_knn_idx : nullptr,
-            have_gpu_pca ? 14 : 0, &hc_stats);
+            have_gpu_pca ? 14 : 0, &out_st.hc_stats);
     }
-    size_t open_trimmed_tris = 0;
-    if (open_mode && !mesh.tris.empty()) {
-        double max_supp = std::max(open_mult * mean_eps, 1.5 * cell_h);
-#ifdef P2M_HAS_CUDA
-        if (use_ctx) {
-            mesh = gpu_ctx.trim_open_surface_balloons(mesh, max_supp, &open_trimmed_tris);
-        } else
-#endif
-        {
-            mesh = p2m::trim_open_surface_balloons(mesh, tree, max_supp, &open_trimmed_tris);
+
+    // Phase 18: Automatic Open-Surface Balloon Cap Detection (--auto-open)
+    bool do_open_trim = opt.open_mode;
+    const double max_supp = std::max(opt.open_mult * mean_eps, 1.5 * cell_h);
+    if (!do_open_trim && opt.auto_open && !mesh.tris.empty()) {
+        p2m::AutoOpenStats ao{};
+        if (p2m::detect_open_surface_balloon(mesh, tree, max_supp, &ao)) {
+            do_open_trim = true;
+            out_st.auto_open_trig = true;
         }
     }
 
-    double contour_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_cont0).count();
-    auto t_total1 = std::chrono::steady_clock::now();
-    double total_ms = std::chrono::duration<double, std::milli>(t_total1 - t_total0).count();
+    if (do_open_trim && !mesh.tris.empty()) {
+#ifdef P2M_HAS_CUDA
+        if (use_ctx) {
+            mesh = gpu_ctx.trim_open_surface_balloons(mesh, max_supp, &out_st.open_trimmed_tris);
+        } else
+#endif
+        {
+            mesh = p2m::trim_open_surface_balloons(mesh, tree, max_supp, &out_st.open_trimmed_tris);
+        }
+    }
+
+    out_st.contour_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_cont0).count();
+    if (unnormalize_output) {
+        p2m::unnormalize_mesh(mesh, tf);
+        out_st.has_normalized_mesh = false;
+    } else {
+        out_st.has_normalized_mesh = true;
+    }
+    out_mesh = std::move(mesh);
+    return !out_mesh.tris.empty();
+}
+
+static bool parse_tiles_arg(const std::string& s, int& tx, int& ty, int& tz) {
+    std::string t = s;
+    for (char& c : t) if (c == ',' || c == 'x' || c == 'X') c = ' ';
+    std::istringstream ss(t);
+    if (!(ss >> tx >> ty >> tz)) return false;
+    return tx >= 1 && ty >= 1 && tz >= 1 && tx <= 64 && ty <= 64 && tz <= 64;
+}
+
+int main(int argc, char** argv) {
+    std::string in_path, out_obj, out_ply;
+    RunnerOptions opt;
+    bool skip_audit = false;
+
+    // Phase 18 Real-World General Point-Cloud CLI Options
+    int sor_mode = 1;  // 0 = --no-sor, 1 = auto-sor (default, N<=200K fast probe), 2 = forced --sor
+    double sor_sigma = 2.5;
+    int lidar_override = 0;  // 0 = auto (.bin), 1 = forced --lidar, -1 = --no-lidar
+    p2m::SensorLatticeMeshOptions lidar_opt{};
+    p2m::SpatialTilingOptions tile_opt{};
+    int tile_res = 64;
+
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        try {
+            if ((a == "--ply" || a == "--in") && i + 1 < argc) in_path = argv[++i];
+            else if (a == "--out" && i + 1 < argc) out_obj = argv[++i];
+            else if (a == "--out-ply" && i + 1 < argc) out_ply = argv[++i];
+            else if (a == "--res" && i + 1 < argc) opt.grid_N = std::stoi(argv[++i]);
+            else if (a == "--cad") opt.cad_mode = true;
+            else if (a == "--mls") { opt.use_mls = true; opt.use_od = false; }
+            else if (a == "--od-gwn") { opt.use_od = true; opt.use_mls = false; }
+            else if (a == "--flat-od") { opt.use_od = true; opt.use_qod = false; opt.use_mls = false; }
+            else if (a == "--qod") { opt.use_od = true; opt.use_qod = true; opt.use_mls = false; }
+            else if (a == "--iso-gwn") { opt.use_od = false; opt.use_qod = false; opt.use_mls = false; }
+            else if (a == "--disk-alpha" && i + 1 < argc) opt.disk_alpha = std::stod(argv[++i]);
+            else if (a == "--no-patch") opt.use_patch = false;
+            else if (a == "--no-adapt") opt.auto_noise_adapt = false;
+            else if (a == "--no-cad-lock") opt.allow_cad_lock = false;
+            else if (a == "--no-vho") opt.use_vho = false;
+            else if (a == "--no-peel") opt.use_peel = false;
+            else if (a == "--no-brep") opt.use_brep = false;
+            else if (a == "--jet") opt.use_jet = true;
+            else if (a == "--no-jet") opt.use_jet = false;
+            else if (a == "--no-qbjp") opt.use_qbjp = false;
+            else if (a == "--no-jet-subdiv") opt.use_jet_subdiv = false;
+            else if (a == "--hybrid-crease") opt.use_hybrid_crease = true;
+            else if (a == "--no-hybrid-crease") opt.use_hybrid_crease = false;
+            else if (a == "--prev-normals" && i + 1 < argc) opt.prev_normals_path = argv[++i];
+            else if (a == "--save-normals" && i + 1 < argc) opt.save_normals_path = argv[++i];
+            else if (a == "--warm-iters" && i + 1 < argc) opt.warm_iters = std::clamp(std::stoi(argv[++i]), 0, 8);
+            else if (a == "--hybrid") opt.use_hybrid = true;
+            else if (a == "--no-hybrid") opt.use_hybrid = false;
+            else if (a == "--analytic-csg") opt.use_analytic_csg = true;
+            else if (a == "--no-analytic-csg") opt.use_analytic_csg = false;
+            else if (a == "--gpu-sparse") opt.use_gpu_sparse = true;
+            else if (a == "--no-gpu-sparse") opt.use_gpu_sparse = false;
+            else if (a == "--no-gpu-pca") opt.use_gpu_pca = false;
+            else if (a == "--sparse") opt.force_sparse = true;
+            else if (a == "--skip-audit") skip_audit = true;
+            else if (a == "--open") opt.open_mode = true;
+            else if (a == "--auto-open") opt.auto_open = true;
+            else if (a == "--no-auto-open") opt.auto_open = false;
+            else if (a == "--open-mult" && i + 1 < argc) opt.open_mult = std::stod(argv[++i]);
+            else if (a == "--no-prune") opt.prune_dust = false;
+            else if (a == "--sor") sor_mode = 2;
+            else if (a == "--auto-sor") sor_mode = 1;
+            else if (a == "--no-sor") sor_mode = 0;
+            else if (a == "--sor-sigma" && i + 1 < argc) sor_sigma = std::stod(argv[++i]);
+            else if (a == "--lidar") lidar_override = 1;
+            else if (a == "--no-lidar") lidar_override = -1;
+            else if (a == "--lidar-azim" && i + 1 < argc) lidar_opt.azim_bins = std::stoi(argv[++i]);
+            else if (a == "--lidar-max-edge" && i + 1 < argc) lidar_opt.max_edge_len_m = std::stod(argv[++i]);
+            else if (a == "--lidar-max-ratio" && i + 1 < argc) lidar_opt.max_depth_ratio = std::stod(argv[++i]);
+            else if (a == "--tile-size" && i + 1 < argc) tile_opt.tile_size = std::stod(argv[++i]);
+            else if (a == "--tiles" && i + 1 < argc) {
+                if (!parse_tiles_arg(argv[++i], tile_opt.tiles_x, tile_opt.tiles_y, tile_opt.tiles_z)) {
+                    std::cerr << "Invalid --tiles format (expected Nx,Ny,Nz)\n";
+                    return 1;
+                }
+            }
+            else if (a == "--tile-res" && i + 1 < argc) tile_res = std::stoi(argv[++i]);
+            else if (a == "--tile-halo" && i + 1 < argc) tile_opt.halo_frac = std::stod(argv[++i]);
+            else {
+                std::cerr << "Unknown or incomplete argument: " << a << "\n";
+                return 1;
+            }
+        } catch (const std::exception& e) {
+            std::cerr << "Invalid argument for " << a << ": " << e.what() << "\n";
+            return 1;
+        }
+    }
+    if (in_path.empty() || (out_obj.empty() && out_ply.empty())) {
+        std::cerr << "Usage: p2m_sota_runner --in|--ply <in.{ply,las,xyz,bin}> --out <out.obj> [--out-ply <out.ply>] [--res N ...]\n";
+        return 1;
+    }
+    if (opt.grid_N < 8 || opt.grid_N > 1024 || tile_res < 8 || tile_res > 512 || !(opt.disk_alpha > 0.0)) {
+        std::cerr << "Invalid parameters: --res in [8,1024], --tile-res in [8,512], --disk-alpha > 0.\n";
+        return 1;
+    }
+
+    p2m::PointCloudData cloud;
+    if (!p2m::load_point_cloud_auto(in_path, cloud) || cloud.pts.size() < 4) {
+        std::cerr << "Failed to load valid point cloud (>= 4 finite points): " << in_path << "\n";
+        return 1;
+    }
+    const bool has_rgb = (cloud.colors.size() == cloud.pts.size() && !cloud.colors.empty());
+    const bool use_lidar = (lidar_override == 1) || (lidar_override == 0 && cloud.is_lidar_scan);
+    const bool use_tiling = (!use_lidar) && (tile_opt.tile_size > 0.0 || (tile_opt.tiles_x * tile_opt.tiles_y * tile_opt.tiles_z > 1));
+
+    auto t_total0 = std::chrono::steady_clock::now();
+    p2m::TriMesh mesh;
+    SingleRunStats st{};
+    p2m::SorStats sor_st{};
+    p2m::SpatialTilingStats tile_st{};
+    p2m::SensorLatticeMeshStats lidar_st{};
+    bool audit_in_normalized = false;
+
+    if (use_lidar) {
+        mesh = p2m::reconstruct_lidar_sensor_lattice(cloud.pts, lidar_opt, &lidar_st);
+    } else {
+        // Optional Statistical Outlier Removal (forced --sor on any size; auto-sor on N <= 200K with fast 4K probe)
+        if (sor_mode == 2 || (sor_mode == 1 && cloud.pts.size() <= 200000)) {
+            p2m::statistical_outlier_removal(cloud.pts, cloud.colors, sor_mode == 1, sor_sigma, 12, &sor_st);
+        }
+
+        if (use_tiling) {
+            RunnerOptions topt = opt;
+            topt.grid_N = tile_res;
+            topt.open_mode = true;
+            topt.auto_open = false;
+            topt.allow_cad_lock = false;
+            topt.use_brep = false;
+            topt.use_analytic_csg = false;
+            topt.use_hybrid = false;
+            topt.use_hybrid_crease = false;
+            topt.prune_dust = false;
+
+            p2m::reconstruct_spatial_tiles(
+                cloud.pts, tile_opt,
+                [&](const std::vector<p2m::Vec3d>& tpts, p2m::TriMesh& tmesh) -> bool {
+                    SingleRunStats tst{};
+                    bool ok = reconstruct_single_cloud(tpts, topt, tmesh, tst, true);
+                    st.tree_ms += tst.tree_ms;
+                    st.gpu_pca_ms += tst.gpu_pca_ms;
+                    st.patch_ms += tst.patch_ms;
+                    st.gpu_diff_ms += tst.gpu_diff_ms;
+                    st.contour_ms += tst.contour_ms;
+                    st.gpu_grid_ms += tst.gpu_grid_ms;
+                    st.gpu_edge_ms += tst.gpu_edge_ms;
+                    st.open_trimmed_tris += tst.open_trimmed_tris;
+                    return ok;
+                },
+                mesh, &tile_st);
+            st.reported_N = tile_res;
+        } else {
+            reconstruct_single_cloud(cloud.pts, opt, mesh, st, false);
+            audit_in_normalized = st.has_normalized_mesh;
+        }
+    }
+
+    double total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_total0).count();
 
     p2m::TopologyAuditResult aud{};
     if (!skip_audit) {
@@ -1112,72 +1216,102 @@ int main(int argc, char** argv) {
     } else {
         aud.num_tris = mesh.tris.size();
     }
-    p2m::unnormalize_mesh(mesh, tf);
-    if (!mesh.write_obj(out_obj)) {
+    if (audit_in_normalized) {
+        p2m::unnormalize_mesh(mesh, st.tf);
+    }
+
+    // Phase 18: Inverse-distance weighted RGB vertex color transfer in world space
+    if (has_rgb && !mesh.verts.empty()) {
+        p2m::transfer_vertex_colors(mesh, cloud.pts, cloud.colors, 3);
+    }
+
+    if (!out_obj.empty() && !mesh.write_obj(out_obj)) {
         std::cerr << "Failed to write output OBJ: " << out_obj << "\n";
         return 1;
     }
+    if (!out_ply.empty() && !mesh.write_ply(out_ply)) {
+        std::cerr << "Failed to write output PLY: " << out_ply << "\n";
+        return 1;
+    }
 
-    const int reported_N = use_direct_gpu_sparse ? (std::max(16, (grid_N + 3) / 4) * 4) : grid_N;
-    std::string mode_tag = use_direct_gpu_sparse ? "GpuBrickKuhn+"
-        : (use_legacy_sparse ? "LegacySparse+"
-        : (used_analytic_csg ? "WeingartenCSG+"
-        : (used_brep ? "BRepCAD+"
-        : (used_cad_lock ? (use_vho ? "VHO-LockCAD+" : "LockCAD+")
+    std::string method_str;
+    if (use_lidar) {
+        method_str = "SensorLattice-LiDAR";
+    } else if (use_tiling) {
+        method_str = "Tiled-" + std::to_string(tile_st.tiles_x) + "x" +
+                     std::to_string(tile_st.tiles_y) + "x" + std::to_string(tile_st.tiles_z) +
+                     "+OD-GWN+N" + std::to_string(tile_res);
+    } else {
+        std::string mode_tag = st.use_direct_gpu_sparse ? "GpuBrickKuhn+"
+            : (st.use_legacy_sparse ? "LegacySparse+"
+            : (st.used_analytic_csg ? "WeingartenCSG+"
+            : (st.used_brep ? "BRepCAD+"
+            : (st.used_cad_lock ? (opt.use_vho ? "VHO-LockCAD+" : "LockCAD+")
 #ifdef P2M_HAS_CUDA
-        : (curv_ptr ? "QOD-GWN+" : (use_od ? "OD-GWN+" : (use_mls ? "MLS+" : "IsoGWN+")))))));
+            : (st.used_curv ? "QOD-GWN+" : (opt.use_od ? "OD-GWN+" : (opt.use_mls ? "MLS+" : "IsoGWN+")))))));
 #else
-        : "IsoGWN-CPU+"))));
+            : "IsoGWN-CPU+"))));
 #endif
+        method_str = std::string(opt.use_patch ? "PatchDWG+" : "DWG+") + mode_tag + "N" + std::to_string(st.reported_N);
+    }
 
-    std::cout << "{\"method\":\"" << (use_patch ? "PatchDWG+" : "DWG+") << mode_tag
-              << "N" << reported_N
+    std::cout << "{\"method\":\"" << method_str
               << "\",\"total_ms\":" << std::fixed << std::setprecision(1) << total_ms
-              << ",\"tree_ms\":" << tree_ms
-              << ",\"gpu_pca_ms\":" << gpu_pca_ms
-              << ",\"patch_ms\":" << patch_ms
-              << ",\"gpu_diff_ms\":" << gpu_diff_ms
-              << ",\"prim_ms\":" << prim_ms
-              << ",\"contour_ms\":" << contour_ms
-              << ",\"gpu_grid_ms\":" << gpu_grid_ms
-              << ",\"gpu_edge_ms\":" << gpu_edge_ms
+              << ",\"tree_ms\":" << st.tree_ms
+              << ",\"gpu_pca_ms\":" << st.gpu_pca_ms
+              << ",\"patch_ms\":" << st.patch_ms
+              << ",\"gpu_diff_ms\":" << st.gpu_diff_ms
+              << ",\"prim_ms\":" << st.prim_ms
+              << ",\"contour_ms\":" << st.contour_ms
+              << ",\"gpu_grid_ms\":" << st.gpu_grid_ms
+              << ",\"gpu_edge_ms\":" << st.gpu_edge_ms
 #ifdef P2M_HAS_CUDA
-              << ",\"gk_coarse_ms\":" << gk_stats.coarse_ms
-              << ",\"gk_fine_ms\":" << gk_stats.fine_eval_ms
-              << ",\"gk_edge_ms\":" << gk_stats.edge_root_ms
-              << ",\"gk_tri_ms\":" << gk_stats.tri_emit_ms
-              << ",\"gk_d2h_ms\":" << gk_stats.d2h_ms
-              << ",\"gk_bricks\":" << gk_stats.active_bricks
+              << ",\"gk_coarse_ms\":" << st.gk_stats.coarse_ms
+              << ",\"gk_fine_ms\":" << st.gk_stats.fine_eval_ms
+              << ",\"gk_edge_ms\":" << st.gk_stats.edge_root_ms
+              << ",\"gk_tri_ms\":" << st.gk_stats.tri_emit_ms
+              << ",\"gk_d2h_ms\":" << st.gk_stats.d2h_ms
+              << ",\"gk_bricks\":" << st.gk_stats.active_bricks
 #endif
-              << ",\"dom_planes\":" << dom_det.size()
-              << ",\"plane_cov\":" << std::setprecision(3) << plane_cov
-              << ",\"a_planes\":" << adet.num_planes
-              << ",\"a_cyls\":" << adet.num_cylinders
-              << ",\"a_sphs\":" << adet.num_spheres
-              << ",\"a_cov\":" << adet.total_coverage
-              << ",\"large_patches\":" << n_large_patches
-              << ",\"med_plan\":" << med_planarity
-              << ",\"w_iso\":" << w_iso
-              << ",\"mean_eps\":" << mean_eps
-              << ",\"noise_ratio\":" << noise_ratio
-              << ",\"disk_alpha_eff\":" << disk_alpha_eff
-              << ",\"used_qbjp\":" << (used_qbjp ? "true" : "false")
-              << ",\"used_jet_subdiv\":" << (used_jet_subdiv ? "true" : "false")
-              << ",\"used_warm_4d\":" << (used_warm_4d ? "true" : "false")
-              << ",\"advect_ms\":" << t4d_stats.advect_ms
-              << ",\"t4d_coh\":" << t4d_stats.coherence_frac
-              << ",\"morton_fastpath\":" << (tree.skipped_morton_sort ? "true" : "false")
-              << ",\"hc_trig\":" << (hc_stats.triggered ? "true" : "false")
-              << ",\"hc_ok\":" << (hc_stats.accepted ? "true" : "false")
-              << ",\"hc_edges\":" << hc_stats.snapped_edge_verts
-              << ",\"hc_corners\":" << hc_stats.snapped_corner_verts
-              << ",\"hc_ms\":" << hc_stats.snap_ms
-              << ",\"pruned_dust\":" << pruned_dust_tris
-              << ",\"open_trimmed\":" << open_trimmed_tris
-              << ",\"analytic_csg\":" << (used_analytic_csg ? "true" : "false")
-              << ",\"cad_lock\":" << (used_cad_lock ? "true" : "false")
-              << ",\"brep\":" << (used_brep ? "true" : "false")
-              << ",\"sparse_corners\":" << sparse_corners
+              << ",\"dom_planes\":" << st.dom_planes
+              << ",\"plane_cov\":" << std::setprecision(3) << st.plane_cov
+              << ",\"a_planes\":" << st.adet.num_planes
+              << ",\"a_cyls\":" << st.adet.num_cylinders
+              << ",\"a_sphs\":" << st.adet.num_spheres
+              << ",\"a_cov\":" << st.adet.total_coverage
+              << ",\"large_patches\":" << st.n_large_patches
+              << ",\"med_plan\":" << st.med_planarity
+              << ",\"w_iso\":" << st.w_iso
+              << ",\"mean_eps\":" << st.mean_eps
+              << ",\"noise_ratio\":" << st.noise_ratio
+              << ",\"disk_alpha_eff\":" << st.disk_alpha_eff
+              << ",\"used_qbjp\":" << (st.used_qbjp ? "true" : "false")
+              << ",\"used_jet_subdiv\":" << (st.used_jet_subdiv ? "true" : "false")
+              << ",\"used_warm_4d\":" << (st.used_warm_4d ? "true" : "false")
+              << ",\"advect_ms\":" << st.t4d_stats.advect_ms
+              << ",\"t4d_coh\":" << st.t4d_stats.coherence_frac
+              << ",\"morton_fastpath\":" << (st.morton_fastpath ? "true" : "false")
+              << ",\"hc_trig\":" << (st.hc_stats.triggered ? "true" : "false")
+              << ",\"hc_ok\":" << (st.hc_stats.accepted ? "true" : "false")
+              << ",\"hc_edges\":" << st.hc_stats.snapped_edge_verts
+              << ",\"hc_corners\":" << st.hc_stats.snapped_corner_verts
+              << ",\"hc_ms\":" << st.hc_stats.snap_ms
+              << ",\"pruned_dust\":" << st.pruned_dust_tris
+              << ",\"open_trimmed\":" << st.open_trimmed_tris
+              << ",\"analytic_csg\":" << (st.used_analytic_csg ? "true" : "false")
+              << ",\"cad_lock\":" << (st.used_cad_lock ? "true" : "false")
+              << ",\"brep\":" << (st.used_brep ? "true" : "false")
+              << ",\"sparse_corners\":" << st.sparse_corners
+              << ",\"input_fmt\":\"" << cloud.format << "\""
+              << ",\"has_rgb\":" << (has_rgb ? "true" : "false")
+              << ",\"sor_trig\":" << (sor_st.triggered ? "true" : "false")
+              << ",\"sor_removed\":" << sor_st.removed_pts
+              << ",\"sor_ms\":" << std::setprecision(1) << sor_st.elapsed_ms
+              << ",\"auto_open_trig\":" << (st.auto_open_trig ? "true" : "false")
+              << ",\"lidar_mode\":" << (use_lidar ? "true" : "false")
+              << ",\"lidar_rings\":" << lidar_st.detected_rings
+              << ",\"tiles_run\":" << tile_st.tiles_run
+              << ",\"tiles_total\":" << tile_st.tiles_total
               << ",\"tris\":" << aud.num_tris
               << ",\"si\":" << aud.self_intersections
               << ",\"bnd_e\":" << aud.boundary_edges

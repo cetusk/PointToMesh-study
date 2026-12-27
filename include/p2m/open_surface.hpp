@@ -108,8 +108,11 @@ inline TriMesh reconstruct_lidar_sensor_lattice(const std::vector<Vec3d>& scan_p
     }
     st.detected_rings = static_cast<size_t>(num_rings);
 
-    // 2. Populate 2D spherical lattice [num_rings x azim_bins]
-    const int W = opt.azim_bins;
+    // 2. Populate 2D spherical lattice [num_rings x W]
+    // Auto-adapt azimuth bin count downward for lower-horizontal-resolution LiDARs (e.g. VLP-16 / OS1-1024),
+    // while preserving exact azim_bins (1800) on dense HDL-64E scans (~1890 pts/ring).
+    const double avg_pts_per_ring = static_cast<double>(scan_pts.size()) / static_cast<double>(std::max(1, num_rings));
+    const int W = std::min(opt.azim_bins, std::max(180, static_cast<int>(std::floor(0.95 * avg_pts_per_ring))));
     std::vector<int32_t> grid_vid(static_cast<size_t>(num_rings) * W, -1);
     std::vector<double> grid_r(static_cast<size_t>(num_rings) * W, 1e30);
     auto gpos = [W](int r, int c) -> size_t {

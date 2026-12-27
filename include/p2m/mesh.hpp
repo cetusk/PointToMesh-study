@@ -17,6 +17,7 @@ namespace p2m {
 struct TriMesh {
     std::vector<Vec3d> verts;
     std::vector<std::array<uint32_t, 3>> tris;
+    std::vector<std::array<uint8_t, 3>> vert_colors;  // Optional per-vertex RGB (Phase 18)
 
     // Optional exact rational coordinates (populated by exact extractors)
     std::vector<HPointD> exact_verts;
@@ -25,6 +26,7 @@ struct TriMesh {
     void clear() {
         verts.clear();
         tris.clear();
+        vert_colors.clear();
         exact_verts.clear();
         has_exact = false;
     }
@@ -67,12 +69,60 @@ struct TriMesh {
     bool write_obj(const std::string& path) const {
         std::ofstream os(path);
         if (!os) return false;
+        const bool has_col = (vert_colors.size() == verts.size() && !vert_colors.empty());
         os << std::setprecision(12);
-        for (const auto& v : verts) {
-            os << "v " << v.x << " " << v.y << " " << v.z << "\n";
+        for (size_t i = 0; i < verts.size(); ++i) {
+            const auto& v = verts[i];
+            if (has_col) {
+                const auto& c = vert_colors[i];
+                os << "v " << v.x << " " << v.y << " " << v.z << " "
+                   << std::fixed << std::setprecision(4)
+                   << (static_cast<double>(c[0]) / 255.0) << " "
+                   << (static_cast<double>(c[1]) / 255.0) << " "
+                   << (static_cast<double>(c[2]) / 255.0) << "\n"
+                   << std::defaultfloat << std::setprecision(12);
+            } else {
+                os << "v " << v.x << " " << v.y << " " << v.z << "\n";
+            }
         }
         for (const auto& t : tris) {
             os << "f " << (t[0] + 1) << " " << (t[1] + 1) << " " << (t[2] + 1) << "\n";
+        }
+        return os.good();
+    }
+
+    bool write_ply(const std::string& path) const {
+        std::ofstream os(path, std::ios::binary);
+        if (!os) return false;
+        const bool has_col = (vert_colors.size() == verts.size() && !vert_colors.empty());
+        os << "ply\nformat binary_little_endian 1.0\n"
+           << "element vertex " << verts.size() << "\n"
+           << "property float x\nproperty float y\nproperty float z\n";
+        if (has_col) {
+            os << "property uchar red\nproperty uchar green\nproperty uchar blue\n";
+        }
+        os << "element face " << tris.size() << "\n"
+           << "property list uchar int vertex_indices\nend_header\n";
+        for (size_t i = 0; i < verts.size(); ++i) {
+            float xyz[3] = {
+                static_cast<float>(verts[i].x),
+                static_cast<float>(verts[i].y),
+                static_cast<float>(verts[i].z)
+            };
+            os.write(reinterpret_cast<const char*>(xyz), 12);
+            if (has_col) {
+                os.write(reinterpret_cast<const char*>(vert_colors[i].data()), 3);
+            }
+        }
+        const uint8_t three = 3;
+        for (const auto& t : tris) {
+            int32_t idx[3] = {
+                static_cast<int32_t>(t[0]),
+                static_cast<int32_t>(t[1]),
+                static_cast<int32_t>(t[2])
+            };
+            os.write(reinterpret_cast<const char*>(&three), 1);
+            os.write(reinterpret_cast<const char*>(idx), 12);
         }
         return os.good();
     }

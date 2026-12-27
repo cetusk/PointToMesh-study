@@ -58,9 +58,14 @@
 | | `WNNC + SPSR (d=8)` | T4 GPU | 165.76 s | 0.19× | 291,152 | 135 / 30 / 9 / 18 | 6.193 | 89.60% |
 | | Open3D / PCL Poisson (`d=8`) | CPU | 58.02 / 64.92 s | — | ~281K | `SI=126` / `BE=88` | 6.106 / 5.667 | 90.24 / 90.77% |
 
-### 4. 車載回転 LiDAR（KITTI 64ch）& Track 4 エコシステム統合（Phase 15）
+### 4. 一般実世界点群対応（Phase 18：RGB-D・MVS 外れ値・車載 LiDAR・広域 ALS `.las`）& エコシステム統合（Phase 15）
 
-- **車載回転 LiDAR (`SensorLattice` → 直接メッシュ化, [docs/phase3_open_and_real_results.md](docs/phase3_open_and_real_results.md))**: 工場校正メタデータゼロのブラインド 2D 格子復元により、実 KITTI 121K 点から **54.9 Hz（18.2 ms/フレーム）・厳密 `SI=0`** で直接サーフェス生成。
+- **一般実世界データ 6 スイート実証 ([docs/phase18_real_world_general_results.md](docs/phase18_real_world_general_results.md) / 300 DPI 図: [paper/fig_real_world_p18.png](paper/fig_real_world_p18.png))**:
+  - **実カラー RGB-D 断片 (196K)**: `--auto-open` が偽の背面バルーン 67,744 枚を自動切除（`CD 16.39 → 1.84e-3`, `F1@0.5% 95.47%`, `SI=0`, `928 ms`、RGB 色転写 `.obj` / `--out-ply` 対応、`Open3D SPSR` の `SI=200 / 3.35 s` を圧倒）。
+  - **5% MVS ゴースト外れ値ストレス**: `Open3D SPSR` が完全破綻（`CD=171.8e-3, SI=558, F1=15.8%`）する中、フラグ不要の既定 `--auto-sor` が浮遊外れ値 1,528 点を自動除去し **`CD=3.01e-3`（57.1× 高精度）・`NC=0.981`・`SI=0`・水密** を維持。
+  - **公式 KITTI 車載 64ch 回転 LiDAR (`.bin`, 121K 点)**: `--in 0000000000.bin` を自動判別し、工場校正ゼロの `SensorLattice` で **23.2 ms（43.1 Hz）・64 リング完全検出・168,661 tris・厳密 `SI=0 / NME=0 / Deg=0`**（`Open3D SPSR` 比 **72.7× 高速**）。
+  - **広域 8:1 都市 ALS（$200 \times 200 \times 25\,\mathrm{m}$, ASPRS `.las` 1.2・16-bit RGB）**: 外部依存ゼロのクリーンルーム `.las` 読込＋`--tiles 4,4,1 --tile-res 64` 異方性空間タイリングで **385,980 tris・厳密 `SI=0 / NME=0 / Deg=0`・RGB 保持・`CD=0.541 m`**（`Open3D SPSR` の `SI=107 / CD=0.631 m` を凌駕）。
+  - **ゼロ回帰監査**: 開曲面 `eagle_real_scan`（797K）でのみ `--auto-open` が発動し、閉形状 6 種（3K 疎・1% 雑音・12 tris 凸 CAD・解析 CSG・100 万点）で **誤発動ゼロ・外れ値誤削除ゼロ・全件 `SI=0`**。
 - **`.pcc3` 圧縮ストリーム直接連携 ([docs/phase15_track4_ecosystem_results.md](docs/phase15_track4_ecosystem_results.md))**: [`PCC-study`](https://github.com/cetusk/PCC-study)（`--order-free --verify`）による 2.00–2.45× 無損失圧縮アーカイブから直接 `SI=0 / WT=YES` メッシュを再構成（`armadillo_1M` 100 万点: `CD=2.309` / `1.11 s`）。標準 Morton Z 順入力に対しては 8 パス基数ソートをスキップする $O(N)$ 高速経路を搭載。
 - **4D 時間コヒーレント・ウォームスタート（`--prev-normals` / `--warm-iters`）**: 8 フレーム非剛体変形シーケンス（`stanford_bunny` 35K・`stanford_armadillo` 50K）で、$4^3$ Block-Flow ＋ $48^3$ 空間格子法線移流により **GPU DWG 拡散時間を 10.3–12.0× 短縮**（`42.1 → 3.5 ms` / `70.3 → 6.8 ms`）、フレーム全体も **16.9–25.3% 高速化**しつつ **時間法線整合率 99.9%・符号反転ゼロ・14/14 `SI=0`** を達成。
 - **`EMBER++` 厳密ブール CSG 無修復連携**: 無向生点群から再構成したメッシュを修復一切なしで `ember-bool` へ直接投入し、**4/4（100%）厳密 CSG 実行成功**（`Cube \ L-Bracket` 233 ms、`DrilledCube ∪ Cube` 471 ms、`SphereCut \ Cube` 902 ms、`Bunny \ DrilledCube` 17.4 s）。一方 **`Open3D SPSR` 出力は 4/4（0%）失敗**（既定面数上限超過および `--max-faces 600000` 緩和後も退化細長三角形による整数量子化エラー `quantize: code 4`）。
@@ -125,8 +130,14 @@ python demo/server.py   # → http://127.0.0.1:8765
 # 100 万点大規模点群を高解像度再構成（N=256 / 512 は自動で GPU 直接 Brick Kuhn-6 を起動）
 ./build_cuda/p2m_sota_runner --ply armadillo_1M.ply --res 256 --out armadillo_n256.obj
 
-# 開曲面スキャン（偽の閉鎖膜を自動切除し SI=0 開多様体を生成）
-./build_cuda/p2m_sota_runner --ply eagle_real_scan.ply --res 256 --open --out eagle_open.obj
+# 開曲面・RGB-D・写真測量スキャン（開曲面自動判定＋RGB 頂点色転写＋カラー PLY 出力）
+./build_cuda/p2m_sota_runner --in rgbd_fragment.ply --res 128 --auto-open --out mesh.obj --out-ply mesh.ply
+
+# 車載回転 LiDAR（KITTI .bin を自動判別して SensorLattice で ~20 ms / SI=0 再構成）
+./build_cuda/p2m_sota_runner --in 0000000000.bin --out kitti_lidar.obj
+
+# 広域都市 ALS (.las 1.0-1.4 RGB) を異方性空間タイリングで SI=0 再構成
+./build_cuda/p2m_sota_runner --in urban_als_200m.las --tile-size 50 --tile-res 64 --out urban.obj --out-ply urban.ply
 
 # 任意の .obj メッシュに対する独立厳密位相監査（FixedInt orient3d_exact）
 ./build_cuda/p2m_audit_obj mesh.obj
@@ -140,11 +151,15 @@ python3 python/run_sota_gpu_comparison.py
 
 | オプション | 内容 |
 |---|---|
-| `--ply PATH` | 入力無向点群（Binary / ASCII `.ply`） |
-| `--out PATH` | 出力メッシュ（`.obj`） |
+| `--in` / `--ply PATH` | 入力無向点群（`.ply` ASCII/Binary＋RGB、ASPRS `.las` 1.0–1.4＋16-bit RGB、`.xyz`/`.txt`/`.pts`＋RGB、KITTI `.bin`） |
+| `--out PATH` | 出力メッシュ（`.obj`、RGB 点群時は自動で `v x y z r g b` 転写） |
+| `--out-ply PATH` | バイナリカラー `.ply` メッシュ出力（任意、`.obj` と併用または単独指定可） |
 | `--res N` | 等値面抽出の実効解像度（`32` / `64` / `128` / `256` / `512`、既定 `64`） |
-| `--open` | 開曲面モード（入力点群の支持領域外に生じる偽閉鎖膜を自動切除） |
+| `--open` / `--auto-open` | 開曲面バルーン切除（`--auto-open` は連結成分解析により開スキャンのみ自動発動） |
 | `--open-mult M` | 開曲面トリム距離係数（既定 `3.5` × 平均近傍距離） |
+| `--sor` / `--no-sor` | 統計的外れ値除去（既定 `--auto-sor` は浮遊外れ値群のみ自動除去しクリーン点群は 0 点除去、`--sor-sigma` で閾値調整可） |
+| `--lidar` / `--no-lidar` | 回転 LiDAR `SensorLattice` モード（`.bin` 入力時は自動有効、`--lidar-azim` / `--lidar-max-edge` 調整可） |
+| `--tile-size M` / `--tiles Nx,Ny,Nz` | 広域・異方性シーン向け空間タイリング（`--tile-res N` でタイル解像度指定、大域 `SI=0` 保証） |
 | `--no-analytic-csg` | `Weingarten-CSG` 解析プリミティブ分岐を無効化（平滑場比較用） |
 | `--no-cad-lock` | 多面体 CAD ロック / 凸 B-Rep 分岐を無効化（平滑場比較用） |
 | `--prev-normals PATH` | 前フレームの `.p2mn` 法線チェックポイントから 4D 時間コヒーレント移流 |
@@ -164,6 +179,8 @@ include/p2m/   C++20 ヘッダオンリー本体（外部依存ゼロ）
                  octbsp_contouring.hpp              GpuBrickKuhn・OctBSP・厳密凸半空間 B-Rep・共面縮約
                  analytic_csg.hpp                   Weingarten 形状作用素・円柱/球/平面 CSG-VHO
                  open_surface.hpp                   SensorLattice LiDAR・開曲面バルーン切除
+                 real_world_io.hpp                  汎用 .ply/.las/.xyz/.bin I/O・自動 SOR・自動開曲面判定・RGB 色転写
+                 spatial_tiling.hpp                 異方性アウトオブコア空間タイリング（6 面厳密クリップ・大域 SI=0）
                  temporal_4d.hpp                    4D Block-Flow 法線移流 & .p2mn バイナリ I/O
                  hybrid_crease.hpp                  HybridCrease-Snap（局所厳密 SI ゲート付き稜線検証）
                  topology_audit.hpp                 厳密 orient3d_exact 位相・自己交差監査器
@@ -180,10 +197,11 @@ python/        定量評価・Open3D/PCL/WNNC/DWG 再現・3D 論文図レンダ
 ```
 
 <details>
-<summary>詳細ドキュメント一覧（docs/ 全 19 本）</summary>
+<summary>詳細ドキュメント一覧（docs/ 全 20 本）</summary>
 
 | ファイル | 内容 |
 |---|---|
+| [`docs/phase18_real_world_general_results.md`](docs/phase18_real_world_general_results.md) | **Phase 18（最新）**：一般実世界点群対応（`.las`/`.ply`/`.xyz`/`.bin`＋RGB・自動 SOR・`--auto-open`・KITTI 64ch 自動 LiDAR・200m ALS 空間タイリング、実世界 6 スイート全実測＋300 DPI 図 [`paper/fig_real_world_p18.png`](paper/fig_real_world_p18.png)、生データ: [`docs/phase18_real_world_results.json`](docs/phase18_real_world_results.json)） |
 | [`docs/phase16_hybrid_crease_results.md`](docs/phase16_hybrid_crease_results.md) | **Phase 16**：`HybridCrease-Snap` 厳密 A/B 検証（20/20 誤発火ゼロ・`SI=0` 維持の一方、固定トポロジ稜線スナップは `fandisk` `ECD` を悪化させる負の結果を定量記録しオプトイン化、生データ: [`docs/phase16_hybrid_crease_results.json`](docs/phase16_hybrid_crease_results.json)） |
 | [`docs/phase15_track4_ecosystem_results.md`](docs/phase15_track4_ecosystem_results.md) | **Phase 15 (Track 4)**：`.pcc3` 連携（2.00–2.45× 圧縮＋Morton 高速経路）・4D 時間コヒーレント（GPU 拡散 10.3–12.0× 短縮・99.9% 整合）・`EMBER++` 無修復厳密 CSG（Ours 4/4 成功 vs Open3D 0/4 失敗、生データ: [`docs/phase15_track4_results.json`](docs/phase15_track4_results.json)） |
 | [`docs/phase14_qbjp_jetsubdiv_gpu_open.md`](docs/phase14_qbjp_jetsubdiv_gpu_open.md) | **Phase 14（最新）**：`QBJP` 曲率不偏 2 次バイラテラル射影・`JetSubdiv-OD` 7 点接放物面ダイポール分割・GPU 開曲面バルーン切除により **21 形状平均 `CD=2.990` / `NC=0.9700`・`eagle_real_scan` `2.14 s` (5.73× 高速化)・`armadillo_1M N=512` `2.91 s`** を達成（生データ: [`docs/phase14_ours_results.json`](docs/phase14_ours_results.json) / A/B アブレーション: [`docs/phase14_ablation.json`](docs/phase14_ablation.json)） |

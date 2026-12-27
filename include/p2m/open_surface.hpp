@@ -267,30 +267,51 @@ inline TriMesh trim_open_surface_balloons(const TriMesh& closed_mesh,
     }
 
     const double max_d2 = max_support_dist * max_support_dist;
-    std::vector<int32_t> remap(closed_mesh.verts.size(), -1);
-    std::vector<std::pair<double, int32_t>> nbr;
-    size_t trimmed = 0;
+    const size_t nv = closed_mesh.verts.size();
+    const size_t nt = closed_mesh.tris.size();
 
-    // Pre-check nearest distance for every vertex once (O(V log N))
-    std::vector<double> v_d2(closed_mesh.verts.size(), 1e30);
-    for (size_t i = 0; i < closed_mesh.verts.size(); ++i) {
-        tree.knn_query(closed_mesh.verts[i], 1, nbr);
-        if (!nbr.empty()) v_d2[i] = nbr[0].first;
+    // Parallel vertex support check (O(V log N))
+    std::vector<double> v_d2(nv, 1e30);
+    #pragma omp parallel
+    {
+        std::vector<std::pair<double, int32_t>> nbr;
+        nbr.reserve(4);
+        #pragma omp for schedule(dynamic, 512)
+        for (int64_t i = 0; i < static_cast<int64_t>(nv); ++i) {
+            tree.knn_query(closed_mesh.verts[static_cast<size_t>(i)], 1, nbr);
+            if (!nbr.empty()) v_d2[static_cast<size_t>(i)] = nbr[0].first;
+        }
     }
 
-    for (const auto& t : closed_mesh.tris) {
-        // Keep triangle iff all 3 vertices AND triangle centroid are supported by real points
-        if (v_d2[t[0]] > max_d2 || v_d2[t[1]] > max_d2 || v_d2[t[2]] > max_d2) {
+    // Parallel triangle centroid support check
+    std::vector<uint8_t> keep_tri(nt, 0);
+    #pragma omp parallel
+    {
+        std::vector<std::pair<double, int32_t>> nbr;
+        nbr.reserve(4);
+        #pragma omp for schedule(dynamic, 512)
+        for (int64_t ti = 0; ti < static_cast<int64_t>(nt); ++ti) {
+            const auto& t = closed_mesh.tris[static_cast<size_t>(ti)];
+            if (v_d2[t[0]] > max_d2 || v_d2[t[1]] > max_d2 || v_d2[t[2]] > max_d2) continue;
+            Vec3d cen = (closed_mesh.verts[t[0]] + closed_mesh.verts[t[1]] + closed_mesh.verts[t[2]]) * (1.0 / 3.0);
+            tree.knn_query(cen, 1, nbr);
+            if (!nbr.empty() && nbr[0].first <= max_d2) {
+                keep_tri[static_cast<size_t>(ti)] = 1;
+            }
+        }
+    }
+
+    std::vector<int32_t> remap(nv, -1);
+    size_t trimmed = 0;
+    out.verts.reserve(nv);
+    out.tris.reserve(nt);
+    for (size_t ti = 0; ti < nt; ++ti) {
+        if (!keep_tri[ti]) {
             ++trimmed;
             continue;
         }
-        Vec3d cen = (closed_mesh.verts[t[0]] + closed_mesh.verts[t[1]] + closed_mesh.verts[t[2]]) / 3.0;
-        tree.knn_query(cen, 1, nbr);
-        if (nbr.empty() || nbr[0].first > max_d2) {
-            ++trimmed;
-            continue;
-        }
-        std::array<uint32_t, 3> nt;
+        const auto& t = closed_mesh.tris[ti];
+        std::array<uint32_t, 3> nt3;
         for (int k = 0; k < 3; ++k) {
             uint32_t ov = t[k];
             if (remap[ov] < 0) {
@@ -300,9 +321,9 @@ inline TriMesh trim_open_surface_balloons(const TriMesh& closed_mesh,
                     out.exact_verts.push_back(closed_mesh.exact_verts[ov]);
                 }
             }
-            nt[k] = static_cast<uint32_t>(remap[ov]);
+            nt3[k] = static_cast<uint32_t>(remap[ov]);
         }
-        out.tris.push_back(nt);
+        out.tris.push_back(nt3);
     }
     if (out_trimmed_tris) *out_trimmed_tris = trimmed;
     return out;

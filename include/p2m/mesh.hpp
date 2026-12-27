@@ -116,4 +116,114 @@ struct ExactMeshBuilder {
     }
 };
 
+// Topology-preserving connected-component micro-shell pruner:
+// Removes tiny isolated dust/grazing shells (< min_area_frac of total surface area AND
+// < min_tri_frac of total triangle count), while ALWAYS keeping the largest component
+// and all significant components. Because connected components share zero vertices/edges,
+// pruning closed components strictly preserves SI=0, BndE=0, NME=0, and Deg=0!
+inline size_t prune_tiny_closed_components(TriMesh& mesh,
+                                           double min_area_frac = 0.002,
+                                           double min_tri_frac = 0.005) {
+    const size_t nv = mesh.verts.size();
+    const size_t nt = mesh.tris.size();
+    if (nv == 0 || nt < 16) return 0;
+
+    std::vector<uint32_t> parent(nv);
+    std::vector<uint8_t> rnk(nv, 0);
+    for (size_t i = 0; i < nv; ++i) parent[i] = static_cast<uint32_t>(i);
+
+    auto find_root = [&](uint32_t x) -> uint32_t {
+        while (parent[x] != x) {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        return x;
+    };
+    auto unite = [&](uint32_t a, uint32_t b) {
+        a = find_root(a);
+        b = find_root(b);
+        if (a == b) return;
+        if (rnk[a] < rnk[b]) std::swap(a, b);
+        parent[b] = a;
+        if (rnk[a] == rnk[b]) ++rnk[a];
+    };
+
+    for (const auto& t : mesh.tris) {
+        unite(t[0], t[1]);
+        unite(t[1], t[2]);
+    }
+
+    std::vector<size_t> comp_tris(nv, 0);
+    std::vector<double> comp_area(nv, 0.0);
+    double total_area = 0.0;
+    for (const auto& t : mesh.tris) {
+        uint32_t r = find_root(t[0]);
+        ++comp_tris[r];
+        double a = 0.5 * norm(cross(mesh.verts[t[1]] - mesh.verts[t[0]],
+                                    mesh.verts[t[2]] - mesh.verts[t[0]]));
+        comp_area[r] += a;
+        total_area += a;
+    }
+
+    uint32_t best_root = 0;
+    double best_area = -1.0;
+    size_t num_comps = 0;
+    for (size_t i = 0; i < nv; ++i) {
+        if (comp_tris[i] > 0) {
+            ++num_comps;
+            if (comp_area[i] > best_area) {
+                best_area = comp_area[i];
+                best_root = static_cast<uint32_t>(i);
+            }
+        }
+    }
+    if (num_comps <= 1) return 0;
+
+    const double area_cut = min_area_frac * total_area;
+    const size_t tri_cut = std::max<size_t>(1, static_cast<size_t>(min_tri_frac * static_cast<double>(nt)));
+
+    std::vector<uint8_t> keep_root(nv, 0);
+    size_t kept_tris = 0;
+    for (size_t i = 0; i < nv; ++i) {
+        if (comp_tris[i] == 0) continue;
+        if (static_cast<uint32_t>(i) == best_root ||
+            comp_area[i] >= area_cut || comp_tris[i] >= tri_cut) {
+            keep_root[i] = 1;
+            kept_tris += comp_tris[i];
+        }
+    }
+    if (kept_tris == nt || kept_tris == 0) return 0;
+
+    std::vector<int32_t> remap(nv, -1);
+    std::vector<Vec3d> new_verts;
+    std::vector<HPointD> new_exact;
+    std::vector<std::array<uint32_t, 3>> new_tris;
+    new_verts.reserve(nv);
+    if (mesh.has_exact) new_exact.reserve(nv);
+    new_tris.reserve(kept_tris);
+
+    for (const auto& t : mesh.tris) {
+        if (!keep_root[find_root(t[0])]) continue;
+        std::array<uint32_t, 3> nt3;
+        for (int k = 0; k < 3; ++k) {
+            uint32_t ov = t[k];
+            if (remap[ov] < 0) {
+                remap[ov] = static_cast<int32_t>(new_verts.size());
+                new_verts.push_back(mesh.verts[ov]);
+                if (mesh.has_exact && ov < mesh.exact_verts.size()) {
+                    new_exact.push_back(mesh.exact_verts[ov]);
+                }
+            }
+            nt3[k] = static_cast<uint32_t>(remap[ov]);
+        }
+        new_tris.push_back(nt3);
+    }
+
+    const size_t pruned = nt - new_tris.size();
+    mesh.verts.swap(new_verts);
+    mesh.tris.swap(new_tris);
+    if (mesh.has_exact) mesh.exact_verts.swap(new_exact);
+    return pruned;
+}
+
 }  // namespace p2m

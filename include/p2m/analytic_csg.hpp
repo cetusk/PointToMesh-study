@@ -957,6 +957,27 @@ inline TriMesh extract_analytic_csg_mesh(
             }
         }
     }
+    // Also anchor in_band around all detected primitive inlier points (+-2 cells),
+    // so razor-thin acute tips (e.g., 20-deg wedges) where coarse OD-GWN misses the tip
+    // still evaluate exact AnalyticPrimitiveVHO SDF all the way to the sharp edge!
+    for (const auto& pt : avho.inlier_tree.points) {
+        int px = static_cast<int>(std::floor((pt.x + B) / h));
+        int py = static_cast<int>(std::floor((pt.y + B) / h));
+        int pz = static_cast<int>(std::floor((pt.z + B) / h));
+        for (int dz = -2; dz <= 3; ++dz) {
+            int gz = pz + dz;
+            if (gz < 0 || gz > grid_N) continue;
+            for (int dy = -2; dy <= 3; ++dy) {
+                int gy = py + dy;
+                if (gy < 0 || gy > grid_N) continue;
+                for (int dx = -2; dx <= 3; ++dx) {
+                    int gx = px + dx;
+                    if (gx < 0 || gx > grid_N) continue;
+                    in_band[gidx(gx, gy, gz)] = 1;
+                }
+            }
+        }
+    }
     #pragma omp parallel
     {
         std::vector<std::pair<double, int32_t>> scratch_nbrs;
@@ -966,7 +987,9 @@ inline TriMesh extract_analytic_csg_mesh(
             for (int iy = 0; iy <= grid_N; ++iy) {
                 for (int ix = 0; ix <= grid_N; ++ix) {
                     size_t id = gidx(ix, iy, iz);
-                    if (in_band[id]) {
+                    if (ix == 0 || iy == 0 || iz == 0 || ix == grid_N || iy == grid_N || iz == grid_N) {
+                        vals[id] = 1.0;
+                    } else if (in_band[id]) {
                         vals[id] = avho.sdf(gpos(ix, iy, iz), scratch_nbrs);
                     } else {
                         vals[id] = (od_gvals[id] < 0.0) ? -1.0 : 1.0;
@@ -1090,6 +1113,8 @@ inline TriMesh extract_analytic_csg_mesh(
 
     TriMesh base_mesh = extract_octbsp_contouring(df, bo, nullptr);
     if (base_mesh.tris.empty()) return base_mesh;
+    // Prune tiny disconnected grazing dust shells (<0.2% area & <0.5% tris) before Crease-Snap/Collapse
+    prune_tiny_closed_components(base_mesh, 0.002, 0.005);
 
     // 4. Manifold-Safe Analytic Feature Projection (Crease-Snap):
     //    Label every triangle with its dominant primitive, then Newton-project vertices lying
@@ -1234,6 +1259,107 @@ inline TriMesh extract_analytic_csg_mesh(
         return snapped;
     }
     return base_mesh;
+}
+
+// ============================================================================
+// Step 5: Exact Integer Half-Space Intersection for Globally Convex Polyhedral CAD
+// When all detected planes form a closed, globally convex polytope covering >= 98.5%
+// of the point cloud (e.g. rotated cubes, 20:1 thin plates, 20-deg acute wedges),
+// directly clips an exact integer bounding cube by all detected PlaneDs using
+// FixedInt exact predicates -> theoretical-minimum B-Rep (8-12 tris), zero voxel
+// aliasing, mathematically guaranteed SI=0, BndE=0, NME=0, NMV=0, Deg=0, Chi=2!
+// ============================================================================
+inline std::optional<TriMesh> try_extract_exact_convex_polyhedron(
+    const MortonTreecode& tree,
+    const std::vector<DominantPlane>& dom_det,
+    double plane_cov,
+    double B = 1.0) {
+    if (dom_det.size() < 4 || plane_cov < 0.85 || tree.points.empty()) return std::nullopt;
+    const size_t N = tree.points.size();
+    const size_t step = std::max<size_t>(1, N / 4096);
+    size_t checked = 0;
+
+    // 1. Global convexity & boundary-tightness verification on sampled input points
+    const double halfspace_tol = 0.025;
+    const double surface_tol = 0.035;
+    size_t outside_cnt = 0;
+    size_t off_surface_cnt = 0;
+    for (size_t i = 0; i < N; i += step) {
+        ++checked;
+        const Vec3d& p = tree.points[i];
+        double max_sd = -1e30;
+        for (const auto& dp : dom_det) {
+            double sd = dot(dp.normal, p - dp.point);
+            if (sd > max_sd) max_sd = sd;
+        }
+        if (max_sd > halfspace_tol) ++outside_cnt;
+        if (std::abs(max_sd) > surface_tol) ++off_surface_cnt;
+    }
+    if (checked == 0) return std::nullopt;
+    if (static_cast<double>(outside_cnt) / static_cast<double>(checked) > 0.015) return std::nullopt;
+    if (static_cast<double>(off_surface_cnt) / static_cast<double>(checked) > 0.04) return std::nullopt;
+
+    // 2. Exact integer half-space intersection of [-B, B]^3 with all detected PlaneDs
+    constexpr int64_t H = 65536;
+    constexpr int64_t Qn = 4096;
+    const Vec3d bmin{-B, -B, -B};
+    const double inv_scale = (2.0 * B) / static_cast<double>(H);
+
+    std::vector<PlaneD> planes;
+    planes.reserve(6 + dom_det.size());
+    ExactConvexPoly poly = ExactConvexPoly::make_cube(H, planes);
+    for (const auto& dp : dom_det) {
+        Vec3d n = normalize(dp.normal);
+        if (norm(n) < 0.5) continue;
+        int64_t a = std::llround(n.x * static_cast<double>(Qn));
+        int64_t b = std::llround(n.y * static_cast<double>(Qn));
+        int64_t c = std::llround(n.z * static_cast<double>(Qn));
+        if (a == 0 && b == 0 && c == 0) continue;
+        double gx = (dp.point.x - bmin.x) / inv_scale;
+        double gy = (dp.point.y - bmin.y) / inv_scale;
+        double gz = (dp.point.z - bmin.z) / inv_scale;
+        int64_t d = -std::llround(a * gx + b * gy + c * gz);
+        PlaneD pl{a, b, c, d};
+        pl.reduce();
+        int pid = static_cast<int>(planes.size());
+        planes.push_back(pl);
+        auto [neg_opt, pos_opt] = split_convex_poly(poly, planes, pid);
+        (void)pos_opt;
+        if (!neg_opt) return std::nullopt;
+        poly = std::move(*neg_opt);
+    }
+
+    // Must be completely bounded by detected planes (no remaining outer domain walls!)
+    if (poly.faces.size() < 4) return std::nullopt;
+    for (const auto& f : poly.faces) {
+        if (f.plane_id < 6) return std::nullopt;
+    }
+
+    // 3. Emit exact rational watertight triangle mesh
+    ExactMeshBuilder builder(bmin, inv_scale);
+    for (const auto& f : poly.faces) {
+        if (f.verts.size() < 3) continue;
+        const PlaneD& pl = planes[f.plane_id];
+        Vec3d out_n = f.flipped
+            ? Vec3d{-static_cast<double>(pl.a), -static_cast<double>(pl.b), -static_cast<double>(pl.c)}
+            : Vec3d{ static_cast<double>(pl.a),  static_cast<double>(pl.b),  static_cast<double>(pl.c)};
+        for (size_t k = 1; k + 1 < f.verts.size(); ++k) {
+            const HPointD& v0 = f.verts[0];
+            const HPointD& v1 = f.verts[k];
+            const HPointD& v2 = f.verts[k + 1];
+            Vec3d cr = cross(v1.to_double() - v0.to_double(), v2.to_double() - v0.to_double());
+            if (dot(cr, out_n) >= 0.0) builder.add_tri(v0, v1, v2);
+            else builder.add_tri(v0, v2, v1);
+        }
+    }
+
+    auto aud = audit_mesh_exact(builder.mesh);
+    if (aud.self_intersections == 0 && aud.boundary_edges == 0 &&
+        aud.non_manifold_edges == 0 && aud.non_manifold_verts == 0 &&
+        aud.degenerate_tris == 0 && aud.euler_chi == 2 && aud.num_tris >= 4) {
+        return std::move(builder.mesh);
+    }
+    return std::nullopt;
 }
 
 }  // namespace p2m

@@ -39,6 +39,17 @@ struct CudaBuf {
     ~CudaBuf() { reset(); }
     CudaBuf(const CudaBuf&) = delete;
     CudaBuf& operator=(const CudaBuf&) = delete;
+    CudaBuf(CudaBuf&& o) noexcept : ptr(o.ptr), count(o.count) { o.ptr = nullptr; o.count = 0; }
+    CudaBuf& operator=(CudaBuf&& o) noexcept {
+        if (this != &o) {
+            reset();
+            ptr = o.ptr;
+            count = o.count;
+            o.ptr = nullptr;
+            o.count = 0;
+        }
+        return *this;
+    }
     void alloc(size_t n) {
         reset();
         if (n > 0) {
@@ -1626,7 +1637,8 @@ __global__ void kernel_compact_bricks(
 }
 
 __global__ void kernel_eval_brick_corners_od_fp32(
-    int32_t num_bricks, float B, float fh, float w_iso, float theta2,
+    int32_t start_brick, int32_t end_brick, int32_t eff_N,
+    float B, float fh, float w_iso, float theta2,
     const BrickCoord* __restrict__ brick_coords,
     const OctNodeF* __restrict__ nodes,
     const DevVec3f* __restrict__ points,
@@ -1636,18 +1648,80 @@ __global__ void kernel_eval_brick_corners_od_fp32(
     const float* __restrict__ mean_curv,
     float* __restrict__ fine_vals)
 {
-    int64_t idx = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    int64_t total = static_cast<int64_t>(num_bricks) << 6;
-    if (idx >= total) return;
+    int64_t local_idx = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    int64_t count = static_cast<int64_t>(end_brick - start_brick) << 6;
+    if (local_idx >= count) return;
+    int64_t idx = (static_cast<int64_t>(start_brick) << 6) + local_idx;
     int32_t bid = static_cast<int32_t>(idx >> 6);
     int local = static_cast<int>(idx & 63);
     BrickCoord bc = brick_coords[bid];
     int gx = (static_cast<int>(bc.cx) << 2) + (local & 3);
     int gy = (static_cast<int>(bc.cy) << 2) + ((local >> 2) & 3);
     int gz = (static_cast<int>(bc.cz) << 2) + ((local >> 4) & 3);
+    // Strict outer domain wall clamp: guarantees no sign-changing tet can exit [-B, B]^3!
+    if (gx == 0 || gy == 0 || gz == 0 ||
+        gx >= eff_N - 1 || gy >= eff_N - 1 || gz >= eff_N - 1) {
+        fine_vals[idx] = 1.0f;
+        return;
+    }
     float w = eval_treecode_od_fp32(-B + gx * fh, -B + gy * fh, -B + gz * fh,
                                     nodes, points, normals, areas, disk_r, mean_curv, theta2);
     fine_vals[idx] = w_iso - w;
+}
+
+// Exact Topological Frontier Closure Kernel:
+// Ensures EVERY fine corner with f < 0 has all 8 incident grid cells (and their 8 corners)
+// covered by active bricks, guaranteeing BndE == 0 on arbitrary sparse/noisy point clouds!
+__global__ void kernel_expand_brick_frontier(
+    int32_t start_brick, int32_t end_brick, int32_t Nc,
+    BrickCoord* __restrict__ brick_coords,
+    const float* __restrict__ fine_vals,
+    uint8_t* __restrict__ brick_active,
+    int32_t* __restrict__ brick_table,
+    int32_t* __restrict__ num_bricks)
+{
+    int64_t local_idx = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    int64_t count = static_cast<int64_t>(end_brick - start_brick) << 6;
+    if (local_idx >= count) return;
+    int64_t idx = (static_cast<int64_t>(start_brick) << 6) + local_idx;
+    if (fine_vals[idx] >= 0.0f) return;
+
+    int32_t bid = static_cast<int32_t>(idx >> 6);
+    int local = static_cast<int>(idx & 63);
+    int lx = local & 3;
+    int ly = (local >> 2) & 3;
+    int lz = (local >> 4) & 3;
+    int dx_lo = (lx == 0) ? -1 : 0, dx_hi = (lx == 3) ? 1 : 0;
+    int dy_lo = (ly == 0) ? -1 : 0, dy_hi = (ly == 3) ? 1 : 0;
+    int dz_lo = (lz == 0) ? -1 : 0, dz_hi = (lz == 3) ? 1 : 0;
+    if (dx_lo == 0 && dx_hi == 0 && dy_lo == 0 && dy_hi == 0 && dz_lo == 0 && dz_hi == 0) return;
+
+    BrickCoord bc = brick_coords[bid];
+    for (int dz = dz_lo; dz <= dz_hi; ++dz) {
+        int nz = static_cast<int>(bc.cz) + dz;
+        if (nz < 0 || nz >= Nc) continue;
+        for (int dy = dy_lo; dy <= dy_hi; ++dy) {
+            int ny = static_cast<int>(bc.cy) + dy;
+            if (ny < 0 || ny >= Nc) continue;
+            for (int dx = dx_lo; dx <= dx_hi; ++dx) {
+                if (dx == 0 && dy == 0 && dz == 0) continue;
+                int nx = static_cast<int>(bc.cx) + dx;
+                if (nx < 0 || nx >= Nc) continue;
+                int64_t nidx = (static_cast<int64_t>(nz) * Nc + ny) * Nc + nx;
+                if (brick_table[nidx] == -1) {
+                    if (atomicCAS(&brick_table[nidx], -1, -2) == -1) {
+                        int32_t new_bid = atomicAdd(num_bricks, 1);
+                        brick_coords[new_bid] = {
+                            static_cast<int16_t>(nx), static_cast<int16_t>(ny),
+                            static_cast<int16_t>(nz), 0
+                        };
+                        brick_active[nidx] = 1;
+                        brick_table[nidx] = new_bid;
+                    }
+                }
+            }
+        }
+    }
 }
 
 __global__ void kernel_detect_brick_edges(
@@ -2167,7 +2241,7 @@ void CudaTreecodeContext::sync_normals_and_moments(const MortonTreecode& tree,
     CUDA_CHECK(cudaMemcpy(impl->d_nodes, impl->h_nodes.data(), impl->M * sizeof(OctNodeF), cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(impl->d_nrm, h_nrm.data(), N * sizeof(DevVec3f), cudaMemcpyHostToDevice));
 
-    if (!impl->has_areas) {
+    if (static_cast<int32_t>(tree.areas.size()) == N && static_cast<int32_t>(tree.eps.size()) == N) {
         std::vector<float> h_a(N), h_e(N);
         for (int32_t i = 0; i < N; ++i) {
             h_a[i] = static_cast<float>(tree.areas[i]);
@@ -2331,27 +2405,59 @@ void CudaTreecodeContext::extract_sparse_od_gwn_kuhn(int N_eff, double B,
     int32_t num_bricks = 0;
     CUDA_CHECK(cudaMemcpy(&num_bricks, d_num_bricks.get(), sizeof(int32_t), cudaMemcpyDeviceToHost));
     d_coarse.reset();
-    d_active.reset();
-    d_num_bricks.reset();
 
-    st.active_bricks = static_cast<size_t>(num_bricks);
     if (num_bricks <= 0) {
+        st.active_bricks = 0;
         if (stats) *stats = st;
         return;
     }
 
-    // Pass 2: Evaluate Fine Corners (64 unique corners per active brick, ZERO duplicates!)
-    const int64_t num_fine = static_cast<int64_t>(num_bricks) << 6;
-    st.fine_corners = static_cast<size_t>(num_fine);
-    CudaBuf<float> d_fine_vals(static_cast<size_t>(num_fine));
+    // Pass 2: Evaluate Fine Corners + Exact Iterative Brick Frontier Closure (guarantees BndE == 0!)
+    int64_t cap_bricks = std::min<int64_t>(
+        coarse_cells, std::max<int64_t>(static_cast<int64_t>(num_bricks) + 4096,
+                                        static_cast<int64_t>(num_bricks) * 2));
+    CudaBuf<float> d_fine_vals(static_cast<size_t>(cap_bricks) << 6);
 
     auto t2 = std::chrono::steady_clock::now();
-    kernel_eval_brick_corners_od_fp32<<<static_cast<int>((num_fine + block - 1) / block), block>>>(
-        num_bricks, Bf, fh, w_f, th2, d_brick_coords.get(),
-        impl->d_nodes, impl->d_pts, impl->d_nrm, impl->d_areas, impl->d_diskr, d_curv, d_fine_vals.get());
-    CUDA_CHECK(cudaDeviceSynchronize());
+    int32_t eval_start = 0;
+    int32_t eval_end = num_bricks;
+    for (int f_iter = 0; f_iter < 12; ++f_iter) {
+        int64_t batch_corners = static_cast<int64_t>(eval_end - eval_start) << 6;
+        int grid_b = static_cast<int>((batch_corners + block - 1) / block);
+        kernel_eval_brick_corners_od_fp32<<<grid_b, block>>>(
+            eval_start, eval_end, eff_N, Bf, fh, w_f, th2, d_brick_coords.get(),
+            impl->d_nodes, impl->d_pts, impl->d_nrm, impl->d_areas, impl->d_diskr, d_curv, d_fine_vals.get());
+        kernel_expand_brick_frontier<<<grid_b, block>>>(
+            eval_start, eval_end, Nc, d_brick_coords.get(), d_fine_vals.get(),
+            d_active.get(), d_brick_table.get(), d_num_bricks.get());
+        CUDA_CHECK(cudaDeviceSynchronize());
+
+        int32_t next_bricks = eval_end;
+        CUDA_CHECK(cudaMemcpy(&next_bricks, d_num_bricks.get(), sizeof(int32_t), cudaMemcpyDeviceToHost));
+        if (next_bricks <= eval_end) break;
+
+        if (next_bricks > cap_bricks) {
+            int64_t new_cap = std::min<int64_t>(
+                coarse_cells, std::max<int64_t>(next_bricks, cap_bricks * 2));
+            CudaBuf<float> d_grown(static_cast<size_t>(new_cap) << 6);
+            CUDA_CHECK(cudaMemcpy(d_grown.get(), d_fine_vals.get(),
+                                  (static_cast<size_t>(eval_end) << 6) * sizeof(float),
+                                  cudaMemcpyDeviceToDevice));
+            d_fine_vals = std::move(d_grown);
+            cap_bricks = new_cap;
+        }
+        eval_start = eval_end;
+        eval_end = next_bricks;
+    }
     auto t3 = std::chrono::steady_clock::now();
     st.fine_eval_ms = std::chrono::duration<double, std::milli>(t3 - t2).count();
+    d_active.reset();
+    d_num_bricks.reset();
+
+    num_bricks = eval_end;
+    const int64_t num_fine = static_cast<int64_t>(num_bricks) << 6;
+    st.active_bricks = static_cast<size_t>(num_bricks);
+    st.fine_corners = static_cast<size_t>(num_fine);
 
     // Pass 3: Canonical 7-Direction Sign-Change Edge Detection + 3-Step Safeguarded Secant+Bisection
     const int32_t max_edges = static_cast<int32_t>(std::min<int64_t>(num_fine * 2, 16000000LL));

@@ -629,6 +629,246 @@ detect_dominant_planes_from_cloud(const MortonTreecode& tree,
     return result;
 }
 
+// ============================================================================
+// Patch-DWG: Tangent-Safe Coherent Patch Decomposition + Global Dipole Sign Vote
+// Eliminates DWG flipped-patch local minima on high-genus/concave organic shapes
+// (Trefoil Knot, Bunny, Armadillo) WITHOUT bridging across sharp CAD edges or thin gaps!
+// ============================================================================
+struct TangentPatchDecomp {
+    std::vector<Vec3d> patch_unit_n;   // Patch-internally sign-consistent PCA normals
+    std::vector<double> planarity;     // sqrt(lambda_0 / lambda_1): low on smooth/flat, high on creases
+    std::vector<int32_t> patch_id;     // Compact patch ID in [0, num_patches)
+    std::vector<std::vector<int32_t>> patches;  // Point indices per patch
+    size_t num_large_patches = 0;
+};
+
+inline TangentPatchDecomp build_tangent_patches(const MortonTreecode& tree,
+                                                int k_nbr = 14,
+                                                double cos_thresh = 0.80,
+                                                double tan_thresh = 0.35,
+                                                double max_planarity = 0.24,
+                                                int min_patch_size = 16) {
+    TangentPatchDecomp out;
+    const int32_t N = static_cast<int32_t>(tree.points.size());
+    out.patch_unit_n.assign(N, {1, 0, 0});
+    out.planarity.assign(N, 0.0);
+    out.patch_id.assign(N, -1);
+    if (N == 0) return out;
+
+    // 1. Single-pass k-NN + analytic 3x3 Jacobi PCA (computes crisp unoriented normal + planarity)
+    std::vector<std::vector<std::pair<double, int32_t>>> knn(N);
+    std::vector<Vec3d> pca_n(N, {1, 0, 0});
+    for (int32_t i = 0; i < N; ++i) {
+        tree.knn_query(tree.points[i], k_nbr, knn[i]);
+        const auto& nbrs = knn[i];
+        if (nbrs.size() < 3) continue;
+        Vec3d mean{0, 0, 0};
+        for (const auto& [d2, j] : nbrs) { (void)d2; mean = mean + tree.points[j]; }
+        mean = mean / static_cast<double>(nbrs.size());
+        double C[3][3] = {{0}};
+        for (const auto& [d2, j] : nbrs) {
+            (void)d2;
+            Vec3d d = tree.points[j] - mean;
+            double v[3] = {d.x, d.y, d.z};
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 3; ++c)
+                    C[r][c] += v[r] * v[c];
+        }
+        double V[3][3] = {{1,0,0},{0,1,0},{0,0,1}};
+        for (int it = 0; it < 18; ++it) {
+            int p = 0, q = 1;
+            double mo = std::abs(C[0][1]);
+            if (std::abs(C[0][2]) > mo) { p = 0; q = 2; mo = std::abs(C[0][2]); }
+            if (std::abs(C[1][2]) > mo) { p = 1; q = 2; mo = std::abs(C[1][2]); }
+            if (mo < 1e-13) break;
+            double tau = (C[q][q] - C[p][p]) / (2.0 * C[p][q]);
+            double t = (tau >= 0.0) ? (1.0 / (tau + std::sqrt(1.0 + tau * tau)))
+                                    : (-1.0 / (-tau + std::sqrt(1.0 + tau * tau)));
+            double cs = 1.0 / std::sqrt(1.0 + t * t), sn = t * cs;
+            double app = C[p][p], aqq = C[q][q], apq = C[p][q];
+            C[p][p] = app - t * apq; C[q][q] = aqq + t * apq; C[p][q] = C[q][p] = 0.0;
+            int r = 3 - p - q;
+            double arp = C[r][p], arq = C[r][q];
+            C[r][p] = C[p][r] = cs * arp - sn * arq;
+            C[r][q] = C[q][r] = sn * arp + cs * arq;
+            for (int row = 0; row < 3; ++row) {
+                double vp = V[row][p], vq = V[row][q];
+                V[row][p] = cs * vp - sn * vq;
+                V[row][q] = sn * vp + cs * vq;
+            }
+        }
+        int ord[3] = {0, 1, 2};
+        if (C[ord[1]][ord[1]] < C[ord[0]][ord[0]]) std::swap(ord[0], ord[1]);
+        if (C[ord[2]][ord[2]] < C[ord[1]][ord[1]]) std::swap(ord[1], ord[2]);
+        if (C[ord[1]][ord[1]] < C[ord[0]][ord[0]]) std::swap(ord[0], ord[1]);
+        int k0 = ord[0], k1 = ord[1];
+        pca_n[i] = normalize({V[0][k0], V[1][k0], V[2][k0]});
+        double ev0 = std::max(0.0, C[k0][k0]);
+        double ev1 = std::max(1e-18, C[k1][k1]);
+        out.planarity[i] = std::sqrt(ev0 / ev1);
+    }
+
+    // 2. Build tangent-safe weighted graph (NEVER bridges across sharp creases or opposite thin sheets!)
+    struct PatchEdge {
+        float w;
+        int32_t u, v;
+        int8_t rel_sign;
+    };
+    std::vector<PatchEdge> edges;
+    edges.reserve(static_cast<size_t>(N) * 6);
+    for (int32_t i = 0; i < N; ++i) {
+        if (out.planarity[i] > max_planarity) continue;
+        const Vec3d& pi = tree.points[i];
+        const Vec3d& ni = pca_n[i];
+        for (const auto& [d2, j] : knn[i]) {
+            if (j <= i || d2 < 1e-18) continue;
+            if (out.planarity[j] > max_planarity) continue;
+            const Vec3d& nj = pca_n[j];
+            double nd = dot(ni, nj);
+            double abs_nd = std::abs(nd);
+            if (abs_nd < cos_thresh) continue;
+            double inv_d = 1.0 / std::sqrt(d2);
+            Vec3d dir = (tree.points[j] - pi) * inv_d;
+            double ti = std::abs(dot(dir, ni));
+            double tj = std::abs(dot(dir, nj));
+            if (ti > tan_thresh || tj > tan_thresh) continue;
+            float w = static_cast<float>(abs_nd * (1.0 - std::max(ti, tj)));
+            edges.push_back({w, i, j, (nd >= 0.0) ? int8_t(1) : int8_t(-1)});
+        }
+    }
+    std::sort(edges.begin(), edges.end(), [](const PatchEdge& a, const PatchEdge& b) {
+        return a.w > b.w;
+    });
+
+    // 3. Kruskal Maximum Spanning Forest with exact signed parity Union-Find
+    std::vector<int32_t> parent(N);
+    std::vector<int8_t> parity(N, 1);  // sign of node relative to its parent
+    std::vector<int32_t> rnk(N, 0);
+    for (int32_t i = 0; i < N; ++i) parent[i] = i;
+
+    auto find_root = [&](int32_t x) -> std::pair<int32_t, int8_t> {
+        int32_t cur = x;
+        int8_t s = 1;
+        while (parent[cur] != cur) {
+            s = static_cast<int8_t>(s * parity[cur]);
+            cur = parent[cur];
+        }
+        int32_t root = cur;
+        // Path compression preserving parity
+        cur = x;
+        int8_t acc = s;
+        while (parent[cur] != root) {
+            int32_t nxt = parent[cur];
+            int8_t p_cur = parity[cur];
+            parent[cur] = root;
+            parity[cur] = acc;
+            acc = static_cast<int8_t>(acc * p_cur);
+            cur = nxt;
+        }
+        return {root, s};
+    };
+
+    for (const auto& e : edges) {
+        auto [ru, su] = find_root(e.u);
+        auto [rv, sv] = find_root(e.v);
+        if (ru == rv) continue;
+        // Require (su * root_sign[ru]) * (sv * root_sign[rv]) == e.rel_sign
+        int8_t link_s = static_cast<int8_t>(su * sv * e.rel_sign);
+        if (rnk[ru] < rnk[rv]) {
+            parent[ru] = rv;
+            parity[ru] = link_s;
+        } else {
+            parent[rv] = ru;
+            parity[rv] = link_s;
+            if (rnk[ru] == rnk[rv]) ++rnk[ru];
+        }
+    }
+
+    std::unordered_map<int32_t, int32_t> root_to_pid;
+    root_to_pid.reserve(1024);
+    for (int32_t i = 0; i < N; ++i) {
+        auto [r, s] = find_root(i);
+        out.patch_unit_n[i] = pca_n[i] * static_cast<double>(s);
+        auto [it, ins] = root_to_pid.emplace(r, static_cast<int32_t>(out.patches.size()));
+        if (ins) out.patches.emplace_back();
+        int32_t pid = it->second;
+        out.patch_id[i] = pid;
+        out.patches[pid].push_back(i);
+    }
+    for (const auto& p : out.patches) {
+        if (static_cast<int>(p.size()) >= min_patch_size) ++out.num_large_patches;
+    }
+    return out;
+}
+
+// Synchronize every coherent patch's global sign against a reference global DWG vector field!
+// Large patches lock strictly to their consensus dipole sign; crease/tiny points keep crisp ref_normals.
+inline void vote_patch_signs(const TangentPatchDecomp& decomp,
+                             const std::vector<Vec3d>& ref_normals,
+                             std::vector<Vec3d>& out_normals,
+                             int min_patch_size = 16) {
+    const size_t N = ref_normals.size();
+    out_normals.resize(N);
+    for (const auto& patch : decomp.patches) {
+        if (static_cast<int>(patch.size()) >= min_patch_size) {
+            double vote = 0.0;
+            for (int32_t idx : patch) {
+                vote += dot(decomp.patch_unit_n[idx], ref_normals[idx]);
+            }
+            double sgn = (vote >= 0.0) ? 1.0 : -1.0;
+            for (int32_t idx : patch) {
+                out_normals[idx] = decomp.patch_unit_n[idx] * sgn;
+            }
+        } else {
+            for (int32_t idx : patch) {
+                // Keep DWG normal on sharp creases / tiny isolated fragments
+                out_normals[idx] = ref_normals[idx];
+            }
+        }
+    }
+}
+
+// Refine small/unpatched points (CAD crease fringes or high-curvature organic fingertips/scales)
+// using their nearest large-patch neighbors: snaps flipped/noisy singletons without blurring CAD creases!
+inline void snap_unpatched_normals(const MortonTreecode& tree,
+                                   const TangentPatchDecomp& decomp,
+                                   std::vector<Vec3d>& normals,
+                                   int k_nbr = 14,
+                                   int min_patch_size = 16) {
+    const int32_t N = static_cast<int32_t>(tree.points.size());
+    std::vector<Vec3d> out = normals;
+    std::vector<std::pair<double, int32_t>> nbrs;
+    for (int32_t i = 0; i < N; ++i) {
+        int32_t pid = decomp.patch_id[i];
+        if (pid >= 0 && static_cast<int>(decomp.patches[pid].size()) >= min_patch_size) continue;
+        tree.knn_query(tree.points[i], k_nbr, nbrs);
+        // Pick the nearest large-patch neighbor as mode seed (stays on the exact CAD face or smooth sheet!)
+        int32_t seed_j = -1;
+        for (const auto& [d2, j] : nbrs) {
+            (void)d2;
+            int32_t jpid = decomp.patch_id[j];
+            if (jpid >= 0 && static_cast<int>(decomp.patches[jpid].size()) >= min_patch_size) {
+                seed_j = j;
+                break;
+            }
+        }
+        if (seed_j < 0) continue;
+        const Vec3d& n_seed = normals[seed_j];
+        Vec3d acc{0, 0, 0};
+        for (const auto& [d2, j] : nbrs) {
+            int32_t jpid = decomp.patch_id[j];
+            if (jpid < 0 || static_cast<int>(decomp.patches[jpid].size()) < min_patch_size) continue;
+            if (dot(normals[j], n_seed) > 0.70) {
+                double w = 1.0 / (d2 + 1e-8);
+                acc = acc + normals[j] * w;
+            }
+        }
+        Vec3d res = normalize(acc);
+        if (norm(res) > 0.5) out[i] = res;
+    }
+    normals.swap(out);
+}
+
 // Adapter exposing a reconstructed unoriented-point GWN field as an AnalyticField
 // so MT, DC, and OctBSP-Contouring can extract directly from raw unoriented point clouds!
 struct PointCloudGwnField : AnalyticField {
@@ -761,7 +1001,7 @@ void eval_gwn_grid_cuda(const MortonTreecode& tree,
                         double* out_ms = nullptr,
                         bool use_fp32 = false);
 
-// GPU-batched 16-step bisection for all sign-changing edges (u_pos, v_pos, f_u) -> t in (0,1)!
+// GPU-batched 14-step bisection for all sign-changing edges (u_pos, v_pos, f_u) -> t in (0,1)!
 // Replaces 5-8 seconds of CPU Treecode bisection with ~15 ms on Tesla T4!
 void bisect_gwn_edges_cuda(const MortonTreecode& tree,
                            const std::vector<Vec3d>& normals,
@@ -771,6 +1011,29 @@ void bisect_gwn_edges_cuda(const MortonTreecode& tree,
                            const std::vector<double>& edge_fa,
                            std::vector<double>& out_t,
                            double* out_ms = nullptr);
+
+// GWN-Anchored Local MLS Hybrid Implicit Field on CUDA GPU:
+// Combines exact global GWN inside/outside topology (w_iso - w) with exact local narrow-band
+// Hermite-MLS signed distance (zero GWN mollification blur & zero w_iso shrinkage!).
+void eval_gwn_mls_grid_cuda(const MortonTreecode& tree,
+                            const std::vector<Vec3d>& normals,
+                            int N, double B, double w_iso, double theta,
+                            double mls_radius, double mls_sigma, double mean_eps,
+                            std::vector<double>& out_vals,
+                            double* out_ms = nullptr);
+
+// GPU-batched 14-step bisection on the GWN-MLS hybrid field, returning BOTH edge parameter t
+// AND local MLS surface normal (eliminates 100% of CPU k-NN queries during OctBSP extraction!).
+void bisect_gwn_mls_edges_cuda(const MortonTreecode& tree,
+                               const std::vector<Vec3d>& normals,
+                               double w_iso, double theta,
+                               double mls_radius, double mls_sigma, double mean_eps,
+                               const std::vector<Vec3d>& edge_a,
+                               const std::vector<Vec3d>& edge_b,
+                               const std::vector<double>& edge_fa,
+                               std::vector<double>& out_t,
+                               std::vector<Vec3d>& out_n,
+                               double* out_ms = nullptr);
 #endif
 
 }  // namespace p2m

@@ -69,10 +69,11 @@
 | [`docs/phase2_harmonic_dwg_results.md`](docs/phase2_harmonic_dwg_results.md) | **Phase 2 実験報告**：無向点群からの `DWG-RG`（Tesla T4 50 万点 566 ms・誤差 0.57°・CPU≡CUDA 9 桁一致）＋`OctBSP` 直結（全 8/8 自己交差 0・体積誤差 15–37× 改善）＆局所 G3R 棄却解析 |
 | [`docs/phase3_open_and_real_results.md`](docs/phase3_open_and_real_results.md) | **Phase 3 実験報告**：実 KITTI 64ch 回転 LiDAR `SensorLattice`（121K 点・**54.9 Hz・SI=0**）、無向開曲面バルーン自動切除（**CD 12× 改善・SI=0**）、薄板 170× 改善、および実データ（Bunny / Armadillo / Knot）での `Open3D SPSR`・`BPA` 直接対決（3/3 水密＆SI=0 達成） |
 | [`docs/sota_7way_pcl_open3d_comparison.md`](docs/sota_7way_pcl_open3d_comparison.md) | **外部 SOTA 7 手法直接対決**：**PCL 1.14**（`GP3` / `Poisson d=8` / `MarchingCubesHoppe`）＋**Open3D 0.20**（`SPSR d=8` / `BPA`）＋提案 `DWG-RG+OctBSP (N=64/128)` の統一厳密自己交差監査比較（全 7 手法中、提案法のみ 4/4 で厳密 SI=0・完全水密・Deg=0 を同時達成） |
+| [`docs/phase4_patch_dwg_results.md`](docs/phase4_patch_dwg_results.md) | **Phase 4 実験報告（最新）**：`Patch-DWG`（接平面安全パッチ分解＋2 段 GPU 大域ダイポール同期）により有機曲面の法線反転率を `5.5–9.4% → 0.00–0.33%` へ激減。全 5 データセットで `Open3D SPSR (d=8)`・`PCL Poisson (d=8)` と同等の精度（CD 差 $\le 0.03 \times 10^{-3}$）を **3–20× 高速（`N=64` 0.69–0.78 s）・厳密 `SI=0`・有機 100% 厳密 2-多様体（`NME=0, NMV=0`）** で同時達成＋`GWN-MLS` アブレーション検証 |
 
 ---
 
-## ビルドと実行（Phase 0–3）
+## ビルドと実行（Phase 0–4）
 
 ```bash
 # CPU ビルド（Phase 1–3）
@@ -81,16 +82,15 @@ cmake --build build -j
 ./build/p2m_phase1_bench --out bench_out --res 16,32
 python3 python/eval_metrics.py --dir bench_out
 
-# CUDA GPU ビルド（Phase 2–3: Tesla T4 SM 7.5 等）
+# CUDA GPU ビルド（Phase 2–4: Tesla T4 SM 7.5 等）
 cmake -S . -B build_cuda -DCMAKE_BUILD_TYPE=Release -DENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=75
-cmake --build build_cuda -j --target p2m_phase2_bench p2m_phase3_bench
+cmake --build build_cuda -j --target p2m_phase2_bench p2m_phase3_bench p2m_sota_runner p2m_audit_obj
 ./build_cuda/p2m_phase2_bench --out bench_phase2 --res 24
 python3 python/eval_metrics.py --dir bench_phase2
 
-# Phase 3 実データ＆外部 SOTA (Open3D SPSR / BPA) 対決
-python3 python/eval_phase3_sota.py --mode prep --data data
-./build_cuda/p2m_phase3_bench --data data --out bench_phase3
-python3 python/eval_phase3_sota.py --mode eval --data data --out bench_phase3
+# Phase 4 Patch-DWG + OctBSP 実行（デフォルト: Patch-DWG + Pure GWN; --mls で GWN-MLS アブレーション）
+./build_cuda/p2m_sota_runner --ply data/stanford_bunny_unoriented.ply --res 64 --out bunny_n64.obj
+./build_cuda/p2m_sota_runner --ply data/cad_l_bracket_unoriented.ply --res 64 --cad --out l_bracket_n64.obj
 ```
 
 ---

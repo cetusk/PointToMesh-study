@@ -29,11 +29,12 @@ namespace {
 struct DevVec3d { double x, y, z; };
 struct DevVec3f { float x, y, z; };
 
-// Compact FP32 octree node (112 bytes vs 208 bytes FP64 -> 2x L2 cache efficiency + 32x T4 FLOPS!)
+// Compact FP32 octree node (128 bytes: includes AABB center+half for fast GPU narrow-band MLS!)
 struct OctNodeF {
     int32_t child[8];
     int32_t start, count, is_leaf;
     float radius2;
+    float bx, by, bz, half_size;
     float px, py, pz;
     float mx, my, mz;
     float q[9];
@@ -304,6 +305,8 @@ void pack_nodes_fp32(const std::vector<OctNode>& src, std::vector<OctNodeF>& dst
         for (int c = 0; c < 8; ++c) d.child[c] = s.child[c];
         d.start = s.start; d.count = s.count; d.is_leaf = s.is_leaf;
         d.radius2 = static_cast<float>(s.radius * s.radius);
+        d.bx = static_cast<float>(s.bx); d.by = static_cast<float>(s.by); d.bz = static_cast<float>(s.bz);
+        d.half_size = static_cast<float>(s.half_size);
         d.px = static_cast<float>(s.px); d.py = static_cast<float>(s.py); d.pz = static_cast<float>(s.pz);
         d.mx = static_cast<float>(s.mx); d.my = static_cast<float>(s.my); d.mz = static_cast<float>(s.mz);
         for (int k = 0; k < 9; ++k) d.q[k] = static_cast<float>(s.q[k]);
@@ -633,6 +636,353 @@ void bisect_gwn_edges_cuda(const MortonTreecode& tree,
     CUDA_CHECK(cudaFree(d_nodes)); CUDA_CHECK(cudaFree(d_pts)); CUDA_CHECK(cudaFree(d_nrm));
     CUDA_CHECK(cudaFree(d_areas)); CUDA_CHECK(cudaFree(d_eps2));
     CUDA_CHECK(cudaFree(d_ea)); CUDA_CHECK(cudaFree(d_eb)); CUDA_CHECK(cudaFree(d_efa)); CUDA_CHECK(cudaFree(d_out));
+}
+
+// ============================================================================
+// GWN-Anchored Local MLS Hybrid Field on CUDA GPU (Zero GWN Blur + Global Watertightness!)
+// ============================================================================
+namespace {
+
+__device__ inline float box_dist2_f(float qx, float qy, float qz, const OctNodeF& nd) {
+    float dx = fmaxf(0.0f, fabsf(qx - nd.bx) - nd.half_size);
+    float dy = fmaxf(0.0f, fabsf(qy - nd.by) - nd.half_size);
+    float dz = fmaxf(0.0f, fabsf(qz - nd.bz) - nd.half_size);
+    return dx * dx + dy * dy + dz * dz;
+}
+
+// Fast local octree range search (visits only 1-4 leaves!) to compute exact local Hermite-MLS
+// signed distance f_mls and local normal n_mls within radius R_mls.
+__device__ inline bool eval_local_mls_fp32(
+    float qx, float qy, float qz,
+    float R_mls, float inv_2sigma2,
+    const OctNodeF* __restrict__ nodes,
+    const DevVec3f* __restrict__ points,
+    const DevVec3f* __restrict__ normals,
+    float& out_dmin,
+    float& out_f_mls,
+    DevVec3f& out_n_mls)
+{
+    const float R2 = R_mls * R_mls;
+    int32_t stack[96];
+
+    // Pass 1: Find nearest point inside R_mls (fast pruning using AABB distance!)
+    float best_d2 = R2;
+    int32_t best_idx = -1;
+    int top = 0;
+    stack[top++] = 0;
+    while (top > 0) {
+        const OctNodeF nd = nodes[stack[--top]];
+        if (box_dist2_f(qx, qy, qz, nd) >= best_d2) continue;
+        if (nd.is_leaf) {
+            const int32_t end = nd.start + nd.count;
+            for (int32_t i = nd.start; i < end; ++i) {
+                const DevVec3f pt = points[i];
+                float dx = qx - pt.x, dy = qy - pt.y, dz = qz - pt.z;
+                float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < best_d2) { best_d2 = d2; best_idx = i; }
+            }
+        } else {
+            for (int oct = 0; oct < 8; ++oct) {
+                int32_t cid = nd.child[oct];
+                if (cid >= 0) stack[top++] = cid;
+            }
+        }
+    }
+    if (best_idx < 0) {
+        out_dmin = R_mls * 2.0f;
+        out_f_mls = 0.0f;
+        out_n_mls = {1.0f, 0.0f, 0.0f};
+        return false;
+    }
+
+    out_dmin = sqrtf(best_d2);
+    const DevVec3f n_ref = normals[best_idx];
+
+    // Pass 2: Accumulate normal-consistent Hermite-MLS over points within R_mls
+    // (dot(n_j, n_ref) > 0.35 rejects opposite sheets of thin shells & sharp backsides!)
+    float wsum = 0.0f, fsum = 0.0f;
+    float nx = 0.0f, ny = 0.0f, nz = 0.0f;
+    top = 0;
+    stack[top++] = 0;
+    while (top > 0) {
+        const OctNodeF nd = nodes[stack[--top]];
+        if (box_dist2_f(qx, qy, qz, nd) > R2) continue;
+        if (nd.is_leaf) {
+            const int32_t end = nd.start + nd.count;
+            for (int32_t i = nd.start; i < end; ++i) {
+                const DevVec3f pt = points[i];
+                float dx = qx - pt.x, dy = qy - pt.y, dz = qz - pt.z;
+                float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 > R2) continue;
+                const DevVec3f nj = normals[i];
+                float ndot = nj.x * n_ref.x + nj.y * n_ref.y + nj.z * n_ref.z;
+                if (ndot < 0.35f) continue;
+                float w = expf(-d2 * inv_2sigma2) * ndot;
+                float sd = dx * nj.x + dy * nj.y + dz * nj.z;
+                wsum += w;
+                fsum += w * sd;
+                nx += w * nj.x; ny += w * nj.y; nz += w * nj.z;
+            }
+        } else {
+            for (int oct = 0; oct < 8; ++oct) {
+                int32_t cid = nd.child[oct];
+                if (cid >= 0) stack[top++] = cid;
+            }
+        }
+    }
+
+    if (wsum > 1e-12f) {
+        out_f_mls = fsum / wsum;
+        float nm = sqrtf(nx * nx + ny * ny + nz * nz);
+        out_n_mls = (nm > 1e-8f) ? DevVec3f{nx / nm, ny / nm, nz / nm} : n_ref;
+        return true;
+    }
+    const DevVec3f p0 = points[best_idx];
+    out_f_mls = (qx - p0.x) * n_ref.x + (qy - p0.y) * n_ref.y + (qz - p0.z) * n_ref.z;
+    out_n_mls = n_ref;
+    return true;
+}
+
+__device__ inline float eval_hybrid_gwn_mls_fp32(
+    float qx, float qy, float qz,
+    float w_iso, float theta2,
+    float R_mls, float inv_2sigma2, float gwn_scale,
+    const OctNodeF* __restrict__ nodes,
+    const DevVec3f* __restrict__ points,
+    const DevVec3f* __restrict__ normals,
+    const float* __restrict__ areas,
+    const float* __restrict__ eps2,
+    DevVec3f* out_n_mls = nullptr)
+{
+    float dmin = 0.0f, f_mls = 0.0f;
+    DevVec3f n_mls{1.0f, 0.0f, 0.0f};
+    bool has_mls = eval_local_mls_fp32(qx, qy, qz, R_mls, inv_2sigma2, nodes, points, normals,
+                                       dmin, f_mls, n_mls);
+    if (out_n_mls) *out_n_mls = n_mls;
+
+    const float R_in = 0.50f * R_mls;
+    const float R_out = 0.95f * R_mls;
+
+    // Fast path: deep inside narrow surface band -> pure local Hermite-MLS (zero GWN blur, super fast!)
+    if (has_mls && dmin <= R_in) {
+        return f_mls;
+    }
+
+    // Evaluate global GWN for far-field & smooth transition band
+    float w = 0.0f;
+    DevVec3f g{0, 0, 0};
+    eval_treecode_fp32(qx, qy, qz, nodes, points, normals, areas, eps2, theta2, false, w, g);
+    float f_gwn = (w_iso - w) * gwn_scale;
+
+    if (!has_mls || dmin >= R_out) {
+        return f_gwn;
+    }
+    // Smooth cubic Hermite blend from MLS (t=1 at R_in) to GWN (t=0 at R_out)
+    float u = (R_out - dmin) / (R_out - R_in);
+    float t = u * u * (3.0f - 2.0f * u);
+    return t * f_mls + (1.0f - t) * f_gwn;
+}
+
+__global__ void kernel_eval_gwn_mls_grid_fp32(
+    int32_t N1, float B, float h, float w_iso, float theta2,
+    float R_mls, float inv_2sigma2, float gwn_scale,
+    const OctNodeF* __restrict__ nodes, const DevVec3f* __restrict__ points,
+    const DevVec3f* __restrict__ normals, const float* __restrict__ areas,
+    const float* __restrict__ eps2, float* __restrict__ out_vals)
+{
+    int64_t idx = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    int64_t total = static_cast<int64_t>(N1) * N1 * N1;
+    if (idx >= total) return;
+    int32_t ix = static_cast<int32_t>(idx % N1);
+    int32_t iy = static_cast<int32_t>((idx / N1) % N1);
+    int32_t iz = static_cast<int32_t>(idx / (static_cast<int64_t>(N1) * N1));
+    out_vals[idx] = eval_hybrid_gwn_mls_fp32(
+        -B + ix * h, -B + iy * h, -B + iz * h,
+        w_iso, theta2, R_mls, inv_2sigma2, gwn_scale,
+        nodes, points, normals, areas, eps2, nullptr);
+}
+
+__global__ void kernel_bisect_gwn_mls_edges_fp32(
+    int32_t E, float w_iso, float theta2,
+    float R_mls, float inv_2sigma2, float gwn_scale,
+    const OctNodeF* __restrict__ nodes, const DevVec3f* __restrict__ points,
+    const DevVec3f* __restrict__ normals, const float* __restrict__ areas,
+    const float* __restrict__ eps2,
+    const DevVec3f* __restrict__ ea, const DevVec3f* __restrict__ eb,
+    const float* __restrict__ efa,
+    float* __restrict__ out_t, DevVec3f* __restrict__ out_n)
+{
+    int32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= E) return;
+    const DevVec3f a = ea[i], b = eb[i];
+    const float dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+    float lo = 0.0f, hi = 1.0f;
+    float flo = efa[i];
+    for (int it = 0; it < 14; ++it) {
+        float mid = 0.5f * (lo + hi);
+        float fm = eval_hybrid_gwn_mls_fp32(
+            a.x + dx * mid, a.y + dy * mid, a.z + dz * mid,
+            w_iso, theta2, R_mls, inv_2sigma2, gwn_scale,
+            nodes, points, normals, areas, eps2, nullptr);
+        if ((flo < 0.0f && fm < 0.0f) || (flo >= 0.0f && fm >= 0.0f)) {
+            lo = mid; flo = fm;
+        } else {
+            hi = mid;
+        }
+    }
+    float t = 0.5f * (lo + hi);
+    out_t[i] = t;
+    // Compute crisp local normal right at the exact crossing point!
+    DevVec3f n_loc{1.0f, 0.0f, 0.0f};
+    float dmin = 0.0f, f_mls = 0.0f;
+    eval_local_mls_fp32(a.x + dx * t, a.y + dy * t, a.z + dz * t,
+                        R_mls * 1.5f, inv_2sigma2, nodes, points, normals,
+                        dmin, f_mls, n_loc);
+    out_n[i] = n_loc;
+}
+
+}  // namespace
+
+void eval_gwn_mls_grid_cuda(const MortonTreecode& tree,
+                            const std::vector<Vec3d>& normals,
+                            int N, double B, double w_iso, double theta,
+                            double mls_radius, double mls_sigma, double mean_eps,
+                            std::vector<double>& out_vals,
+                            double* out_ms) {
+    const int32_t P = static_cast<int32_t>(tree.points.size());
+    const int32_t N1 = N + 1;
+    const int64_t total = static_cast<int64_t>(N1) * N1 * N1;
+    out_vals.resize(static_cast<size_t>(total));
+
+    std::vector<OctNodeF> h_nodes;
+    pack_nodes_fp32(tree.nodes, h_nodes);
+    std::vector<DevVec3f> h_pts(P), h_nrm(P);
+    std::vector<float> h_areas(P), h_eps2(P), h_out(static_cast<size_t>(total));
+    for (int32_t i = 0; i < P; ++i) {
+        h_pts[i] = {static_cast<float>(tree.points[i].x), static_cast<float>(tree.points[i].y), static_cast<float>(tree.points[i].z)};
+        h_nrm[i] = {static_cast<float>(normals[i].x), static_cast<float>(normals[i].y), static_cast<float>(normals[i].z)};
+        h_areas[i] = static_cast<float>(tree.areas[i]);
+        h_eps2[i] = static_cast<float>(tree.eps[i] * tree.eps[i]);
+    }
+
+    OctNodeF* d_nodes = nullptr;
+    DevVec3f *d_pts = nullptr, *d_nrm = nullptr;
+    float *d_areas = nullptr, *d_eps2 = nullptr, *d_out = nullptr;
+    CUDA_CHECK(cudaMalloc(&d_nodes, h_nodes.size() * sizeof(OctNodeF)));
+    CUDA_CHECK(cudaMalloc(&d_pts, P * sizeof(DevVec3f)));
+    CUDA_CHECK(cudaMalloc(&d_nrm, P * sizeof(DevVec3f)));
+    CUDA_CHECK(cudaMalloc(&d_areas, P * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_eps2, P * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_out, total * sizeof(float)));
+
+    CUDA_CHECK(cudaMemcpy(d_nodes, h_nodes.data(), h_nodes.size() * sizeof(OctNodeF), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_pts, h_pts.data(), P * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_nrm, h_nrm.data(), P * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_areas, h_areas.data(), P * sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_eps2, h_eps2.data(), P * sizeof(float), cudaMemcpyHostToDevice));
+
+    const int block = 128;
+    const int grid = static_cast<int>((total + block - 1) / block);
+    const float h = static_cast<float>((2.0 * B) / N);
+    const float inv_2s2 = static_cast<float>(0.5 / std::max(mls_sigma * mls_sigma, 1e-10));
+    const float gwn_scale = static_cast<float>(2.5 * std::max(mean_eps, 1e-4));
+
+    auto t0 = std::chrono::steady_clock::now();
+    kernel_eval_gwn_mls_grid_fp32<<<grid, block>>>(
+        N1, static_cast<float>(B), h, static_cast<float>(w_iso), static_cast<float>(theta * theta),
+        static_cast<float>(mls_radius), inv_2s2, gwn_scale,
+        d_nodes, d_pts, d_nrm, d_areas, d_eps2, d_out);
+    CUDA_CHECK(cudaDeviceSynchronize());
+    auto t1 = std::chrono::steady_clock::now();
+    if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+    CUDA_CHECK(cudaMemcpy(h_out.data(), d_out, total * sizeof(float), cudaMemcpyDeviceToHost));
+    for (size_t i = 0; i < static_cast<size_t>(total); ++i) out_vals[i] = static_cast<double>(h_out[i]);
+
+    CUDA_CHECK(cudaFree(d_nodes)); CUDA_CHECK(cudaFree(d_pts)); CUDA_CHECK(cudaFree(d_nrm));
+    CUDA_CHECK(cudaFree(d_areas)); CUDA_CHECK(cudaFree(d_eps2)); CUDA_CHECK(cudaFree(d_out));
+}
+
+void bisect_gwn_mls_edges_cuda(const MortonTreecode& tree,
+                               const std::vector<Vec3d>& normals,
+                               double w_iso, double theta,
+                               double mls_radius, double mls_sigma, double mean_eps,
+                               const std::vector<Vec3d>& edge_a,
+                               const std::vector<Vec3d>& edge_b,
+                               const std::vector<double>& edge_fa,
+                               std::vector<double>& out_t,
+                               std::vector<Vec3d>& out_n,
+                               double* out_ms) {
+    const int32_t E = static_cast<int32_t>(edge_a.size());
+    out_t.resize(static_cast<size_t>(E));
+    out_n.resize(static_cast<size_t>(E));
+    if (E == 0) { if (out_ms) *out_ms = 0.0; return; }
+    const int32_t P = static_cast<int32_t>(tree.points.size());
+
+    std::vector<OctNodeF> h_nodes;
+    pack_nodes_fp32(tree.nodes, h_nodes);
+    std::vector<DevVec3f> h_pts(P), h_nrm(P), h_ea(E), h_eb(E), h_outn(E);
+    std::vector<float> h_areas(P), h_eps2(P), h_efa(E), h_outt(E);
+    for (int32_t i = 0; i < P; ++i) {
+        h_pts[i] = {static_cast<float>(tree.points[i].x), static_cast<float>(tree.points[i].y), static_cast<float>(tree.points[i].z)};
+        h_nrm[i] = {static_cast<float>(normals[i].x), static_cast<float>(normals[i].y), static_cast<float>(normals[i].z)};
+        h_areas[i] = static_cast<float>(tree.areas[i]);
+        h_eps2[i] = static_cast<float>(tree.eps[i] * tree.eps[i]);
+    }
+    for (int32_t i = 0; i < E; ++i) {
+        h_ea[i] = {static_cast<float>(edge_a[i].x), static_cast<float>(edge_a[i].y), static_cast<float>(edge_a[i].z)};
+        h_eb[i] = {static_cast<float>(edge_b[i].x), static_cast<float>(edge_b[i].y), static_cast<float>(edge_b[i].z)};
+        h_efa[i] = static_cast<float>(edge_fa[i]);
+    }
+
+    OctNodeF* d_nodes = nullptr;
+    DevVec3f *d_pts = nullptr, *d_nrm = nullptr, *d_ea = nullptr, *d_eb = nullptr, *d_outn = nullptr;
+    float *d_areas = nullptr, *d_eps2 = nullptr, *d_efa = nullptr, *d_outt = nullptr;
+    CUDA_CHECK(cudaMalloc(&d_nodes, h_nodes.size() * sizeof(OctNodeF)));
+    CUDA_CHECK(cudaMalloc(&d_pts, P * sizeof(DevVec3f)));
+    CUDA_CHECK(cudaMalloc(&d_nrm, P * sizeof(DevVec3f)));
+    CUDA_CHECK(cudaMalloc(&d_areas, P * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_eps2, P * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_ea, E * sizeof(DevVec3f)));
+    CUDA_CHECK(cudaMalloc(&d_eb, E * sizeof(DevVec3f)));
+    CUDA_CHECK(cudaMalloc(&d_efa, E * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_outt, E * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_outn, E * sizeof(DevVec3f)));
+
+    CUDA_CHECK(cudaMemcpy(d_nodes, h_nodes.data(), h_nodes.size() * sizeof(OctNodeF), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_pts, h_pts.data(), P * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_nrm, h_nrm.data(), P * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_areas, h_areas.data(), P * sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_eps2, h_eps2.data(), P * sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_ea, h_ea.data(), E * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_eb, h_eb.data(), E * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_efa, h_efa.data(), E * sizeof(float), cudaMemcpyHostToDevice));
+
+    const int block = 128;
+    const int grid = (E + block - 1) / block;
+    const float inv_2s2 = static_cast<float>(0.5 / std::max(mls_sigma * mls_sigma, 1e-10));
+    const float gwn_scale = static_cast<float>(2.5 * std::max(mean_eps, 1e-4));
+
+    auto t0 = std::chrono::steady_clock::now();
+    kernel_bisect_gwn_mls_edges_fp32<<<grid, block>>>(
+        E, static_cast<float>(w_iso), static_cast<float>(theta * theta),
+        static_cast<float>(mls_radius), inv_2s2, gwn_scale,
+        d_nodes, d_pts, d_nrm, d_areas, d_eps2, d_ea, d_eb, d_efa, d_outt, d_outn);
+    CUDA_CHECK(cudaDeviceSynchronize());
+    auto t1 = std::chrono::steady_clock::now();
+    if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+    CUDA_CHECK(cudaMemcpy(h_outt.data(), d_outt, E * sizeof(float), cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(h_outn.data(), d_outn, E * sizeof(DevVec3f), cudaMemcpyDeviceToHost));
+    for (int32_t i = 0; i < E; ++i) {
+        out_t[i] = static_cast<double>(h_outt[i]);
+        out_n[i] = {static_cast<double>(h_outn[i].x), static_cast<double>(h_outn[i].y), static_cast<double>(h_outn[i].z)};
+    }
+
+    CUDA_CHECK(cudaFree(d_nodes)); CUDA_CHECK(cudaFree(d_pts)); CUDA_CHECK(cudaFree(d_nrm));
+    CUDA_CHECK(cudaFree(d_areas)); CUDA_CHECK(cudaFree(d_eps2));
+    CUDA_CHECK(cudaFree(d_ea)); CUDA_CHECK(cudaFree(d_eb)); CUDA_CHECK(cudaFree(d_efa));
+    CUDA_CHECK(cudaFree(d_outt)); CUDA_CHECK(cudaFree(d_outn));
 }
 
 }  // namespace p2m

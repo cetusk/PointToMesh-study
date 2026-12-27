@@ -292,6 +292,123 @@ def sample_open_bowl(n: int, rng: np.random.Generator) -> np.ndarray:
     return np.vstack(pts)[:n]
 
 
+def write_las_rgb(path: str, pts: np.ndarray, cols_u8: np.ndarray) -> None:
+    """Write compact ASPRS LAS 1.2 Format 2 (XYZ + 16-bit RGB)."""
+    n = len(pts)
+    bmin = pts.min(axis=0)
+    bmax = pts.max(axis=0)
+    scale = np.array([1e-3, 1e-3, 1e-3], dtype=np.float64)
+    offset = bmin.astype(np.float64)
+
+    hdr = bytearray(227)
+    hdr[0:4] = b"LASF"
+    hdr[24] = 1
+    hdr[25] = 2
+    struct.pack_into("<H", hdr, 94, 227)
+    struct.pack_into("<I", hdr, 96, 227)
+    hdr[104] = 2
+    struct.pack_into("<H", hdr, 105, 26)
+    struct.pack_into("<I", hdr, 107, n)
+    struct.pack_into("<ddd", hdr, 131, *scale)
+    struct.pack_into("<ddd", hdr, 155, *offset)
+    struct.pack_into("<dddddd", hdr, 179, bmax[0], bmin[0], bmax[1], bmin[1], bmax[2], bmin[2])
+
+    dt = np.dtype([
+        ("x", "<i4"), ("y", "<i4"), ("z", "<i4"),
+        ("i", "<u2"), ("b1", "u1"), ("b2", "u1"), ("b3", "i1"), ("b4", "u1"), ("b5", "<u2"),
+        ("r", "<u2"), ("g", "<u2"), ("b", "<u2"),
+    ])
+    arr = np.zeros(n, dtype=dt)
+    arr["x"] = np.rint((pts[:, 0] - offset[0]) / scale[0]).astype("<i4")
+    arr["y"] = np.rint((pts[:, 1] - offset[1]) / scale[1]).astype("<i4")
+    arr["z"] = np.rint((pts[:, 2] - offset[2]) / scale[2]).astype("<i4")
+    arr["r"] = cols_u8[:, 0].astype("<u2") << 8
+    arr["g"] = cols_u8[:, 1].astype("<u2") << 8
+    arr["b"] = cols_u8[:, 2].astype("<u2") << 8
+    with open(path, "wb") as f:
+        f.write(hdr)
+        arr.tofile(f)
+
+
+def sample_urban_als_rgb(n: int, rng: np.random.Generator):
+    """Compact 100m x 100m x 18m colored urban ALS block (ASPRS .las 1.2 Format 2 with 16-bit RGB)."""
+    buildings = [
+        (14, 42, 16, 40, 12.0, True,  214, 124,  96),
+        (56, 86, 14, 42, 16.5, False, 158, 178, 202),
+        (16, 44, 58, 86, 14.0, False, 198, 174, 136),
+        (58, 86, 58, 84, 11.0, True,  196, 118,  98),
+    ]
+    n_top = int(n * 0.78)
+    gx = rng.uniform(0.0, 100.0, n_top)
+    gy = rng.uniform(0.0, 100.0, n_top)
+    gz = 1.6 * np.sin(gx * 0.05) * np.cos(gy * 0.05)
+    cols = np.zeros((n_top, 3), dtype=np.uint8)
+    road = (np.abs(gx - 50.0) < 4.5) | (np.abs(gy - 50.0) < 4.5)
+    cols[~road, 0] = 84
+    cols[~road, 1] = 152
+    cols[~road, 2] = 76
+    cols[road] = np.array([96, 102, 110], dtype=np.uint8)
+    for (x0, x1, y0, y1, bh, gable, cr, cg, cb) in buildings:
+        m = (gx >= x0) & (gx <= x1) & (gy >= y0) & (gy <= y1)
+        if gable:
+            mid = 0.5 * (y0 + y1)
+            gz[m] = bh + 3.0 * (1.0 - np.abs(gy[m] - mid) / (0.5 * (y1 - y0)))
+        else:
+            gz[m] = bh
+        cols[m] = np.array([cr, cg, cb], dtype=np.uint8)
+
+    # Vertical facades
+    wall_pts, wall_cols = [], []
+    n_each = (n - n_top) // len(buildings)
+    for (x0, x1, y0, y1, bh, gable, cr, cg, cb) in buildings:
+        wcol = np.array([min(240, cr + 28), min(240, cg + 28), min(240, cb + 28)], dtype=np.uint8)
+        for side in range(4):
+            ns = n_each // 4
+            t = rng.uniform(0.0, 1.0, ns)
+            u = rng.uniform(0.0, 1.0, ns)
+            if side == 0: wx = np.full(ns, x0); wy = y0 + t * (y1 - y0)
+            elif side == 1: wx = np.full(ns, x1); wy = y0 + t * (y1 - y0)
+            elif side == 2: wx = x0 + t * (x1 - x0); wy = np.full(ns, y0)
+            else: wx = x0 + t * (x1 - x0); wy = np.full(ns, y1)
+            wz = 1.6 * np.sin(wx * 0.05) * np.cos(wy * 0.05) + u * bh
+            wall_pts.append(np.column_stack([wx, wy, wz]))
+            wall_cols.append(np.tile(wcol, (ns, 1)))
+
+    pts = np.vstack([np.column_stack([gx, gy, gz])] + wall_pts)
+    all_cols = np.vstack([cols] + wall_cols)
+    # Swap Y/Z so Y is up in WebGL2 viewer
+    pts_yup = np.column_stack([pts[:, 0], pts[:, 2], -pts[:, 1]])
+    return pts_yup, all_cols
+
+
+def sample_lidar_road_32ch(rng: np.random.Generator) -> np.ndarray:
+    """Compact 32-ring rotating LiDAR urban street scan (.bin float32 XYZI, ~23K pts)."""
+    rows = []
+    for r in range(32):
+        elev = math.radians(-22.0 + r * (24.0 / 31.0))
+        for c in range(720):
+            az = math.pi - c * (2.0 * math.pi / 720.0)
+            ca, sa = math.cos(az), math.sin(az)
+            ce, se = math.cos(elev), math.sin(elev)
+            # Ground plane z = -1.75m and roadside building walls at |y| = 14m
+            d_ground = (-1.75 / se) if se < -0.025 else 999.0
+            d_wall = (14.0 / max(abs(sa * ce), 1e-4)) if abs(sa * ce) > 0.05 else 999.0
+            dist = min(d_ground, d_wall, 42.0)
+            # Add two parked cars at (x=10, y=-4.5) and (x=-12, y=4.5)
+            x, y, z = dist * ce * ca, dist * ce * sa, dist * se
+            for (cx, cy) in ((10.0, -4.2), (-12.0, 4.2)):
+                # Ray-box hit approximation along ray
+                dx, dy = ce * ca, ce * sa
+                t_c = cx * dx + cy * dy
+                if 2.0 < t_c < dist:
+                    px, py, pz = t_c * dx, t_c * dy, t_c * se
+                    if abs(px - cx) < 2.2 and abs(py - cy) < 1.0 and -1.75 <= pz <= 0.1:
+                        dist = max(2.0, t_c - 1.1)
+                        x, y, z = dist * ce * ca, dist * ce * sa, dist * se
+            rows.append((x, y, z, 0.5))
+    return np.asarray(rows, dtype=np.float32)
+
+
 PRESET_META = [
     {
         "id": "rotated_cube",
@@ -415,6 +532,17 @@ def ensure_presets(presets_dir: str) -> None:
         if not os.path.exists(path):
             pts = generators[pid](meta["n_pts"])
             write_binary_ply(path, pts)
+
+    # Phase 18 Real-World Format Presets (.las 1.2 with 16-bit RGB, and rotating LiDAR .bin)
+    las_path = os.path.join(presets_dir, "urban_als_rgb.las")
+    if not os.path.exists(las_path):
+        als_pts, als_cols = sample_urban_als_rgb(12000, rng)
+        write_las_rgb(las_path, als_pts, als_cols)
+
+    bin_path = os.path.join(presets_dir, "lidar_road_32ch.bin")
+    if not os.path.exists(bin_path):
+        lidar_xyzi = sample_lidar_road_32ch(rng)
+        lidar_xyzi.tofile(bin_path)
 
 
 if __name__ == "__main__":

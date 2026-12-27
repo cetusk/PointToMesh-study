@@ -1,7 +1,9 @@
 // Copyright 2026 PointToMesh-study contributors
 // Licensed under the Apache License, Version 2.0
 // WebAssembly (Emscripten) bridge exposing the exact C++20 PointToMesh-study
-// reconstruction engine and FixedInt orient3d_exact topology auditor to browsers.
+// Phase 18 engine (universal .ply/.las/.xyz/.bin/.obj I/O, RGB color transfer,
+// Auto-SOR, Auto-Open, SensorLattice LiDAR, SI=0 spatial tiling, binary .ply
+// export, and FixedInt orient3d_exact topology auditor) to browsers.
 
 #define main p2m_sota_runner_main
 #include "../src/p2m_sota_runner.cpp"
@@ -25,20 +27,27 @@
 namespace {
 
 std::string g_json;
+std::vector<float> g_in_pts;
+std::vector<float> g_in_cols;
 std::vector<float> g_verts;
+std::vector<float> g_vcols;
 std::vector<uint32_t> g_tris;
 std::vector<float> g_creases;
 std::string g_obj_text;
+std::vector<uint8_t> g_ply_bytes;
 
-bool load_obj_file(const std::string& path, p2m::TriMesh& mesh, std::string& raw_out) {
+bool load_obj_file(const std::string& path, p2m::TriMesh& mesh, std::string& raw_out, std::vector<float>& out_vcols) {
     mesh.clear();
     raw_out.clear();
+    out_vcols.clear();
     std::ifstream is(path, std::ios::binary);
     if (!is) return false;
     std::ostringstream raw_ss;
     raw_ss << is.rdbuf();
     raw_out = raw_ss.str();
 
+    bool any_rgb = false;
+    std::vector<std::array<float, 3>> cols_tmp;
     std::istringstream lines(raw_out);
     std::string line;
     while (std::getline(lines, line)) {
@@ -46,7 +55,20 @@ bool load_obj_file(const std::string& path, p2m::TriMesh& mesh, std::string& raw
         if (line[0] == 'v' && line[1] == ' ') {
             std::istringstream ss(line.substr(2));
             double x, y, z;
-            if (ss >> x >> y >> z) mesh.verts.push_back({x, y, z});
+            if (ss >> x >> y >> z) {
+                mesh.verts.push_back({x, y, z});
+                double r, g, b;
+                if (ss >> r >> g >> b) {
+                    any_rgb = true;
+                    cols_tmp.push_back({
+                        static_cast<float>(std::clamp(r, 0.0, 1.0)),
+                        static_cast<float>(std::clamp(g, 0.0, 1.0)),
+                        static_cast<float>(std::clamp(b, 0.0, 1.0))
+                    });
+                } else {
+                    cols_tmp.push_back({0.42f, 0.72f, 0.94f});
+                }
+            }
         } else if (line[0] == 'f' && line[1] == ' ') {
             std::istringstream ss(line.substr(2));
             std::vector<uint32_t> idx;
@@ -74,7 +96,90 @@ bool load_obj_file(const std::string& path, p2m::TriMesh& mesh, std::string& raw
             }
         }
     }
+    if (any_rgb && cols_tmp.size() == mesh.verts.size()) {
+        out_vcols.resize(cols_tmp.size() * 3);
+        for (size_t i = 0; i < cols_tmp.size(); ++i) {
+            out_vcols[i * 3 + 0] = cols_tmp[i][0];
+            out_vcols[i * 3 + 1] = cols_tmp[i][1];
+            out_vcols[i * 3 + 2] = cols_tmp[i][2];
+        }
+    }
     return true;
+}
+
+bool load_obj_points_to_xyz(const std::string& obj_path, const std::string& xyz_path) {
+    std::ifstream is(obj_path);
+    if (!is) return false;
+    std::ofstream os(xyz_path);
+    if (!os) return false;
+    std::string line;
+    size_t cnt = 0;
+    while (std::getline(is, line)) {
+        if (line.size() < 4 || line[0] != 'v' || line[1] != ' ') continue;
+        os << line.substr(2) << '\n';
+        ++cnt;
+    }
+    return cnt >= 4;
+}
+
+void add_noise_to_cloud(p2m::PointCloudData& cloud, double noise_pct) {
+    if (!(noise_pct > 0.0) || cloud.pts.size() < 4) return;
+    p2m::Vec3d mn = cloud.pts[0], mx = cloud.pts[0];
+    for (const auto& p : cloud.pts) {
+        mn.x = std::min(mn.x, p.x); mn.y = std::min(mn.y, p.y); mn.z = std::min(mn.z, p.z);
+        mx.x = std::max(mx.x, p.x); mx.y = std::max(mx.y, p.y); mx.z = std::max(mx.z, p.z);
+    }
+    const double diag = p2m::norm(mx - mn);
+    const double sigma = (noise_pct / 100.0) * diag;
+    uint32_t s = 42u;
+    auto next_u01 = [&]() -> double {
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        return (static_cast<double>(s) + 1.0) / 4294967297.0;
+    };
+    bool has_spare = false;
+    double spare = 0.0;
+    auto gauss = [&]() -> double {
+        if (has_spare) { has_spare = false; return spare; }
+        double u = std::max(1e-12, next_u01());
+        double v = next_u01();
+        double r = std::sqrt(-2.0 * std::log(u));
+        double th = 2.0 * 3.14159265358979323846 * v;
+        spare = r * std::sin(th);
+        has_spare = true;
+        return r * std::cos(th);
+    };
+    for (auto& p : cloud.pts) {
+        p.x += sigma * gauss();
+        p.y += sigma * gauss();
+        p.z += sigma * gauss();
+    }
+}
+
+bool write_temp_ply(const std::string& path, const p2m::PointCloudData& cloud) {
+    std::ofstream os(path, std::ios::binary);
+    if (!os) return false;
+    const bool has_rgb = (cloud.colors.size() == cloud.pts.size() && !cloud.colors.empty());
+    os << "ply\nformat binary_little_endian 1.0\n"
+       << "element vertex " << cloud.pts.size() << "\n"
+       << "property float x\nproperty float y\nproperty float z\n";
+    if (has_rgb) {
+        os << "property uchar red\nproperty uchar green\nproperty uchar blue\n";
+    }
+    os << "end_header\n";
+    for (size_t i = 0; i < cloud.pts.size(); ++i) {
+        float xyz[3] = {
+            static_cast<float>(cloud.pts[i].x),
+            static_cast<float>(cloud.pts[i].y),
+            static_cast<float>(cloud.pts[i].z)
+        };
+        os.write(reinterpret_cast<const char*>(xyz), 12);
+        if (has_rgb) {
+            os.write(reinterpret_cast<const char*>(cloud.colors[i].data()), 3);
+        }
+    }
+    return static_cast<bool>(os);
 }
 
 void build_render_buffers(const p2m::TriMesh& mesh) {
@@ -156,25 +261,88 @@ std::string json_escape(const std::string& s) {
 
 extern "C" {
 
-P2M_EXPORT int p2m_wasm_reconstruct(int res, int open_mode, double open_mult, int smooth_only) {
+// Phase 18 extended entry point:
+//   fmt_code: 0=/in.ply, 1=/in.las, 2=/in.xyz, 3=/in.bin (KITTI LiDAR), 4=/in.obj (point cloud)
+//   open_mode: 0=off, 1=--open, 2=--auto-open
+//   sor_mode:  0=--no-sor, 1=--auto-sor, 2=--sor
+//   tile_grid: 0=off, 2=2x2x1, 3=3x3x1, 4=4x4x1
+P2M_EXPORT int p2m_wasm_reconstruct_ex(int res, int open_mode, double open_mult,
+                                       int smooth_only, int sor_mode, int fmt_code,
+                                       int tile_grid, double noise_pct) {
     g_json.clear();
+    g_in_pts.clear();
+    g_in_cols.clear();
     g_verts.clear();
+    g_vcols.clear();
     g_tris.clear();
     g_creases.clear();
     g_obj_text.clear();
+    g_ply_bytes.clear();
 
     if (res < 16) res = 16;
     if (res > 96) res = 96;
 
+    std::string in_path = "/in.ply";
+    if (fmt_code == 1) in_path = "/in.las";
+    else if (fmt_code == 2) in_path = "/in.xyz";
+    else if (fmt_code == 3) in_path = "/in.bin";
+    else if (fmt_code == 4) {
+        if (!load_obj_points_to_xyz("/in.obj", "/in_obj.xyz")) {
+            g_json = "{\"ok\":false,\"error\":\"Failed to extract vertices from OBJ file\"}";
+            return 0;
+        }
+        in_path = "/in_obj.xyz";
+    }
+
+    // Load cloud once so we can export raw input points + RGB colors to WebGL2 and optionally inject noise
+    p2m::PointCloudData in_cloud;
+    if (!p2m::load_point_cloud_auto(in_path, in_cloud) || in_cloud.pts.size() < 16) {
+        g_json = "{\"ok\":false,\"error\":\"Failed to load point cloud (>= 16 valid XYZ points; note .laz requires decompression to .las)\"}";
+        return 0;
+    }
+
+    std::string run_in_path = in_path;
+    if (noise_pct > 0.0 && !in_cloud.is_lidar_scan) {
+        add_noise_to_cloud(in_cloud, noise_pct);
+        run_in_path = "/in_noisy.ply";
+        if (!write_temp_ply(run_in_path, in_cloud)) {
+            g_json = "{\"ok\":false,\"error\":\"Failed to stage noisy input buffer\"}";
+            return 0;
+        }
+    }
+
+    // Populate input point buffers for WebGL2 left split pane
+    g_in_pts.resize(in_cloud.pts.size() * 3);
+    for (size_t i = 0; i < in_cloud.pts.size(); ++i) {
+        g_in_pts[i * 3 + 0] = static_cast<float>(in_cloud.pts[i].x);
+        g_in_pts[i * 3 + 1] = static_cast<float>(in_cloud.pts[i].y);
+        g_in_pts[i * 3 + 2] = static_cast<float>(in_cloud.pts[i].z);
+    }
+    if (in_cloud.colors.size() == in_cloud.pts.size() && !in_cloud.colors.empty()) {
+        g_in_cols.resize(in_cloud.colors.size() * 3);
+        for (size_t i = 0; i < in_cloud.colors.size(); ++i) {
+            g_in_cols[i * 3 + 0] = in_cloud.colors[i][0] / 255.0f;
+            g_in_cols[i * 3 + 1] = in_cloud.colors[i][1] / 255.0f;
+            g_in_cols[i * 3 + 2] = in_cloud.colors[i][2] / 255.0f;
+        }
+    }
+
     std::vector<std::string> args = {
         "p2m_sota_runner",
-        "--ply", "/in.ply",
+        "--in", run_in_path,
         "--res", std::to_string(res),
         "--out", "/out.obj",
+        "--out-ply", "/out.ply",
         "--skip-audit"
     };
-    if (open_mode) {
+    if (open_mode == 1) {
         args.push_back("--open");
+        std::ostringstream ms;
+        ms << std::fixed << std::setprecision(2) << open_mult;
+        args.push_back("--open-mult");
+        args.push_back(ms.str());
+    } else if (open_mode == 2) {
+        args.push_back("--auto-open");
         std::ostringstream ms;
         ms << std::fixed << std::setprecision(2) << open_mult;
         args.push_back("--open-mult");
@@ -184,6 +352,16 @@ P2M_EXPORT int p2m_wasm_reconstruct(int res, int open_mode, double open_mult, in
         args.push_back("--no-analytic-csg");
         args.push_back("--no-cad-lock");
         args.push_back("--no-hybrid-crease");
+    }
+    if (sor_mode == 0) args.push_back("--no-sor");
+    else if (sor_mode == 2) args.push_back("--sor");
+    else args.push_back("--auto-sor");
+
+    if (tile_grid >= 2 && tile_grid <= 4 && !in_cloud.is_lidar_scan) {
+        args.push_back("--tiles");
+        args.push_back(std::to_string(tile_grid) + "," + std::to_string(tile_grid) + ",1");
+        args.push_back("--tile-res");
+        args.push_back(std::to_string(std::min(res, 48)));
     }
 
     std::vector<char*> argv;
@@ -219,7 +397,6 @@ P2M_EXPORT int p2m_wasm_reconstruct(int res, int open_mode, double open_mult, in
         return 0;
     }
 
-    // Extract JSON line emitted by p2m_sota_runner
     std::string run_json = "{}";
     {
         std::istringstream iss(cap_out.str());
@@ -233,9 +410,20 @@ P2M_EXPORT int p2m_wasm_reconstruct(int res, int open_mode, double open_mult, in
     }
 
     p2m::TriMesh mesh;
-    if (!load_obj_file("/out.obj", mesh, g_obj_text)) {
+    if (!load_obj_file("/out.obj", mesh, g_obj_text, g_vcols)) {
         g_json = "{\"ok\":false,\"error\":\"Failed to read reconstructed OBJ\"}";
         return 0;
+    }
+    {
+        std::ifstream pf("/out.ply", std::ios::binary | std::ios::ate);
+        if (pf) {
+            auto sz = pf.tellg();
+            if (sz > 0) {
+                g_ply_bytes.resize(static_cast<size_t>(sz));
+                pf.seekg(0, std::ios::beg);
+                pf.read(reinterpret_cast<char*>(g_ply_bytes.data()), sz);
+            }
+        }
     }
 
     auto ta0 = std::chrono::steady_clock::now();
@@ -248,6 +436,8 @@ P2M_EXPORT int p2m_wasm_reconstruct(int res, int open_mode, double open_mult, in
     std::ostringstream out;
     out << "{\"ok\":true,\"wall_ms\":" << std::fixed << std::setprecision(1) << wall_ms
         << ",\"audit_ms\":" << audit_ms
+        << ",\"num_pts\":" << in_cloud.pts.size()
+        << ",\"has_rgb\":" << (!g_vcols.empty() ? "true" : "false")
         << ",\"run\":" << run_json
         << ",\"audit\":{\"verts\":" << aud.num_verts
         << ",\"tris\":" << aud.num_tris
@@ -263,14 +453,26 @@ P2M_EXPORT int p2m_wasm_reconstruct(int res, int open_mode, double open_mult, in
     return 1;
 }
 
+P2M_EXPORT int p2m_wasm_reconstruct(int res, int open_mode, double open_mult, int smooth_only) {
+    return p2m_wasm_reconstruct_ex(res, open_mode, open_mult, smooth_only, 1, 0, 0, 0.0);
+}
+
 P2M_EXPORT const char* p2m_get_json_ptr() { return g_json.c_str(); }
+P2M_EXPORT const float* p2m_get_in_pts_ptr() { return g_in_pts.data(); }
+P2M_EXPORT int p2m_get_in_pts_cnt() { return static_cast<int>(g_in_pts.size()); }
+P2M_EXPORT const float* p2m_get_in_cols_ptr() { return g_in_cols.data(); }
+P2M_EXPORT int p2m_get_in_cols_cnt() { return static_cast<int>(g_in_cols.size()); }
 P2M_EXPORT const float* p2m_get_verts_ptr() { return g_verts.data(); }
 P2M_EXPORT int p2m_get_verts_cnt() { return static_cast<int>(g_verts.size()); }
+P2M_EXPORT const float* p2m_get_vcols_ptr() { return g_vcols.data(); }
+P2M_EXPORT int p2m_get_vcols_cnt() { return static_cast<int>(g_vcols.size()); }
 P2M_EXPORT const uint32_t* p2m_get_tris_ptr() { return g_tris.data(); }
 P2M_EXPORT int p2m_get_tris_cnt() { return static_cast<int>(g_tris.size()); }
 P2M_EXPORT const float* p2m_get_creases_ptr() { return g_creases.data(); }
 P2M_EXPORT int p2m_get_creases_cnt() { return static_cast<int>(g_creases.size()); }
 P2M_EXPORT const char* p2m_get_obj_ptr() { return g_obj_text.data(); }
 P2M_EXPORT int p2m_get_obj_len() { return static_cast<int>(g_obj_text.size()); }
+P2M_EXPORT const uint8_t* p2m_get_ply_ptr() { return g_ply_bytes.data(); }
+P2M_EXPORT int p2m_get_ply_len() { return static_cast<int>(g_ply_bytes.size()); }
 
 }  // extern "C"

@@ -94,9 +94,13 @@ End-to-end ecosystem tests further verify lossless \texttt{.pcc3} archival
 interoperability, $10.3$--$12.0\times$ GPU diffusion acceleration on 4D
 non-rigid sequences with $99.9\%$ temporal sign coherence, and $4/4$
 zero-repair exact Boolean CSG hand-off to \texttt{EMBER++} where Open3D
-\texttt{SPSR} fails $4/4$. We also report quantified negative results,
-including why fixed-connectivity hybrid crease snapping degrades bidirectional
-edge error on \texttt{fandisk}.
+\texttt{SPSR} fails $4/4$. Across six additional real-world scan suites
+(colored RGB-D, $5\%$ MVS ghost outliers, full indoor rooms, official KITTI
+64-channel rotating LiDAR at $43.1$\,Hz and $200\times 200\times 25$\,m
+colored urban ALS \texttt{.las} tiles), our unified CLI preserves $\mathrm{SI}=0$
+across every output without regression on standard closed benchmarks. We also
+report quantified negative results, including why fixed-connectivity hybrid
+crease snapping degrades bidirectional edge error on \texttt{fandisk}.
 \end{abstract}
 \vspace{6mm}
 \end{@twocolumnfalse}
@@ -576,6 +580,31 @@ $1$--$2$ iterations. Likewise, \texttt{MortonTreecode::build} performs an
 $O(N)$ pre-sorted Z-order check that skips all eight LSD radix-sort passes
 whenever an input stream arrives in canonical cubic Morton order.
 
+\paragraph{General real-world scans: universal I/O, Auto-SOR, Auto-Open, LiDAR and $\mathrm{SI}=0$ tiling.}\label{sec:realworld_method}
+To handle uncurated field scans directly without external libraries, the unified
+CLI adds four zero-dependency modules: (1)~clean-room readers for ASCII/binary
+\texttt{.ply} (with RGB), ASPRS \texttt{.las} 1.0--1.4 (Formats~0--10 with
+16-bit RGB auto-scaling), \texttt{.xyz}/\texttt{.txt}/\texttt{.pts} and KITTI
+\texttt{.bin}, paired with OpenMP inverse-distance $k$-NN vertex RGB transfer
+(\texttt{v x y z r g b} OBJ and binary colored \texttt{.ply} export);
+(2)~robust median/MAD statistical outlier removal (\texttt{-{}-auto-sor},
+enabled by default for $N\le 200\text{K}$), whose $4{,}096$-point strided probe
+exits in $<4$\,ms with zero points removed on clean clouds while automatically
+stripping floating MVS ghost clouds when the tail ratio exceeds $7.5$ and
+$0.15\%$--$25\%$ of points exceed $\mathrm{med}+4.5\,\mathrm{MAD}$;
+(3)~connected-component open-surface cap detection (\texttt{-{}-auto-open}),
+which invokes balloon trimming automatically whenever unsupported mesh area is
+$\ge 4\%$ and its largest contiguous vertex-connected component covers
+$\ge 3\%$ of surface area and $\ge 64$ triangles; and
+(4)~blind rotating LiDAR \texttt{SensorLattice} meshing (auto-dispatched on
+\texttt{.bin} with adaptive azimuth bin width and star-shaped spherical
+occlusion gating, guaranteeing $\mathrm{SI}=0$) plus anisotropic spatial tiling
+(\texttt{-{}-tile-size} / \texttt{-{}-tiles}) with halo overlap and exact
+6-plane Sutherland--Hodgman clipping against micro-inset internal ownership
+boxes ($[l+\delta, h-\delta]$, $\delta = 2\times 10^{-4}\cdot\text{span}$),
+which guarantees strictly disjoint neighbouring tiles and hence global
+$\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$.
+
 \section{Experimental setup}\label{sec:setup}
 
 \paragraph{Hardware and build.}
@@ -1021,6 +1050,95 @@ when raised to \texttt{-{}-max-faces 600000} all four fail at
 because Poisson Marching Cubes produces near-zero-area sliver triangles that
 collapse to collinear triangles upon exact quantisation.
 
+\subsection{General real-world scans: RGB-D, MVS outliers, LiDAR and urban ALS}\label{sec:realworld}
+
+To test generalisation beyond curated watertight meshes, we evaluated the
+unified CLI on six real-world scan suites on the same Tesla T4 host, auditing
+every output mesh with \texttt{p2m\_audit\_obj} (Table~\ref{tab:realworld},
+Figure~\ref{fig:realworld}):
+
+\begin{table*}[t]\centering\footnotesize
+\caption{Six real-world scan suites on Tesla T4 (Ours vs.\ Open3D \texttt{SPSR} $d=8$),
+all audited identically by \texttt{p2m\_audit\_obj}. Ours achieves $\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$
+on every suite while maintaining $0/6$ false triggers and zero regression on closed benchmarks}
+\label{tab:realworld}
+\setlength{\tabcolsep}{3.0pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}l l r r r r l l@{}}
+\toprule
+Real-World Suite (Input Format / Size) & Method & Time & Tris & $\mathrm{SI}$ & $\mathrm{NME}$ & Geom.\ Metric & Notes \\
+\midrule
+\multirow{2}{*}{1.\ Real Colored RGB-D (\texttt{.ply}, 196K)}
+  & \textbf{Ours (\texttt{-{}-auto-open} + RGB)} & \textbf{0.93\,s} & 77{,}744 & \textbf{0} & \textbf{0} & \textbf{CD $1.84\text{e-}3$ / F1 95.5\%} & Trimmed 67.7K cap, RGB \texttt{.obj/.ply} \\
+  & Open3D \texttt{SPSR} ($d{=}8$, trim 10\%) & 3.35\,s & 129{,}198 & 200 & 71 & CD $2.00\text{e-}3$ / F1 92.8\% & Manual density trim, no RGB \\
+\midrule
+\multirow{2}{*}{2.\ 5\% MVS Ghost Outliers (\texttt{Bunny} 31.5K)}
+  & \textbf{Ours (default Auto-SOR)} & \textbf{1.10\,s} & 220{,}124 & \textbf{0} & \textbf{0} & \textbf{CD $3.01\text{e-}3$ / NC 0.981} & Auto-removed 1{,}528 ghosts, WT \\
+  & Open3D \texttt{SPSR} ($d{=}8$, MST) & 3.51\,s & 146{,}802 & 558 & 427 & CD $171.8\text{e-}3$ / F1 15.8\% & Catastrophic ghost blobs \\
+\midrule
+\multirow{2}{*}{3.\ Full Indoor Room (\texttt{Redwood}, 250K)}
+  & \textbf{Ours Tiled ($2{\times}2{\times}1$, $N{=}64$)} & \textbf{1.53\,s} & 40{,}301 & \textbf{0} & \textbf{0} & CD $7.51\text{e-}3$ / F1@.5m 98.7\% & Blind unoriented, $4.2\times$ faster \\
+  & Open3D \texttt{SPSR} ($d{=}8$, cam-orient) & 6.45\,s & 460{,}580 & 408 & 191 & \textbf{CD $4.13\text{e-}3$} / F1@.5m 99.8\% & Uses known interior camera pose \\
+\midrule
+\multirow{2}{*}{4.\ Official KITTI 64-ch LiDAR (\texttt{.bin}, 121K)}
+  & \textbf{Ours Auto-LiDAR (\texttt{SensorLattice})} & \textbf{23.2\,ms} & 168{,}661 & \textbf{0} & \textbf{0} & \textbf{F1@.5m 83.3\%} (42\,m) & 43.1\,Hz, 64 rings blind, $72.7\times$ faster \\
+  & Open3D \texttt{SPSR} ($d{=}8$, origin-orient) & 1.69\,s & 64{,}026 & 10 & 11 & F1@.5m 76.0\% (42\,m) & Hallucinates occlusion bridges \\
+\midrule
+\multirow{2}{*}{5.\ 200$\times$200$\times$25\,m Urban ALS (\texttt{.las}, 180K)}
+  & \textbf{Ours Tiled ($4{\times}4{\times}1$, $N{=}64$, RGB)} & \textbf{4.04\,s} & 385{,}980 & \textbf{0} & \textbf{0} & \textbf{CD 0.541\,m / F1@.5m 47.7\%} & Native 16-bit RGB \texttt{.las}, Roof 0.63\,m \\
+  & Open3D \texttt{SPSR} ($d{=}8$, sky-orient) & 4.53\,s & 220{,}205 & 107 & 16 & CD 0.631\,m / F1@.5m 45.2\% & $\mathrm{Deg}=12$, no RGB \\
+\midrule
+6.\ \texttt{-{}-auto-open} \& Zero-Regression (7 clouds)
+  & \textbf{Ours (\texttt{-{}-auto-open})} & 0.27--1.96\,s & 12--230K & \textbf{0/7} & \textbf{0/7} & Open 1/1, Closed 0/6 FP & \texttt{eagle} 797K trimmed; 0 SOR FP \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\begin{figure*}[t]\centering
+\includegraphics[width=\textwidth]{fig_real_world_p18.png}
+\caption{Real-world general point-cloud evaluation (300\,DPI true-color studio
+renderings). \textbf{A1--A2}: real colored RGB-D fragment ($196\text{K}$ pts)
+reconstructed with \texttt{-{}-auto-open} and vertex RGB transfer ($928$\,ms,
+$\mathrm{SI}=0$). \textbf{B1--B2}: $5\%$ floating MVS ghost-outlier stress,
+where Open3D \texttt{SPSR} explodes ($\mathrm{CD}=171.8\times 10^{-3}$,
+$\mathrm{SI}=558$) while our zero-flag Auto-SOR recovers a clean watertight
+mesh ($\mathrm{CD}=3.01\times 10^{-3}$, $\mathrm{SI}=0$). \textbf{C1--C2}:
+official KITTI 64-channel Velodyne HDL-64E \texttt{.bin} ($121{,}015$ pts)
+meshed blind via \texttt{SensorLattice-LiDAR} at $43.1$\,Hz ($\mathrm{SI}=0$).
+\textbf{D1--D2}: wide-aspect $200\times 200\times 25$\,m urban ALS
+\texttt{.las} (16-bit RGB) reconstructed via $4\times 4\times 1$ anisotropic
+tiling ($4.04$\,s, $\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$)}
+\label{fig:realworld}
+\end{figure*}
+
+On the real colored RGB-D table fragment (Suite~1), \texttt{-{}-auto-open}
+automatically excises $67{,}744$ rear balloon-cap triangles, cutting CD
+$8.9\times$ from $16.39$ to $1.84\times 10^{-3}$ ($\mathrm{F1}@0.5\%=95.47\%$,
+$\mathrm{SI}=0$) in $928$\,ms ($3.6\times$ faster than Open3D \texttt{SPSR}'s
+$\mathrm{SI}=200$). Under $5\%$ floating MVS ghost outliers plus $0.3\%$ surface
+noise (Suite~2), Open3D \texttt{SPSR} collapses into giant sky blobs
+($\mathrm{CD}=171.8\times 10^{-3}$, $\mathrm{SI}=558$), whereas default
+zero-flag Auto-SOR strips $1{,}528$ outliers and maintains watertight
+$\mathrm{CD}=3.01\times 10^{-3}$ ($57.1\times$ lower error) and
+$\mathrm{NC}=0.9810$. On official KITTI \texttt{0000000000.bin} (Suite~4),
+auto-dispatched \texttt{SensorLattice-LiDAR} recovers all 64 rings blind in
+$23.2$\,ms ($43.1$\,Hz, $72.7\times$ faster than \texttt{SPSR}) with
+$\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$. On the $8{:}1$-aspect
+$200\times 200\times 25$\,m urban ALS \texttt{.las} tile (Suite~5), native
+16-bit RGB \texttt{.las} ingestion plus $4\times 4\times 1$ tiling ($N=64$)
+produces $385{,}980$ colored triangles with $\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$
+and lower CD ($0.541$\,m vs.\ $0.631$\,m) than \texttt{SPSR} ($\mathrm{SI}=107$).
+Finally, Suite~6 confirms $100\%$ open/closed discrimination: \texttt{-{}-auto-open}
+triggers on the $797\text{K}$ open \texttt{eagle\_real\_scan} ($37{,}594$ cap
+triangles trimmed, $\mathrm{SI}=0$) with $0/6$ false triggers and $0/6$
+spurious SOR removals across closed organic, sparse $3\text{K}$, $1.0\%$-noise,
+$12$-triangle B-Rep, mixed-CSG and $1\text{M}$-point benchmarks.
+Suite~3 (\texttt{RedwoodIndoorLivingRoom1}, $5.5\times 3.0\times 9.0$\,m)
+exposes an honest trade-off: our blind tiled solver runs $4.2\times$ faster
+with $\mathrm{SI}=0$, but Open3D \texttt{SPSR} supplied with known interior
+camera pose captures finer interior furniture legs ($\mathrm{CD}=4.13$ vs.\
+$7.51\times 10^{-3}$, at the cost of $\mathrm{SI}=408$).
+
 \subsection{Ablation and diagnostic measurements}\label{sec:ablation}
 
 \begin{table}[t]\centering\scriptsize
@@ -1196,10 +1314,18 @@ throttling when $\tau_q > 0.6$ is a straightforward next step.
 Third, \texttt{Weingarten-CSG} currently detects planes, circular cylinders and
 spheres; general cones, tori, fillets and hybrid curved-crease solids like
 \texttt{fandisk} require topology-adaptive edge alignment rather than
-fixed-connectivity vertex snapping. Fourth, open-surface trimming requires
-\texttt{-{}-open}, and our \texttt{.pcc3} Morton fast path activates only when
+fixed-connectivity vertex snapping. Fourth, while \texttt{-{}-auto-open} now
+automates open-surface balloon detection with $0/6$ false triggers, real-world
+extensions carry three clear engineering bounds: (a)~micro-inset spatial tiling
+guarantees global $\mathrm{SI}=0$ at the expense of $\sim 2$\,cm open seams on
+$50$\,m tiles (watertight dual-boundary stitching is future work), (b)~our
+zero-dependency \texttt{.las} reader targets uncompressed ASPRS 1.0--1.4
+(compressed \texttt{.laz} files require upstream decompression), and (c)~blind
+unoriented dipole winding on enclosed cluttered rooms (\texttt{Redwood},
+Suite~3) loses finer interior furniture detail than viewpoint-assisted solvers.
+Similarly, our \texttt{.pcc3} Morton fast path activates only when
 the upstream bitstream shares the cubic Z-curve root box (continuous
-\texttt{f32bits} streams bypass octree ordering); similarly, \texttt{EMBER++}'s
+\texttt{f32bits} streams bypass octree ordering), and \texttt{EMBER++}'s
 exact output is a rational per-cell polygon soup (\texttt{.esoup}) whose
 \texttt{float64} OBJ export exhibits non-conformal cross-cell T-junctions.
 Fifth, our same-GPU comparison against \texttt{DWG\_CUDA} reflects its Linux
@@ -1226,9 +1352,13 @@ all-closed mode), running $11.14\times$ faster than \texttt{WNNC (SA'24) + SPSR}
 and $5.82\times$ faster than \texttt{DWG\_CUDA (SIG'25)}, achieving the lowest
 mean Chamfer distance ($2.990\times 10^{-3}$) and highest normal consistency
 ($0.9700$), reconstructing $10^6$ points in $1.26$--$2.91$\,s and a
-$797\text{K}$-point open laser scan in $2.14$\,s, and feeding exact Boolean
-CSG in \texttt{EMBER++} $4/4$ without mesh repair. Exact manifold topology need
-not be sacrificed for speed, noise resilience or sharp CAD geometry.
+$797\text{K}$-point open laser scan in $2.14$\,s, feeding exact Boolean
+CSG in \texttt{EMBER++} $4/4$ without mesh repair, and extending identically
+to real colored RGB-D fragments, $5\%$-outlier MVS clouds, $43.1$\,Hz KITTI
+64-channel LiDAR \texttt{.bin} frames and $200\times 200\times 25$\,m urban ALS
+\texttt{.las} tiles with $\mathrm{SI}=0$ across every output. Exact manifold
+topology need not be sacrificed for speed, noise resilience, real-world sensor
+diversity or sharp CAD geometry.
 
 \begin{thebibliography}{18}\scriptsize
 \setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}

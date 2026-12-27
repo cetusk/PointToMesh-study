@@ -17,6 +17,8 @@ fi
 
 python3 "$ROOT/demo/generate_presets.py"
 cp "$ROOT/demo/presets/"*.ply "$SITE/presets/"
+cp "$ROOT/demo/presets/"*.las "$SITE/presets/" 2>/dev/null || true
+cp "$ROOT/demo/presets/"*.bin "$SITE/presets/" 2>/dev/null || true
 touch "$SITE/.nojekyll"
 echo "Staged GitHub Pages site at $SITE"
 ls -lh "$SITE" "$SITE/wasm" "$SITE/presets" "$SITE/paper"

@@ -10,6 +10,9 @@
 #include <cstdint>
 #include <numeric>
 #include <vector>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 namespace p2m {
 
@@ -173,19 +176,68 @@ struct MortonTreecode {
         }
         skipped_morton_sort = already_sorted;
         if (!already_sorted) {
-            // Stable O(N) 8-bit LSD radix sort on 63-bit Morton code for large clouds (preserves idx tie order!)
+            // Phase 19: Stable O(N) 6-pass 11-bit LSD radix sort (11*5+8=63 bits, 16KB L1-resident histogram!)
+            // 25% less memory traffic than 8-bit; OpenMP-parallel only when >= 4 cores to avoid 2-core barrier overhead.
             if (N > 65536) {
                 std::vector<MortonItem> tmp(N);
-                for (int shift = 0; shift < 64; shift += 8) {
-                    size_t cnt[256] = {0};
-                    for (size_t i = 0; i < N; ++i) ++cnt[(items[i].code >> shift) & 0xffu];
-                    size_t off[256];
-                    size_t acc = 0;
-                    for (int b = 0; b < 256; ++b) { off[b] = acc; acc += cnt[b]; }
-                    for (size_t i = 0; i < N; ++i) {
-                        tmp[off[(items[i].code >> shift) & 0xffu]++] = items[i];
+                static constexpr int SHIFTS[6] = {0, 11, 22, 33, 44, 55};
+                static constexpr uint64_t MASKS[6] = {0x7ffu, 0x7ffu, 0x7ffu, 0x7ffu, 0x7ffu, 0xffu};
+                static constexpr int BINS[6] = {2048, 2048, 2048, 2048, 2048, 256};
+#ifdef _OPENMP
+                const int nthreads = omp_get_max_threads();
+                if (nthreads >= 4 && N >= 262144) {
+                    std::vector<size_t> tcnt(static_cast<size_t>(nthreads) * 2048, 0);
+                    std::vector<size_t> toff(static_cast<size_t>(nthreads) * 2048, 0);
+                    for (int pass = 0; pass < 6; ++pass) {
+                        const int shift = SHIFTS[pass];
+                        const uint64_t mask = MASKS[pass];
+                        const int nb = BINS[pass];
+                        #pragma omp parallel num_threads(nthreads)
+                        {
+                            int tid = omp_get_thread_num();
+                            size_t* lc = tcnt.data() + static_cast<size_t>(tid) * 2048;
+                            std::fill(lc, lc + nb, 0);
+                            size_t s = (N * static_cast<size_t>(tid)) / static_cast<size_t>(nthreads);
+                            size_t e = (N * static_cast<size_t>(tid + 1)) / static_cast<size_t>(nthreads);
+                            for (size_t i = s; i < e; ++i) ++lc[(items[i].code >> shift) & mask];
+                        }
+                        size_t acc = 0;
+                        for (int b = 0; b < nb; ++b) {
+                            for (int t = 0; t < nthreads; ++t) {
+                                toff[static_cast<size_t>(t) * 2048 + b] = acc;
+                                acc += tcnt[static_cast<size_t>(t) * 2048 + b];
+                            }
+                        }
+                        #pragma omp parallel num_threads(nthreads)
+                        {
+                            int tid = omp_get_thread_num();
+                            size_t* lo = toff.data() + static_cast<size_t>(tid) * 2048;
+                            size_t s = (N * static_cast<size_t>(tid)) / static_cast<size_t>(nthreads);
+                            size_t e = (N * static_cast<size_t>(tid + 1)) / static_cast<size_t>(nthreads);
+                            for (size_t i = s; i < e; ++i) {
+                                tmp[lo[(items[i].code >> shift) & mask]++] = items[i];
+                            }
+                        }
+                        items.swap(tmp);
                     }
-                    items.swap(tmp);
+                } else
+#endif
+                {
+                    size_t cnt[2048];
+                    size_t off[2048];
+                    for (int pass = 0; pass < 6; ++pass) {
+                        const int shift = SHIFTS[pass];
+                        const uint64_t mask = MASKS[pass];
+                        const int nb = BINS[pass];
+                        std::fill(cnt, cnt + nb, 0);
+                        for (size_t i = 0; i < N; ++i) ++cnt[(items[i].code >> shift) & mask];
+                        size_t acc = 0;
+                        for (int b = 0; b < nb; ++b) { off[b] = acc; acc += cnt[b]; }
+                        for (size_t i = 0; i < N; ++i) {
+                            tmp[off[(items[i].code >> shift) & mask]++] = items[i];
+                        }
+                        items.swap(tmp);
+                    }
                 }
             } else {
                 std::sort(items.begin(), items.end(), [](const MortonItem& a, const MortonItem& b) {
@@ -335,14 +387,20 @@ struct MortonTreecode {
         areas.assign(N, 0.0);
         eps.assign(N, 0.0);
         constexpr double PI = 3.14159265358979323846;
-        std::vector<std::pair<double, int32_t>> nbrs;
-        for (size_t i = 0; i < N; ++i) {
-            knn_query(points[i], k_area + 1, nbrs);
-            double r2 = (nbrs.size() >= 2) ? nbrs.back().first : 1e-6;
-            // Local disk area divided by k_area
-            double a = (PI * r2) / static_cast<double>(std::max<size_t>(1, nbrs.size() - 1));
-            areas[i] = a;
-            eps[i] = std::max(eps_mult * std::sqrt(a / PI), 1e-5 * bbox_size);
+        #pragma omp parallel if(N > 4096)
+        {
+            std::vector<std::pair<double, int32_t>> nbrs;
+            nbrs.reserve(static_cast<size_t>(k_area) + 2);
+            #pragma omp for schedule(dynamic, 256)
+            for (int64_t ii = 0; ii < static_cast<int64_t>(N); ++ii) {
+                size_t i = static_cast<size_t>(ii);
+                knn_query(points[i], k_area + 1, nbrs);
+                double r2 = (nbrs.size() >= 2) ? nbrs.back().first : 1e-6;
+                // Local disk area divided by k_area
+                double a = (PI * r2) / static_cast<double>(std::max<size_t>(1, nbrs.size() - 1));
+                areas[i] = a;
+                eps[i] = std::max(eps_mult * std::sqrt(a / PI), 1e-5 * bbox_size);
+            }
         }
     }
 

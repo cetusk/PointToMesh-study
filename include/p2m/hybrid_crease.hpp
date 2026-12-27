@@ -321,11 +321,16 @@ inline TriMesh snap_hybrid_sharp_creases(const TriMesh& base_mesh,
             }
             if (nv_cl == 0) continue;
 
-            // Sort valid clusters by descending support weight
-            std::sort(valid.begin(), valid.begin() + nv_cl,
-                      [](const detail_hc::LocalPlaneCluster& a, const detail_hc::LocalPlaneCluster& b) {
-                          return a.weight > b.weight;
-                      });
+            // Sort valid clusters (<= 4 elements) by descending support weight
+            for (int a = 1; a < nv_cl; ++a) {
+                auto key = valid[a];
+                int b = a - 1;
+                while (b >= 0 && valid[b].weight < key.weight) {
+                    valid[b + 1] = valid[b];
+                    --b;
+                }
+                valid[b + 1] = key;
+            }
 
             // Filter to distinct mutually-non-parallel sheets (dihedral >= 28 deg => |dot| < 0.88)
             std::array<detail_hc::LocalPlaneCluster, 3> sheets{};

@@ -39,7 +39,7 @@ if(ENABLE_CUDA)
     # Compile CUDA kernels ONCE as a shared static library instead of 3x per executable!
     add_library(p2m_cuda STATIC src/harmonic_dwg_cuda.cu)
     target_compile_definitions(p2m_cuda PUBLIC P2M_HAS_CUDA=1)
-    target_compile_options(p2m_cuda PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false -O3>)
+    target_compile_options(p2m_cuda PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3>)
     target_link_libraries(p2m_cuda PUBLIC p2m_headers)
 
     foreach(tgt p2m_phase2_bench p2m_phase3_bench p2m_sota_runner)

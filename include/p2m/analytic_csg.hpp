@@ -488,7 +488,9 @@ inline AnalyticDetectionResult detect_analytic_primitives_weingarten(
     // Pass 2: Peel Outer & Inner Circular Cylinders via Weingarten Ruling Axis + Great Circle
     // ------------------------------------------------------------------------
     std::vector<uint8_t> cyl_tried(N, 0);
+    int cyl_consec_reject = 0;
     for (int iter = 0; iter < 12; ++iter) {
+        if (cyl_consec_reject >= 3) break;
         std::vector<uint32_t> cand;
         cand.reserve(N / 4);
         for (uint32_t i = 0; i < N; ++i) {
@@ -544,8 +546,9 @@ inline AnalyticDetectionResult detect_analytic_primitives_weingarten(
         std::vector<std::array<double, 3>> votes;
         axis_cand.reserve(cand.size());
         votes.reserve(cand.size());
-        std::unordered_map<uint64_t, uint32_t> cr_bins;
-        cr_bins.reserve(cand.size() + 64);
+        struct BinInfo { int qx, qy, qr; uint32_t cnt; };
+        std::unordered_map<uint64_t, BinInfo> cr_bins;
+        cr_bins.reserve(cand.size() / 2 + 64);
         const double bin_sz = 0.06;
 
         for (uint32_t i : cand) {
@@ -560,36 +563,39 @@ inline AnalyticDetectionResult detect_analytic_primitives_weingarten(
             int qx = static_cast<int>(std::floor(cx / bin_sz));
             int qy = static_cast<int>(std::floor(cy / bin_sz));
             int qr = static_cast<int>(std::floor(sR / bin_sz));
-            ++cr_bins[detail_csg::pack_key3(qx, qy, qr)];
+            uint64_t k = detail_csg::pack_key3(qx, qy, qr);
+            auto it = cr_bins.find(k);
+            if (it == cr_bins.end()) cr_bins.emplace(k, BinInfo{qx, qy, qr, 1});
+            else ++it->second.cnt;
         }
         if (axis_cand.size() < 40) {
             for (uint32_t i : cand) {
                 if (std::abs(dot(wjets[i].d2, axis)) > 0.92) cyl_tried[i] = 1;
             }
+            ++cyl_consec_reject;
             continue;
         }
 
-        // Find highest-density 3x3x3 neighborhood around quantized (cx, cy, sR) mode
+        // Find highest-density 3x3x3 neighborhood over UNIQUE quantized bins (10x faster on organic clouds!)
         std::array<int, 3> best_q{0, 0, 0};
         uint32_t best_cr_cnt = 0;
-        for (size_t idx = 0; idx < axis_cand.size(); ++idx) {
-            int qx = static_cast<int>(std::floor(votes[idx][0] / bin_sz));
-            int qy = static_cast<int>(std::floor(votes[idx][1] / bin_sz));
-            int qr = static_cast<int>(std::floor(votes[idx][2] / bin_sz));
+        for (const auto& [bk, bi] : cr_bins) {
+            (void)bk;
             uint32_t sum_nb = 0;
             for (int dx = -1; dx <= 1; ++dx)
                 for (int dy = -1; dy <= 1; ++dy)
                     for (int dr = -1; dr <= 1; ++dr) {
-                        auto it = cr_bins.find(detail_csg::pack_key3(qx + dx, qy + dy, qr + dr));
-                        if (it != cr_bins.end()) sum_nb += it->second;
+                        auto it = cr_bins.find(detail_csg::pack_key3(bi.qx + dx, bi.qy + dy, bi.qr + dr));
+                        if (it != cr_bins.end()) sum_nb += it->second.cnt;
                     }
             if (sum_nb > best_cr_cnt) {
                 best_cr_cnt = sum_nb;
-                best_q = {qx, qy, qr};
+                best_q = {bi.qx, bi.qy, bi.qr};
             }
         }
         if (best_cr_cnt < 30) {
             for (uint32_t i : axis_cand) cyl_tried[i] = 1;
+            ++cyl_consec_reject;
             continue;
         }
 
@@ -669,8 +675,10 @@ inline AnalyticDetectionResult detect_analytic_primitives_weingarten(
             ap.inliers = std::move(inliers);
             res.prims.push_back(std::move(ap));
             ++res.num_cylinders;
+            cyl_consec_reject = 0;
         } else {
             for (uint32_t i : seed) cyl_tried[i] = 1;
+            ++cyl_consec_reject;
         }
     }
 
@@ -678,7 +686,9 @@ inline AnalyticDetectionResult detect_analytic_primitives_weingarten(
     // Pass 3: Peel Outer & Inner Spheres via Weingarten Umbilical Center Voting
     // ------------------------------------------------------------------------
     std::vector<uint8_t> sph_tried(N, 0);
+    int sph_consec_reject = 0;
     for (int iter = 0; iter < 8; ++iter) {
+        if (sph_consec_reject >= 3) break;
         std::vector<uint32_t> cand;
         std::vector<std::array<double, 4>> votes;
         cand.reserve(N / 4);
@@ -799,8 +809,10 @@ inline AnalyticDetectionResult detect_analytic_primitives_weingarten(
             ap.inliers = std::move(inliers);
             res.prims.push_back(std::move(ap));
             ++res.num_spheres;
+            sph_consec_reject = 0;
         } else {
             for (uint32_t i : seed) sph_tried[i] = 1;
+            ++sph_consec_reject;
         }
     }
 
@@ -936,7 +948,7 @@ inline TriMesh extract_analytic_csg_mesh(
         return {-B + ix * h, -B + iy * h, -B + iz * h};
     };
 
-    // 1. Evaluate exact AnalyticPrimitiveVHO SDF in narrow band of OD-GWN grid (OpenMP-parallel!)
+    // 1. Evaluate exact AnalyticPrimitiveVHO SDF in narrow band of OD-GWN grid (GPU CUDA or OpenMP CPU!)
     std::vector<double> vals(expected_sz, 1.0);
     std::vector<uint8_t> in_band(expected_sz, 0);
     for (int iz = 0; iz < grid_N; ++iz) {
@@ -947,9 +959,9 @@ inline TriMesh extract_analytic_csg_mesh(
                     if (od_gvals[gidx(ix + (c & 1), iy + ((c >> 1) & 1), iz + ((c >> 2) & 1))] < 0.0) ++inc;
                 }
                 if (inc == 0 || inc == 8) continue;
-                for (int dz = -2; dz <= 3; ++dz)
-                    for (int dy = -2; dy <= 3; ++dy)
-                        for (int dx = -2; dx <= 3; ++dx) {
+                for (int dz = -1; dz <= 2; ++dz)
+                    for (int dy = -1; dy <= 2; ++dy)
+                        for (int dx = -1; dx <= 2; ++dx) {
                             int gx = ix + dx, gy = iy + dy, gz = iz + dz;
                             if (gx >= 0 && gx <= grid_N && gy >= 0 && gy <= grid_N && gz >= 0 && gz <= grid_N)
                                 in_band[gidx(gx, gy, gz)] = 1;
@@ -957,20 +969,20 @@ inline TriMesh extract_analytic_csg_mesh(
             }
         }
     }
-    // Also anchor in_band around all detected primitive inlier points (+-2 cells),
+    // Also anchor in_band around all detected primitive inlier points (+-1..2 cells),
     // so razor-thin acute tips (e.g., 20-deg wedges) where coarse OD-GWN misses the tip
     // still evaluate exact AnalyticPrimitiveVHO SDF all the way to the sharp edge!
     for (const auto& pt : avho.inlier_tree.points) {
         int px = static_cast<int>(std::floor((pt.x + B) / h));
         int py = static_cast<int>(std::floor((pt.y + B) / h));
         int pz = static_cast<int>(std::floor((pt.z + B) / h));
-        for (int dz = -2; dz <= 3; ++dz) {
+        for (int dz = -1; dz <= 2; ++dz) {
             int gz = pz + dz;
             if (gz < 0 || gz > grid_N) continue;
-            for (int dy = -2; dy <= 3; ++dy) {
+            for (int dy = -1; dy <= 2; ++dy) {
                 int gy = py + dy;
                 if (gy < 0 || gy > grid_N) continue;
-                for (int dx = -2; dx <= 3; ++dx) {
+                for (int dx = -1; dx <= 2; ++dx) {
                     int gx = px + dx;
                     if (gx < 0 || gx > grid_N) continue;
                     in_band[gidx(gx, gy, gz)] = 1;
@@ -978,6 +990,46 @@ inline TriMesh extract_analytic_csg_mesh(
             }
         }
     }
+
+#ifdef P2M_HAS_CUDA
+    CudaAnalyticVhoContext gpu_vho;
+    {
+        std::vector<CudaAnalyticPrim> gprims;
+        gprims.reserve(avho.prims.size());
+        for (const auto& ap : avho.prims) {
+            gprims.push_back({
+                static_cast<int32_t>(ap.kind),
+                static_cast<float>(ap.origin.x), static_cast<float>(ap.origin.y), static_cast<float>(ap.origin.z),
+                static_cast<float>(ap.axis.x), static_cast<float>(ap.axis.y), static_cast<float>(ap.axis.z),
+                static_cast<float>(ap.radius), static_cast<float>(ap.sign)
+            });
+        }
+        gpu_vho.upload(avho.inlier_tree, avho.pt_prim_id, gprims);
+
+        std::vector<size_t> band_ids;
+        std::vector<Vec3d> band_pts;
+        band_ids.reserve(expected_sz / 8);
+        band_pts.reserve(expected_sz / 8);
+        for (int iz = 0; iz <= grid_N; ++iz) {
+            for (int iy = 0; iy <= grid_N; ++iy) {
+                for (int ix = 0; ix <= grid_N; ++ix) {
+                    size_t id = gidx(ix, iy, iz);
+                    if (ix == 0 || iy == 0 || iz == 0 || ix == grid_N || iy == grid_N || iz == grid_N) {
+                        vals[id] = 1.0;
+                    } else if (in_band[id]) {
+                        band_ids.push_back(id);
+                        band_pts.push_back(gpos(ix, iy, iz));
+                    } else {
+                        vals[id] = (od_gvals[id] < 0.0) ? -1.0 : 1.0;
+                    }
+                }
+            }
+        }
+        std::vector<double> band_vals;
+        gpu_vho.eval_points(band_pts, band_vals, nullptr);
+        for (size_t bi = 0; bi < band_ids.size(); ++bi) vals[band_ids[bi]] = band_vals[bi];
+    }
+#else
     #pragma omp parallel
     {
         std::vector<std::pair<double, int32_t>> scratch_nbrs;
@@ -998,6 +1050,7 @@ inline TriMesh extract_analytic_csg_mesh(
             }
         }
     }
+#endif
 
     // 2. Collect unique sign-changing edges and run OpenMP-parallel 3-step Safeguarded Secant+Bisection!
     static constexpr int CUBE_EDGES[12][2] = {
@@ -1049,6 +1102,19 @@ inline TriMesh extract_analytic_csg_mesh(
     }
 
     std::vector<double> work_t(work.size(), 0.5);
+#ifdef P2M_HAS_CUDA
+    {
+        std::vector<Vec3d> ea(work.size()), eb(work.size());
+        std::vector<double> efa(work.size()), efb(work.size());
+        for (size_t wi = 0; wi < work.size(); ++wi) {
+            ea[wi] = work[wi].a;
+            eb[wi] = work[wi].b;
+            efa[wi] = work[wi].fa;
+            efb[wi] = work[wi].fb;
+        }
+        gpu_vho.solve_secant_edges(ea, eb, efa, efb, work_t, nullptr);
+    }
+#else
     #pragma omp parallel
     {
         std::vector<std::pair<double, int32_t>> scratch_nbrs;
@@ -1058,6 +1124,7 @@ inline TriMesh extract_analytic_csg_mesh(
             const auto& ew = work[static_cast<size_t>(wi)];
             double lo = 0.0, hi = 1.0;
             double flo = ew.fa, fhi = ew.fb;
+            const double f_tol = 4e-4 * (std::abs(flo) + std::abs(fhi));
             for (int it = 0; it < 3; ++it) {
                 double denom = flo - fhi;
                 double mid;
@@ -1071,12 +1138,14 @@ inline TriMesh extract_analytic_csg_mesh(
                 double fm = avho.sdf(ew.a + (ew.b - ew.a) * mid, scratch_nbrs);
                 if ((flo < 0.0) == (fm < 0.0)) { lo = mid; flo = fm; }
                 else { hi = mid; fhi = fm; }
+                if (std::abs(fm) <= f_tol) break;
             }
             double denom = flo - fhi;
             double tf = (std::abs(denom) > 1e-12) ? (lo + (hi - lo) * (flo / denom)) : (0.5 * (lo + hi));
             work_t[static_cast<size_t>(wi)] = std::clamp(tf, 0.002, 0.998);
         }
     }
+#endif
     std::unordered_map<uint64_t, double> edge_t_map;
     edge_t_map.reserve(work.size() * 2 + 64);
     for (size_t wi = 0; wi < work.size(); ++wi) edge_t_map.emplace(work[wi].key, work_t[wi]);

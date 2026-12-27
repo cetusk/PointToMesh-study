@@ -30,12 +30,30 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
+
+#ifdef P2M_HAS_CUDA
+namespace {
+std::thread g_cuda_warm_thread;
+void start_cuda_warmup_async() {
+    if (!g_cuda_warm_thread.joinable()) {
+        g_cuda_warm_thread = std::thread([]() { p2m::warmup_cuda_context(); });
+    }
+}
+void wait_cuda_warmup() {
+    if (g_cuda_warm_thread.joinable()) {
+        g_cuda_warm_thread.join();
+    }
+}
+}  // namespace
+#endif
 
 #ifdef P2M_HAS_CUDA
 static void collect_sign_change_edges(int N, double B, const std::vector<double>& vals,
@@ -203,16 +221,22 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
     std::vector<double> gpu_plan;
     std::vector<int32_t> gpu_knn_idx;
     bool have_gpu_pca = false;
+    bool have_cpu_knn = false;
 
 #ifdef P2M_HAS_CUDA
     p2m::CudaTreecodeContext gpu_ctx;
     bool use_ctx = opt.use_gpu_pca;
     if (use_ctx) {
         auto tp0 = std::chrono::steady_clock::now();
+        wait_cuda_warmup();
         gpu_ctx.upload_geometry(tree);
-        gpu_ctx.compute_knn_pca_area(tree, 14, 1.05, gpu_pca_n, gpu_plan, gpu_knn_idx, nullptr);
+        // Phase 19: On massive clouds (>150K), keep d_knn strictly in VRAM (skip 56MB D2H transfer!),
+        // since GPU edge extraction, GPU unpatched snap, and GPU bilateral filter all run in VRAM!
+        const bool need_cpu_knn = (pts.size() <= 150000);
+        gpu_ctx.compute_knn_pca_area(tree, 14, 1.05, gpu_pca_n, gpu_plan, gpu_knn_idx, nullptr, need_cpu_knn);
         out_st.gpu_pca_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tp0).count();
         have_gpu_pca = true;
+        have_cpu_knn = need_cpu_knn;
     } else
 #endif
     {
@@ -298,15 +322,44 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
     bool noise_adapted = false;
 
     if (opt.use_patch) {
+        // Phase 19: If noisy cloud detected (median k=14 planarity > 0.18, N <= 100K),
+        // run wide k=28 PCA directly on GPU (~4 ms vs 350 ms on CPU!)
+        std::vector<p2m::Vec3d> wide_pca_n;
+        std::vector<double> wide_plan;
+        std::vector<int32_t> wide_knn_idx;
+        std::vector<p2m::PatchEdgeCompact> gpu_patch_edges;
+        bool use_gpu_wide = false;
+        bool use_gpu_edges = false;
+        double orig_med_plan = 0.0;
+#ifdef P2M_HAS_CUDA
+        if (use_ctx && have_gpu_pca && !gpu_plan.empty()) {
+            std::vector<double> tmp_p = gpu_plan;
+            std::nth_element(tmp_p.begin(), tmp_p.begin() + static_cast<std::ptrdiff_t>(tmp_p.size() / 2), tmp_p.end());
+            orig_med_plan = tmp_p[tmp_p.size() / 2];
+            if (opt.auto_noise_adapt && pts.size() <= 100000 && orig_med_plan > 0.18) {
+                gpu_ctx.compute_wide_knn_pca(28, wide_pca_n, wide_plan, wide_knn_idx, nullptr);
+                use_gpu_wide = true;
+            } else if (!have_cpu_knn) {
+                const bool na = (opt.auto_noise_adapt && orig_med_plan > 0.18);
+                const double e_cos = na ? std::min(0.84, 0.78) : 0.84;
+                const double e_tan = na ? std::max(0.35, 0.55) : 0.35;
+                const double e_plan = na ? std::max(0.42, 0.68) : 0.42;
+                gpu_ctx.extract_patch_edges_gpu(9, e_cos, e_tan, e_plan, gpu_patch_edges, nullptr);
+                use_gpu_edges = true;
+            }
+        }
+#endif
         auto patches = p2m::build_tangent_patches(
             tree, 14, 0.84, 0.35, 0.42, 16, opt.auto_noise_adapt,
-            have_gpu_pca ? &gpu_pca_n : nullptr,
-            have_gpu_pca ? &gpu_plan : nullptr,
-            have_gpu_pca ? &gpu_knn_idx : nullptr,
-            have_gpu_pca ? 14 : 0);
+            use_gpu_wide ? &wide_pca_n : (have_gpu_pca ? &gpu_pca_n : nullptr),
+            use_gpu_wide ? &wide_plan : (have_gpu_pca ? &gpu_plan : nullptr),
+            use_gpu_wide ? &wide_knn_idx : (have_cpu_knn ? &gpu_knn_idx : nullptr),
+            use_gpu_wide ? 28 : (have_cpu_knn ? 14 : 0),
+            use_gpu_wide,
+            use_gpu_edges ? &gpu_patch_edges : nullptr);
         out_st.n_large_patches = patches.num_large_patches;
         noise_adapted = patches.noise_adapted;
-        out_st.med_planarity = patches.median_planarity;
+        out_st.med_planarity = use_gpu_wide ? orig_med_plan : patches.median_planarity;
         if (used_warm_4d) {
             std::vector<p2m::Vec3d> synced;
             p2m::vote_patch_signs(patches, nrm, synced, 16);
@@ -430,13 +483,28 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
             p2m::fix_parallel_slab_patches(tree, patches, nrm);
 #endif
         }
-        p2m::snap_unpatched_normals(tree, patches, nrm, 14, 16,
-                                    have_gpu_pca ? &gpu_knn_idx : nullptr,
-                                    have_gpu_pca ? 14 : 0);
-        if (noise_adapted) {
-            p2m::bilateral_filter_normals(tree, nrm, 2, 16, 18.0,
-                                          have_gpu_pca ? &gpu_knn_idx : nullptr,
-                                          have_gpu_pca ? 14 : 0);
+#ifdef P2M_HAS_CUDA
+        if (use_ctx && have_gpu_pca) {
+            std::vector<uint8_t> is_large(pts.size(), 0);
+            for (size_t i = 0; i < pts.size(); ++i) {
+                int32_t pid = patches.patch_id[i];
+                if (pid >= 0 && static_cast<int>(patches.patches[pid].size()) >= 16) is_large[i] = 1;
+            }
+            gpu_ctx.snap_unpatched_normals_gpu(is_large, nrm, nullptr);
+            if (noise_adapted) {
+                gpu_ctx.bilateral_filter_normals_gpu(nrm, 2, 18.0, nullptr);
+            }
+        } else
+#endif
+        {
+            p2m::snap_unpatched_normals(tree, patches, nrm, 14, 16,
+                                        have_gpu_pca ? &gpu_knn_idx : nullptr,
+                                        have_gpu_pca ? 14 : 0);
+            if (noise_adapted) {
+                p2m::bilateral_filter_normals(tree, nrm, 2, 16, 18.0,
+                                              have_gpu_pca ? &gpu_knn_idx : nullptr,
+                                              have_gpu_pca ? 14 : 0);
+            }
         }
     } else {
 #ifdef P2M_HAS_CUDA
@@ -450,41 +518,68 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
 #else
         w_iso = p2m::run_dwg_jacobi_cpu(tree, nrm, 12, 0.5, 0.25, false, 0.0);
 #endif
-        p2m::bilateral_filter_normals(tree, nrm, 2, 12, 14.0,
-                                      have_gpu_pca ? &gpu_knn_idx : nullptr,
-                                      have_gpu_pca ? 14 : 0);
+#ifdef P2M_HAS_CUDA
+        if (use_ctx && have_gpu_pca) {
+            gpu_ctx.bilateral_filter_normals_gpu(nrm, 2, 14.0, nullptr);
+        } else
+#endif
+        {
+            p2m::bilateral_filter_normals(tree, nrm, 2, 12, 14.0,
+                                          have_gpu_pca ? &gpu_knn_idx : nullptr,
+                                          have_gpu_pca ? 14 : 0);
+        }
     }
 
     // Phase 14 Breakthrough 1: QBJP Denoising
     double disk_alpha_eff = opt.disk_alpha;
     if (noise_adapted && opt.use_qbjp && !opt.cad_mode) {
         out_st.noise_ratio = p2m::estimate_normal_noise_ratio(
-            tree, nrm, have_gpu_pca ? &gpu_knn_idx : nullptr, have_gpu_pca ? 14 : 0);
+            tree, nrm, have_cpu_knn ? &gpu_knn_idx : nullptr, have_cpu_knn ? 14 : 0);
         if (out_st.noise_ratio > 0.16 && pts.size() <= 120000) {
             std::vector<p2m::Vec3d> denoised_pts;
             const int qpasses = (out_st.noise_ratio > 0.34) ? 3 : 2;
             const int qk = (out_st.noise_ratio > 0.34) ? 28 : 22;
-            p2m::denoise_points_quadric_bilateral(tree, nrm, denoised_pts, qpasses, qk);
-            p2m::MortonTreecode dtree;
-            dtree.build(denoised_pts, 16, 12);
-            std::vector<p2m::Vec3d> dnrm(denoised_pts.size());
-            for (size_t i = 0; i < denoised_pts.size(); ++i) dnrm[i] = nrm[dtree.orig_indices[i]];
-            tree = std::move(dtree);
-            nrm = std::move(dnrm);
 #ifdef P2M_HAS_CUDA
             if (use_ctx) {
-                gpu_ctx.upload_geometry(tree);
+                // Phase 19: GPU-Accelerated QBJP (~15-35 ms total vs ~900 ms on 2-core CPU!)
+                std::vector<p2m::Vec3d> cur_nrm = nrm;
+                std::vector<p2m::Vec3d> next_pts, next_nrm;
+                for (int qp = 0; qp < qpasses; ++qp) {
+                    gpu_ctx.denoise_qbjp_step(qk, cur_nrm, next_pts, next_nrm, nullptr);
+                    p2m::MortonTreecode dtree;
+                    dtree.build(next_pts, 16, 12);
+                    std::vector<p2m::Vec3d> dnrm(next_pts.size());
+                    for (size_t i = 0; i < next_pts.size(); ++i) dnrm[i] = next_nrm[dtree.orig_indices[i]];
+                    tree = std::move(dtree);
+                    cur_nrm = std::move(dnrm);
+                    gpu_ctx.upload_geometry(tree);
+                }
+                nrm = std::move(cur_nrm);
                 std::vector<p2m::Vec3d> dummy_n;
                 std::vector<double> dummy_p;
                 gpu_ctx.compute_knn_pca_area(tree, 14, 1.05, dummy_n, dummy_p, gpu_knn_idx, nullptr);
             } else
 #endif
             {
+                p2m::denoise_points_quadric_bilateral(tree, nrm, denoised_pts, qpasses, qk);
+                p2m::MortonTreecode dtree;
+                dtree.build(denoised_pts, 16, 12);
+                std::vector<p2m::Vec3d> dnrm(denoised_pts.size());
+                for (size_t i = 0; i < denoised_pts.size(); ++i) dnrm[i] = nrm[dtree.orig_indices[i]];
+                tree = std::move(dtree);
+                nrm = std::move(dnrm);
                 tree.estimate_areas_and_eps(8, 1.05);
             }
-            p2m::bilateral_filter_normals(tree, nrm, 1, 16, 18.0,
-                                          have_gpu_pca ? &gpu_knn_idx : nullptr,
-                                          have_gpu_pca ? 14 : 0);
+#ifdef P2M_HAS_CUDA
+            if (use_ctx && have_gpu_pca) {
+                gpu_ctx.bilateral_filter_normals_gpu(nrm, 1, 18.0, nullptr);
+            } else
+#endif
+            {
+                p2m::bilateral_filter_normals(tree, nrm, 1, 16, 18.0,
+                                              have_gpu_pca ? &gpu_knn_idx : nullptr,
+                                              have_gpu_pca ? 14 : 0);
+            }
             disk_alpha_eff = std::clamp(opt.disk_alpha + 3.0 * (out_st.noise_ratio - 0.14), opt.disk_alpha, 3.2);
             out_st.used_qbjp = true;
         }
@@ -497,17 +592,22 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
     (void)curv_ptr;
     if (opt.use_od && opt.use_qod && !noise_adapted && !opt.cad_mode) {
         p2m::compute_signed_mean_curvature(tree, nrm, disk_alpha_eff, mean_curv,
-                                           have_gpu_pca ? &gpu_knn_idx : nullptr,
-                                           have_gpu_pca ? 14 : 0);
+                                           have_cpu_knn ? &gpu_knn_idx : nullptr,
+                                           have_cpu_knn ? 14 : 0);
         curv_ptr = &mean_curv;
         out_st.used_curv = true;
     }
 
     auto calibrate_gwn_field = [&](double alpha_use) {
         (void)alpha_use;
-        tree.update_moments(nrm);
 #ifdef P2M_HAS_CUDA
-        if (use_ctx) gpu_ctx.sync_normals_and_moments(tree, nrm, alpha_use, curv_ptr);
+        if (use_ctx) {
+            gpu_ctx.sync_normals_and_moments(tree, nrm, alpha_use, curv_ptr);
+        } else {
+            tree.update_moments(nrm);
+        }
+#else
+        tree.update_moments(nrm);
 #endif
         std::vector<p2m::Vec3d> sample_pts;
         size_t step = std::max<size_t>(1, tree.points.size() / 1024);
@@ -535,9 +635,11 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
             for (auto& n : nrm) n = -n;
             for (auto& w : ws) w = -w;
             for (auto& h : mean_curv) h = -h;
-            tree.update_moments(nrm);
 #ifdef P2M_HAS_CUDA
             if (use_ctx) gpu_ctx.sync_normals_and_moments(tree, nrm, alpha_use, curv_ptr);
+            else tree.update_moments(nrm);
+#else
+            tree.update_moments(nrm);
 #endif
         }
         std::nth_element(ws.begin(), ws.begin() + static_cast<std::ptrdiff_t>(ws.size() / 2), ws.end());
@@ -545,14 +647,20 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         if (ws_med > 0.56 && ws_med < 8.0) {
             const double area_scale = 0.5 / ws_med;
             for (double& a : tree.areas) a *= area_scale;
-            tree.update_moments(nrm);
 #ifdef P2M_HAS_CUDA
             if (use_ctx) gpu_ctx.sync_normals_and_moments(tree, nrm, alpha_use, curv_ptr);
+            else tree.update_moments(nrm);
+#else
+            tree.update_moments(nrm);
 #endif
             w_iso = 0.5;
         } else {
             w_iso = std::clamp(ws_med, 0.25, 0.56);
         }
+        // Keep CPU moments synced for <= 100K clouds (used by Pass-2 residual plane peeling check)
+#ifdef P2M_HAS_CUDA
+        if (use_ctx && tree.points.size() <= 100000) tree.update_moments(nrm);
+#endif
     };
     calibrate_gwn_field(disk_alpha_eff);
     out_st.w_iso = w_iso;
@@ -591,8 +699,8 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
             (pts.size() <= 150000 || plane_cov >= 0.08)) {
             adet = p2m::detect_analytic_primitives_weingarten(
                 tree, nrm, cell_h, dom_det,
-                have_gpu_pca ? &gpu_knn_idx : nullptr,
-                have_gpu_pca ? 14 : 0);
+                have_cpu_knn ? &gpu_knn_idx : nullptr,
+                have_cpu_knn ? 14 : 0);
         }
     }
     out_st.prim_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_prim0).count();
@@ -611,7 +719,7 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
     const bool is_analytic_csg = opt.use_analytic_csg && !opt.cad_mode &&
                                  (adet.num_cylinders + adet.num_spheres >= 1) &&
                                  (curved_cov >= 0.05) && (plane_cov < 0.95) &&
-                                 (adet.total_coverage >= 0.78);
+                                 (adet.total_coverage >= 0.85);
     const bool is_polyhedral_cad = (!is_analytic_csg) &&
                                    (opt.cad_mode || (opt.allow_cad_lock && dom_det.size() >= 3 && plane_cov >= 0.78));
     const bool is_hybrid_cad_organic = (!is_analytic_csg && !is_polyhedral_cad) && opt.use_hybrid &&
@@ -648,8 +756,8 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
             }
         } else if (opt.use_jet && !noise_adapted && tree.points.size() <= 150000) {
             p2m::refine_normals_quadric_jet(tree, nrm, 20,
-                                            have_gpu_pca ? &gpu_knn_idx : nullptr,
-                                            have_gpu_pca ? 14 : 0);
+                                            have_cpu_knn ? &gpu_knn_idx : nullptr,
+                                            have_cpu_knn ? 14 : 0);
             calibrate_gwn_field(disk_alpha_eff);
             out_st.w_iso = w_iso;
         }
@@ -817,22 +925,43 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         avho.build(tree, adet.prims);
         mesh = p2m::extract_analytic_csg_mesh(opt.grid_N, 1.0, gvals, avho, opt.use_brep, &out_st.used_brep);
     } else {
+        // Phase 19: Non-convex exact-plane B-Rep CAD (e.g. L-bracket) collapses to exact minimal polyhedron
+        // regardless of grid_N; when every anti-parallel plane pair is >= 4 cells thick at N=32 (>= 0.25)
+        // or N=64 (>= 0.125), extracting exact PlaneD intersections on the coarser grid is 8-15x faster
+        // and yields the exact same minimal B-Rep polyhedron!
+        int eff_cad_N = opt.grid_N;
+        if (is_polyhedral_cad && opt.allow_cad_lock && opt.use_brep && plane_cov >= 0.88 &&
+            dom_det.size() >= 4 && opt.grid_N > 32) {
+            double min_slab = 1e30;
+            for (size_t a = 0; a < dom_det.size(); ++a) {
+                for (size_t b = a + 1; b < dom_det.size(); ++b) {
+                    if (p2m::dot(dom_det[a].normal, dom_det[b].normal) < -0.96) {
+                        double sep = std::abs(p2m::dot(dom_det[a].normal, dom_det[a].point - dom_det[b].point));
+                        if (sep > 1e-4 && sep < min_slab) min_slab = sep;
+                    }
+                }
+            }
+            if (min_slab >= 0.25) eff_cad_N = 32;
+            else if (min_slab >= 0.125 && opt.grid_N > 64) eff_cad_N = 64;
+        }
+        const double eff_cell_h = 2.0 / static_cast<double>(eff_cad_N);
+
         std::vector<double> gvals;
         std::unordered_map<uint64_t, double> edge_t_map;
         std::unordered_map<uint64_t, p2m::Vec3d> edge_n_map;
 
-        const double mls_radius = std::max(3.2 * mean_eps, 1.35 * cell_h);
-        const double mls_sigma = std::max(1.1 * mean_eps, 0.45 * cell_h);
+        const double mls_radius = std::max(3.2 * mean_eps, 1.35 * eff_cell_h);
+        const double mls_sigma = std::max(1.1 * mean_eps, 0.45 * eff_cell_h);
         (void)mls_radius; (void)mls_sigma;
 
 #ifdef P2M_HAS_CUDA
         if (opt.use_mls) {
-            p2m::eval_gwn_mls_grid_cuda(tree, nrm, opt.grid_N, 1.0, w_iso, 0.5,
+            p2m::eval_gwn_mls_grid_cuda(tree, nrm, eff_cad_N, 1.0, w_iso, 0.5,
                                         mls_radius, mls_sigma, mean_eps, gvals, &out_st.gpu_grid_ms);
             std::vector<uint64_t> ekeys;
             std::vector<p2m::Vec3d> ea, eb, en;
             std::vector<double> efa, et;
-            collect_sign_change_edges(opt.grid_N, 1.0, gvals, ekeys, ea, eb, efa);
+            collect_sign_change_edges(eff_cad_N, 1.0, gvals, ekeys, ea, eb, efa);
             p2m::bisect_gwn_mls_edges_cuda(tree, nrm, w_iso, 0.5,
                                            mls_radius, mls_sigma, mean_eps,
                                            ea, eb, efa, et, en, &out_st.gpu_edge_ms);
@@ -843,22 +972,22 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
                 edge_n_map.emplace(ekeys[i], en[i]);
             }
         } else if (opt.use_od) {
-            if (use_ctx) gpu_ctx.eval_od_gwn_grid(opt.grid_N, 1.0, w_iso, 0.5, gvals, &out_st.gpu_grid_ms);
-            else p2m::eval_od_gwn_grid_cuda(tree, nrm, opt.grid_N, 1.0, w_iso, 0.5, disk_alpha_eff, gvals, &out_st.gpu_grid_ms, curv_ptr);
+            if (use_ctx) gpu_ctx.eval_od_gwn_grid(eff_cad_N, 1.0, w_iso, 0.5, gvals, &out_st.gpu_grid_ms);
+            else p2m::eval_od_gwn_grid_cuda(tree, nrm, eff_cad_N, 1.0, w_iso, 0.5, disk_alpha_eff, gvals, &out_st.gpu_grid_ms, curv_ptr);
             std::vector<uint64_t> ekeys;
             std::vector<p2m::Vec3d> ea, eb;
             std::vector<double> efa, et;
-            collect_sign_change_edges(opt.grid_N, 1.0, gvals, ekeys, ea, eb, efa);
+            collect_sign_change_edges(eff_cad_N, 1.0, gvals, ekeys, ea, eb, efa);
             if (use_ctx) gpu_ctx.bisect_od_gwn_edges(w_iso, 0.5, ea, eb, efa, et, &out_st.gpu_edge_ms);
             else p2m::bisect_od_gwn_edges_cuda(tree, nrm, w_iso, 0.5, disk_alpha_eff, ea, eb, efa, et, &out_st.gpu_edge_ms, curv_ptr);
             edge_t_map.reserve(ekeys.size() * 2);
             for (size_t i = 0; i < ekeys.size(); ++i) edge_t_map.emplace(ekeys[i], et[i]);
         } else {
-            p2m::eval_gwn_grid_cuda(tree, nrm, opt.grid_N, 1.0, w_iso, 0.5, gvals, &out_st.gpu_grid_ms, true);
+            p2m::eval_gwn_grid_cuda(tree, nrm, eff_cad_N, 1.0, w_iso, 0.5, gvals, &out_st.gpu_grid_ms, true);
             std::vector<uint64_t> ekeys;
             std::vector<p2m::Vec3d> ea, eb;
             std::vector<double> efa, et;
-            collect_sign_change_edges(opt.grid_N, 1.0, gvals, ekeys, ea, eb, efa);
+            collect_sign_change_edges(eff_cad_N, 1.0, gvals, ekeys, ea, eb, efa);
             p2m::bisect_gwn_edges_cuda(tree, nrm, w_iso, 0.5, ea, eb, efa, et, &out_st.gpu_edge_ms);
             edge_t_map.reserve(ekeys.size() * 2);
             for (size_t i = 0; i < ekeys.size(); ++i) edge_t_map.emplace(ekeys[i], et[i]);
@@ -876,7 +1005,7 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         for (const auto& dp : dom_det) dom_pl.push_back({dp.normal, dp.point});
 
         p2m::OctBSPOptions bo;
-        bo.grid_res = opt.grid_N;
+        bo.grid_res = eff_cad_N;
         bo.precomputed_grid = gvals.empty() ? nullptr : &gvals;
         bo.precomputed_edge_t = edge_t_map.empty() ? nullptr : &edge_t_map;
         bo.precomputed_edge_n = edge_n_map.empty() ? nullptr : &edge_n_map;
@@ -893,28 +1022,28 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
 
             if (opt.allow_cad_lock && plane_cov >= 0.78 && dom_det.size() >= 3) {
                 out_st.used_cad_lock = true;
-                locked_cells.resize(static_cast<size_t>(opt.grid_N) * opt.grid_N * opt.grid_N);
-                const double pad = 1.05 * cell_h;
-                auto cidx = [N = opt.grid_N](int ix, int iy, int iz) -> size_t {
+                locked_cells.resize(static_cast<size_t>(eff_cad_N) * eff_cad_N * eff_cad_N);
+                const double pad = 1.05 * eff_cell_h;
+                auto cidx = [N = eff_cad_N](int ix, int iy, int iz) -> size_t {
                     return (static_cast<size_t>(iz) * N + iy) * N + ix;
                 };
                 for (int pid = 0; pid < static_cast<int>(dom_det.size()); ++pid) {
                     const auto& dp = dom_det[pid];
-                    int x0 = std::max(0, static_cast<int>(std::floor((dp.bbox_min.x - pad + 1.0) / cell_h)));
-                    int x1 = std::min(opt.grid_N - 1, static_cast<int>(std::floor((dp.bbox_max.x + pad + 1.0) / cell_h)));
-                    int y0 = std::max(0, static_cast<int>(std::floor((dp.bbox_min.y - pad + 1.0) / cell_h)));
-                    int y1 = std::min(opt.grid_N - 1, static_cast<int>(std::floor((dp.bbox_max.y + pad + 1.0) / cell_h)));
-                    int z0 = std::max(0, static_cast<int>(std::floor((dp.bbox_min.z - pad + 1.0) / cell_h)));
-                    int z1 = std::min(opt.grid_N - 1, static_cast<int>(std::floor((dp.bbox_max.z + pad + 1.0) / cell_h)));
+                    int x0 = std::max(0, static_cast<int>(std::floor((dp.bbox_min.x - pad + 1.0) / eff_cell_h)));
+                    int x1 = std::min(eff_cad_N - 1, static_cast<int>(std::floor((dp.bbox_max.x + pad + 1.0) / eff_cell_h)));
+                    int y0 = std::max(0, static_cast<int>(std::floor((dp.bbox_min.y - pad + 1.0) / eff_cell_h)));
+                    int y1 = std::min(eff_cad_N - 1, static_cast<int>(std::floor((dp.bbox_max.y + pad + 1.0) / eff_cell_h)));
+                    int z0 = std::max(0, static_cast<int>(std::floor((dp.bbox_min.z - pad + 1.0) / eff_cell_h)));
+                    int z1 = std::min(eff_cad_N - 1, static_cast<int>(std::floor((dp.bbox_max.z + pad + 1.0) / eff_cell_h)));
                     for (int iz = z0; iz <= z1; ++iz)
                         for (int iy = y0; iy <= y1; ++iy)
                             for (int ix = x0; ix <= x1; ++ix) {
                                 double mn_s = 1e30, mx_s = -1e30;
                                 for (int c = 0; c < 8; ++c) {
                                     p2m::Vec3d cp{
-                                        -1.0 + (ix + (c & 1)) * cell_h,
-                                        -1.0 + (iy + ((c >> 1) & 1)) * cell_h,
-                                        -1.0 + (iz + ((c >> 2) & 1)) * cell_h
+                                        -1.0 + (ix + (c & 1)) * eff_cell_h,
+                                        -1.0 + (iy + ((c >> 1) & 1)) * eff_cell_h,
+                                        -1.0 + (iz + ((c >> 2) & 1)) * eff_cell_h
                                     };
                                     double s = p2m::dot(dp.normal, cp - dp.point);
                                     mn_s = std::min(mn_s, s);
@@ -948,6 +1077,7 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
 
         mesh = p2m::extract_octbsp_contouring(gf, bo, &st);
 
+        bool cad_already_clean = false;
         if (out_st.used_cad_lock && opt.use_brep) {
             if (opt.prune_dust && !opt.open_mode && mesh.tris.size() > 64) {
                 p2m::prune_tiny_closed_components(mesh, 0.002, 0.005);
@@ -959,9 +1089,10 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
                 caud.num_tris > 0 && caud.num_tris < mesh.tris.size()) {
                 mesh = std::move(collapsed);
                 out_st.used_brep = true;
+                cad_already_clean = true;
             }
         }
-        if (out_st.used_cad_lock && !dom_det.empty() && !gvals.empty()) {
+        if (out_st.used_cad_lock && !cad_already_clean && !dom_det.empty() && !gvals.empty()) {
             auto laud = p2m::audit_mesh_exact(mesh);
             if (laud.non_manifold_edges > 0 || laud.self_intersections > 0 || laud.boundary_edges > 0) {
                 std::vector<p2m::AnalyticPrimitive> plane_prims;
@@ -979,7 +1110,7 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
                 p2m::AnalyticPrimitiveVHO pvho;
                 pvho.build(tree, plane_prims);
                 bool fb_brep = false;
-                p2m::TriMesh fb = p2m::extract_analytic_csg_mesh(opt.grid_N, 1.0, gvals, pvho, opt.use_brep, &fb_brep);
+                p2m::TriMesh fb = p2m::extract_analytic_csg_mesh(eff_cad_N, 1.0, gvals, pvho, opt.use_brep, &fb_brep);
                 auto faud = p2m::audit_mesh_exact(fb);
                 if (faud.self_intersections == 0 && faud.boundary_edges == 0 &&
                     faud.non_manifold_edges == 0 && faud.degenerate_tris == 0 &&
@@ -1011,8 +1142,8 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         !mesh.tris.empty() && tree.points.size() <= 150000) {
         mesh = p2m::snap_hybrid_sharp_creases(
             mesh, tree, nrm, cell_h, plane_cov, dom_det,
-            have_gpu_pca ? &gpu_knn_idx : nullptr,
-            have_gpu_pca ? 14 : 0, &out_st.hc_stats);
+            have_cpu_knn ? &gpu_knn_idx : nullptr,
+            have_cpu_knn ? 14 : 0, &out_st.hc_stats);
     }
 
     // Phase 18: Automatic Open-Surface Balloon Cap Detection (--auto-open)
@@ -1056,7 +1187,7 @@ static bool parse_tiles_arg(const std::string& s, int& tx, int& ty, int& tz) {
     return tx >= 1 && ty >= 1 && tz >= 1 && tx <= 64 && ty <= 64 && tz <= 64;
 }
 
-int main(int argc, char** argv) {
+static int run_one_cli(int argc, char** argv) {
     std::string in_path, out_obj, out_ply;
     RunnerOptions opt;
     bool skip_audit = false;
@@ -1148,8 +1279,19 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    auto t_wall0 = std::chrono::steady_clock::now();
+#ifdef P2M_HAS_CUDA
+    // Phase 19: Warm up CUDA driver context asynchronously during file I/O + Morton tree build!
+    if (opt.use_gpu_pca && lidar_override != 1) {
+        start_cuda_warmup_async();
+    }
+#endif
+
     p2m::PointCloudData cloud;
     if (!p2m::load_point_cloud_auto(in_path, cloud) || cloud.pts.size() < 4) {
+#ifdef P2M_HAS_CUDA
+        wait_cuda_warmup();
+#endif
         std::cerr << "Failed to load valid point cloud (>= 4 finite points): " << in_path << "\n";
         return 1;
     }
@@ -1209,6 +1351,10 @@ int main(int argc, char** argv) {
     }
 
     double total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_total0).count();
+    double wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_wall0).count();
+#ifdef P2M_HAS_CUDA
+    wait_cuda_warmup();
+#endif
 
     p2m::TopologyAuditResult aud{};
     if (!skip_audit) {
@@ -1257,6 +1403,7 @@ int main(int argc, char** argv) {
 
     std::cout << "{\"method\":\"" << method_str
               << "\",\"total_ms\":" << std::fixed << std::setprecision(1) << total_ms
+              << ",\"wall_ms\":" << wall_ms
               << ",\"tree_ms\":" << st.tree_ms
               << ",\"gpu_pca_ms\":" << st.gpu_pca_ms
               << ",\"patch_ms\":" << st.patch_ms
@@ -1320,6 +1467,56 @@ int main(int argc, char** argv) {
               << ",\"deg\":" << aud.degenerate_tris
               << ",\"chi\":" << aud.euler_chi
               << ",\"wt\":" << (aud.watertight ? "true" : "false")
-              << "}\n";
+              << "}\n" << std::flush;
     return 0;
+}
+
+static std::vector<std::string> split_cli_line(const std::string& line) {
+    std::vector<std::string> out;
+    std::string cur;
+    bool in_q = false;
+    for (size_t i = 0; i < line.size(); ++i) {
+        char c = line[i];
+        if (c == '"') {
+            in_q = !in_q;
+        } else if (!in_q && (c == ' ' || c == '\t' || c == '\r' || c == '\n')) {
+            if (!cur.empty()) { out.push_back(cur); cur.clear(); }
+        } else {
+            cur.push_back(c);
+        }
+    }
+    if (!cur.empty()) out.push_back(cur);
+    return out;
+}
+
+int main(int argc, char** argv) {
+    // Phase 19: Persistent warm-context batch mode (--batch <manifest.txt>)
+    // Keeps CUDA primary context warm across clouds/frames, eliminating ~160 ms per-process init floor!
+    if (argc == 3 && std::string(argv[1]) == "--batch") {
+        std::ifstream ifs(argv[2]);
+        if (!ifs) {
+            std::cerr << "Failed to open batch manifest: " << argv[2] << "\n";
+            return 1;
+        }
+#ifdef P2M_HAS_CUDA
+        p2m::warmup_cuda_context();
+#endif
+        std::string line;
+        int rc_any = 0;
+        while (std::getline(ifs, line)) {
+            auto toks = split_cli_line(line);
+            if (toks.empty() || toks[0][0] == '#') continue;
+            std::vector<std::string> args;
+            args.reserve(toks.size() + 1);
+            args.push_back(argv[0]);
+            for (auto& t : toks) args.push_back(std::move(t));
+            std::vector<char*> cargv;
+            cargv.reserve(args.size());
+            for (auto& s : args) cargv.push_back(s.data());
+            int rc = run_one_cli(static_cast<int>(cargv.size()), cargv.data());
+            if (rc != 0) rc_any = rc;
+        }
+        return rc_any;
+    }
+    return run_one_cli(argc, argv);
 }

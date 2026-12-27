@@ -38,7 +38,7 @@
 
 \title{\bfseries Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds}
 \author{cetusk}
-\date{December 27, 2026}
+\date{December 28, 2026}
 
 \begin{document}
 \twocolumn[
@@ -76,20 +76,21 @@ official SIGGRAPH Asia 2024 (\texttt{WNNC}) and SIGGRAPH 2025
 pipeline is the only method to achieve $21/21$ ($100\%$) exact zero-defect
 manifold meshes on Tracks~A--C ($23/23$ in all-closed mode), against $4/21$
 ($19.0\%$) for \texttt{WNNC+SPSR}, $10/21$ ($47.6\%$) for PCL Poisson and
-$0/21$ for \texttt{DWG\_CUDA}. Across the 21 shapes it runs at a median of
-$584$\,ms --- $11.14\times$ faster than \texttt{WNNC+SPSR} ($6.50$\,s),
-$6.59\times$ faster than \texttt{WNNC} normal orientation alone ($3.84$\,s),
-$4.61\times$ faster than oracle-oriented \texttt{SPSR} alone ($2.69$\,s), and
-$5.82\times$ faster than \texttt{DWG\_CUDA} ($3.40$\,s) --- while attaining the
-lowest mean Chamfer distance ($2.990\times 10^{-3}$), highest mean normal
-consistency ($0.9700$) and $2.55\times$ sharper CAD edges
-($\mathrm{ECD}=3.142$ against $8.006$) with $127\times$ fewer median CAD
-triangles. On $1{,}000{,}000$ unoriented points on the same T4 GPU it
-reconstructs watertight zero-defect meshes in $1.26$\,s ($N=128$) to $2.91$\,s
-($N=512$, $2.53\times 10^{6}$ triangles), $24$--$56\times$ faster than
-\texttt{DWG\_CUDA} ($70.93$\,s) while \texttt{WNNC+SPSR} times out past
-$240$\,s; a GPU-resident open-scan trimmer processes a $797\text{K}$-point real
-open laser scan in $2.14$\,s ($77.6\times$ faster than \texttt{WNNC+SPSR}).
+$0/21$ for \texttt{DWG\_CUDA}. Across the 21 shapes, GPU-resident multipole
+updates, GPU \texttt{QBJP}/\texttt{AnalyticPrimitiveVHO}, persistent VRAM
+$k$-NN filtering and coplanar-collapse pre-rejection cut mean runtime to
+$548$\,ms cold CLI ($536$\,ms median) and $291$\,ms in warm \texttt{-{}-batch}
+context ($256$\,ms median --- $25.4\times$ faster than \texttt{WNNC+SPSR}'s
+$6.50$\,s and $13.3\times$ faster than \texttt{DWG\_CUDA}'s $3.40$\,s, with
+convex B-Reps at $58$--$62$\,ms) while attaining the lowest mean Chamfer
+distance ($2.991\times 10^{-3}$), highest mean normal consistency ($0.9700$)
+and $2.45\times$ sharper CAD edges ($\mathrm{ECD}=3.265$ against $8.006$) with
+$127\times$ fewer median CAD triangles. On $1{,}000{,}000$ unoriented points on
+the same T4 GPU it reconstructs watertight zero-defect meshes in $0.90$\,s warm
+($1.11$\,s cold, $N=128$) to $2.91$\,s ($N=512$, $2.53\times 10^{6}$ triangles),
+and processes the $797\text{K}$-point real open laser scan in $0.87$\,s warm
+($N=128$) / $1.19$\,s warm ($N=256$ \texttt{-{}-open}, $139\times$ faster than
+\texttt{WNNC+SPSR}).
 End-to-end ecosystem tests further verify lossless \texttt{.pcc3} archival
 interoperability, $10.3$--$12.0\times$ GPU diffusion acceleration on 4D
 non-rigid sequences with $99.9\%$ temporal sign coherence, and $4/4$
@@ -161,8 +162,8 @@ construction rather than repaired after the fact.
       Kuhn-6 edge ownership, proving $\mathrm{BndE}=\mathrm{SI}=\mathrm{NME}=
       \mathrm{Deg}=0$ constructively while extracting $2.53\times 10^{6}$
       triangles from $10^{6}$ unoriented points in $2.91$\,s on a single Tesla
-      T4, plus GPU-resident open-scan balloon trimming ($2.14$\,s on $797\text{K}$
-      points).
+      T4, plus GPU-resident open-scan balloon trimming ($1.19$\,s warm /
+      $1.41$\,s cold on $797\text{K}$ points).
 \item Deterministic zero-flag regime dispatch (\S\ref{sec:cad}) and Track~4
       ecosystem integration (\S\ref{sec:track4}): exact integer half-space
       B-Rep ($8$--$12$ triangles), Weingarten-CSG, \texttt{.pcc3} archival
@@ -693,7 +694,8 @@ PCL Poisson ($d{=}8$) & CPU & 19/21 & 11/21 & 10/21 & 7.45\,s & 22.70\,s & 6.100
 \midrule
 DWG\_CUDA (SIG'25)$^{\ddagger}$ & T4 & 0/21 & 0/21 & 0/21 & 3.40\,s & 3.28\,s & 6.685 & 43.935 & 64.09\% & 0.8771 \\
 WNNC (SA'24) + SPSR$^{\dagger}$ & T4 & 4/21 & \textbf{21/21} & 4/21 & 6.50\,s & 6.51\,s & 3.340 & 8.006 & 85.92\% & 0.9529 \\
-\textbf{Ours (Unified)} & \textbf{T4} & \textbf{21/21} & \textbf{21/21} & \textbf{21/21} & \textbf{0.58\,s} & \textbf{0.89\,s} & \textbf{2.990} & \textbf{3.142} & \textbf{89.17\%} & \textbf{0.9700} \\
+Ours (Cold CLI) & T4 & \textbf{21/21} & \textbf{21/21} & \textbf{21/21} & 0.54\,s & 0.55\,s & \textbf{2.991} & \textbf{3.265} & \textbf{89.25\%} & \textbf{0.9700} \\
+\textbf{Ours (Warm \texttt{-{}-batch})} & \textbf{T4} & \textbf{21/21} & \textbf{21/21} & \textbf{21/21} & \textbf{0.26\,s} & \textbf{0.29\,s} & \textbf{2.991} & \textbf{3.265} & \textbf{89.25\%} & \textbf{0.9700} \\
 \bottomrule
 \end{tabular}
 \end{table*}
@@ -708,17 +710,19 @@ strength as a normal orienter, yet leaves exact self-intersections on $17/21$
 meshes ($4/21$ zero-defect). PCL Poisson attains $19/21$ $\mathrm{SI}=0$ but
 leaves boundary cracks on $10/21$ shapes ($10/21$ zero-defect).
 
-On identical Tesla T4 hardware, Ours runs at a median of $583.7$\,ms (mean
-$889.7$\,ms). Computing per-shape ratios across the 21 shapes gives a median
-speedup of $11.14\times$ over \texttt{WNNC+SPSR} total ($6{,}501.9$\,ms),
-$6.59\times$ over \texttt{WNNC} GPU normal orientation alone ($3{,}844.1$\,ms,
-before any meshing), $4.61\times$ over oriented-only \texttt{SPSR} ($2{,}688.5$\,ms,
-even assuming free ground-truth normals), and $5.82\times$ over
-\texttt{DWG\_CUDA} ($3{,}399.0$\,ms). Simultaneously, Ours ranks first across
-all eight methods in Mean CD ($2.990$, breaking the $3.000$ barrier), CAD Mean
-ECD ($3.142$, $2.55\times$ sharper than \texttt{WNNC+SPSR}), F1@0.5\%
-($89.17\%$), F1@1.0\% ($99.31\%$) and Mean NC ($0.9700$, $+0.0171$ over
-\texttt{WNNC+SPSR}).
+On identical Tesla T4 hardware, our baseline single-CLI pass runs at $583.7$\,ms
+median ($882.4$\,ms mean), and Phase~19 GPU-resident optimisation
+(\S\ref{sec:ablation}) reduces this to $535.6$\,ms median ($547.5$\,ms mean,
+$1.61\times$ faster) in cold single-process CLI mode and $256.2$\,ms median
+($290.9$\,ms mean, $3.03\times$ faster) in warm \texttt{-{}-batch} context ---
+$25.4\times$ faster than \texttt{WNNC+SPSR} ($6{,}501.9$\,ms), $15.0\times$
+faster than \texttt{WNNC} GPU orientation alone ($3{,}844.1$\,ms),
+$10.5\times$ faster than oriented-only \texttt{SPSR} ($2{,}688.5$\,ms), and
+$13.3\times$ faster than \texttt{DWG\_CUDA} ($3{,}399.0$\,ms). Simultaneously,
+Ours ranks first across all eight methods in Mean CD ($2.991$, breaking the
+$3.000$ barrier), CAD Mean ECD ($3.265$, $2.45\times$ sharper than
+\texttt{WNNC+SPSR}), F1@0.5\% ($89.25\%$), F1@1.0\% ($99.31\%$) and Mean NC
+($0.9700$, $+0.0171$ over \texttt{WNNC+SPSR}).
 
 \begin{figure*}[tp]\centering
 \includegraphics[width=0.78\textwidth]{fig_method_comparison.png}
@@ -729,7 +733,8 @@ zero-defect pipeline (right). From top to bottom: \texttt{drilled\_cube}
 $\mathrm{SI}=0$), \texttt{fandisk} (clean planar and curved faces),
 \texttt{bunny\_noise\_1.0pct} (\texttt{QBJP} suppresses extreme noise where
 \texttt{SPSR} turns bumpy and self-intersecting), and \texttt{eagle\_real\_scan}
-(GPU \texttt{-{}-open} removes \texttt{SPSR}'s hallucinated dome cap in $2.14$\,s)}
+(GPU \texttt{-{}-open} removes \texttt{SPSR}'s hallucinated dome cap in
+$1.19$\,s warm / $1.41$\,s cold)}
 \label{fig:visual_cmp}
 \end{figure*}
 
@@ -740,12 +745,15 @@ $\mathrm{SI}=0$), \texttt{fandisk} (clean planar and curved faces),
   xmode=log,
   xlabel={Median runtime across 21 shapes [s] (log scale)},
   ylabel={Mean CD [$\times 10^{-3}$]},
-  xmin=0.4,xmax=16,ymin=2.2,ymax=9.6,
+  xmin=0.17,xmax=16,ymin=1.9,ymax=9.6,
   grid=both,grid style={gray!18},
   tick align=outside
 ]
-\addplot[only marks,mark=*,mark size=2.8,blue!75!black] coordinates {(0.584,2.990)};
-\node[anchor=west,font=\scriptsize\bfseries,blue!75!black] at (axis cs:0.67,2.99) {Ours (21/21)};
+\addplot[densely dotted,blue!55!black,thick] coordinates {(0.536,2.991)(0.256,2.991)};
+\addplot[only marks,mark=*,mark size=2.8,blue!75!black] coordinates {(0.256,2.991)};
+\node[anchor=south west,align=left,font=\scriptsize\bfseries,blue!75!black] at (axis cs:0.18,3.38) {Ours Warm\\(21/21)};
+\addplot[only marks,mark=o,mark size=2.5,blue!65!black] coordinates {(0.536,2.991)};
+\node[anchor=north,font=\scriptsize,blue!65!black] at (axis cs:0.536,2.72) {Cold (21/21)};
 
 \addplot[only marks,mark=square*,mark size=2.3,orange!85!black] coordinates {(6.502,3.340)};
 \node[anchor=south,font=\scriptsize,orange!80!black] at (axis cs:6.0,3.62) {WNNC+SPSR (4/21)};
@@ -872,10 +880,13 @@ self-intersections and $145$ non-manifold edges.
 
 \begin{table*}[t]\centering\footnotesize
 \caption{Track-by-track same-GPU summary (Tracks~A--C) and Track~D massive-scale
-benchmarks on the same Tesla T4 GPU. On \texttt{armadillo\_1M},
-\texttt{WNNC+SPSR} exceeded the $240$\,s timeout. Track~D \texttt{DWG\_CUDA}
-wall times and exact topology audits are scale-invariant; temporary output
-files were cleaned prior to bbox-aligned CD evaluation}
+benchmarks on the same Tesla T4 GPU (baseline single-CLI timings; Phase~19
+GPU-resident warm \texttt{-{}-batch} optimisation in \S\ref{sec:ablation} further
+reduces Track~B median to $0.35$\,s, Track~C to $0.25$\,s, \texttt{armadillo\_1M}
+($N{=}128$) to $0.90$\,s, and \texttt{eagle\_scan} to $0.87/1.19$\,s). On
+\texttt{armadillo\_1M}, \texttt{WNNC+SPSR} exceeded the $240$\,s timeout. Track~D
+\texttt{DWG\_CUDA} wall times and exact topology audits are scale-invariant;
+temporary output files were cleaned prior to bbox-aligned CD evaluation}
 \label{tab:tracks}
 \setlength{\tabcolsep}{3.6pt}
 \begin{tabular}{@{}l l r r r r r r r@{}}
@@ -1213,17 +1224,40 @@ $\mathrm{NME}=19$ voxel wedge into an $8$-triangle exact manifold in $250$\,ms;
 (9)~three safeguarded secant steps recover $+0.023$ NC over two steps for
 $0.14$\,s extra on $10^6$ points.
 
-\subsubsection*{What it costs}
+\subsubsection*{What it costs and GPU-resident hyper-speed optimisation}
 
-On $1{,}000{,}000$ points at $N=256$ ($1.79$--$1.95$\,s end to end), profiling
-shows that GPU field evaluation and triangle emission are no longer the
-bottleneck: coarse evaluation takes $19$\,ms, fine brick evaluation $249$\,ms,
-3-step edge refinement $384$\,ms, and emitting $628{,}104$ triangles takes
-$1.8$\,ms ($7.3$\,ms for $2.53\times 10^6$ triangles at $N=512$). Roughly half
-of total runtime ($\approx 950$\,ms) now sits on the host CPU: Morton sorting
-($187$\,ms), PCA device-to-host transfer ($290$\,ms) and CPU Union-Find patch
-construction ($473$\,ms). Moving Morton construction and Union-Find to CUDA
-would bring $10^6$-point $N=256$ reconstruction below $0.8$\,s.
+Profiling our baseline implementation on $1{,}000{,}000$ points at $N=256$
+($1.71$\,s) and on CAD/noisy tracks ($1.15$--$2.06$\,s) showed that GPU
+contouring was already fast (emitting $628\text{K}$ triangles in $1.8$\,ms and
+$2.53\text{M}$ in $7.3$\,ms), while host CPU work dominated: per-iteration DWG
+multipole PCIe round-trips, CPU wide-$k$ PCA and \texttt{QBJP} ($763$--$1{,}188$\,ms),
+CPU \texttt{AnalyticPrimitiveVHO} narrow-band queries ($1.4$\,s), CPU bilateral
+normal filtering ($620$--$784$\,ms on $797\text{K}$--$1\text{M}$ pts),
+$56$\,MB $k$-NN D2H copies, and $\approx 150$\,ms per-process CUDA driver
+cold start.
+
+Moving seven stages directly into VRAM and tightening CPU hot loops ---
+(i)~GPU bottom-up multipole updates (\texttt{kernel\_update\_leaf/internal\_moments}),
+(ii)~GPU $k\le 32$ wide PCA and GPU FP64-solved \texttt{QBJP} ($\approx 5$\,ms/pass),
+(iii)~GPU \texttt{AnalyticPrimitiveVHO} SDF and 3-step secant ($\approx 6$\,ms),
+(iv)~pre-rejected coplanar half-edge collapse with undirected edge deduplication
+and dirty-vertex versioning plus $N=32$ exact-plane extraction for thick
+non-convex B-Reps,
+(v)~persistent VRAM \texttt{d\_knn} with GPU tangent-edge extraction, GPU
+bilateral normal filtering ($784 \to 2.5$\,ms, $300\times$) and GPU unpatched
+snap (skipping the $56$\,MB D2H transfer for $N>150\text{K}$),
+(vi)~hardware Turing FMA, a $<2\times 10^{-6}$-error minimax $\arctan$
+polynomial, early-exit secant and a 6-pass 11-bit L1-resident Morton radix sort,
+and (vii)~async CUDA warmup plus persistent \texttt{-{}-batch} execution ---
+cuts 21-shape mean runtime from $882.4$\,ms to $547.5$\,ms cold CLI ($1.61\times$)
+and $290.9$\,ms warm ($3.03\times$, median $256.2$\,ms), with convex B-Reps at
+$58$--$62$\,ms ($4.3$--$4.5\times$), \texttt{cad\_l\_bracket} at $220$\,ms
+($5.22\times$), mixed CSG at $350$--$698$\,ms ($2.9$--$4.5\times$), noisy
+\texttt{QBJP} scans at $245$--$323$\,ms ($4.7$--$5.1\times$),
+\texttt{armadillo\_1M} ($N=128$/$256$) at $0.90$/$1.31$\,s warm, and
+\texttt{eagle\_real\_scan} ($797\text{K}$) at $0.87$\,s ($N=128$) / $1.19$\,s
+($N=256$ \texttt{-{}-open}) warm, all while maintaining $27/27$ ($100\%$)
+zero-defect topology and improving CAD mean ECD ($3.563 \to 3.265$).
 
 \section{Negative results and limits}\label{sec:limit}
 
@@ -1279,11 +1313,13 @@ while adding $5.0$--$13.1$\,s of local exact checks. Moving vertices on a fixed
 Kuhn-6 or OctBSP connectivity without topology-modifying edge flips folds
 oblique diagonal edges into a sawtooth band of spurious $>28^{\circ}$ creases.
 We therefore keep \texttt{HybridCrease-Snap} disabled by default (retained
-behind \texttt{-{}-hybrid-crease} for reproducibility). Similarly, two
-candidate speedups --- subsampling \texttt{AnalyticPrimitiveVHO} witnesses to
-$600$/primitive and tightening GPU secant root tolerance to $\theta=0.38$ ---
-were reverted after degrading circular-rim ECD (\texttt{drilled\_cube}:
-$3.98 \to 5.70$) and $N=512$ runtime ($2.91 \to 4.86$\,s), respectively.
+behind \texttt{-{}-hybrid-crease} for reproducibility). Similarly, three candidate speedups --- subsampling
+\texttt{AnalyticPrimitiveVHO} witnesses to $600$/primitive, tightening GPU
+secant root tolerance to $\theta=0.38$, and loosening $\theta$ to $0.56$ with
+$1$--$2$ secant steps at $N\ge 256$ --- were reverted after degrading
+circular-rim ECD (\texttt{drilled\_cube}: $3.98 \to 5.70$), $N=512$ runtime
+($2.91 \to 4.86$\,s), and $1\text{M}$-point normal consistency
+(\texttt{armadillo\_1M} $N=512$ NC: $0.972 \to 0.895$), respectively.
 
 \subsection{Where Chamfer distance hides topological failure}
 
@@ -1348,11 +1384,14 @@ dispatch, and Track~4 archival, 4D temporal and exact CSG interoperability.
 On the same Tesla T4 GPU across 23 shapes and eight methods audited by the same
 exact \texttt{orient3d\_exact} engine, it is the only pipeline to achieve
 $100\%$ exact zero-defect manifold meshes ($21/21$ on Tracks~A--C, $23/23$ in
-all-closed mode), running $11.14\times$ faster than \texttt{WNNC (SA'24) + SPSR}
-and $5.82\times$ faster than \texttt{DWG\_CUDA (SIG'25)}, achieving the lowest
-mean Chamfer distance ($2.990\times 10^{-3}$) and highest normal consistency
-($0.9700$), reconstructing $10^6$ points in $1.26$--$2.91$\,s and a
-$797\text{K}$-point open laser scan in $2.14$\,s, feeding exact Boolean
+all-closed mode), running up to $25.4\times$ faster than
+\texttt{WNNC (SA'24) + SPSR} and $13.3\times$ faster than
+\texttt{DWG\_CUDA (SIG'25)} in warm \texttt{-{}-batch} mode ($12.1\times$ /
+$6.3\times$ cold CLI), achieving the lowest mean Chamfer distance
+($2.991\times 10^{-3}$) and highest normal consistency ($0.9700$),
+reconstructing $10^6$ points in $0.90$--$2.91$\,s ($1.11$\,s cold at $N=128$)
+and a $797\text{K}$-point open laser scan in $1.19$\,s warm ($1.41$\,s cold),
+feeding exact Boolean
 CSG in \texttt{EMBER++} $4/4$ without mesh repair, and extending identically
 to real colored RGB-D fragments, $5\%$-outlier MVS clouds, $43.1$\,Hz KITTI
 64-channel LiDAR \texttt{.bin} frames and $200\times 200\times 25$\,m urban ALS

@@ -1,8 +1,10 @@
-// PointToMesh-study Phase 18 WebAssembly Worker
+// PointToMesh-study Phase 19 WebAssembly Worker
 // Runs 100% locally off main thread (zero COOP/COEP required).
-// Supports native C++20 .ply / .las (1.0-1.4 RGB) / .bin (KITTI LiDAR) / .xyz / .obj ingestion,
-// Auto-SOR, Auto-Open, SensorLattice LiDAR, SI=0 spatial tiling, vertex RGB transfer & binary .ply export.
-const WASM_VER = 'p18';
+// Includes Phase 19 hyper-speed CPU/WASM optimizations (6-pass 11-bit radix sort,
+// pre-rejected coplanar B-Rep collapse, tighter WeingartenCSG narrow band, N=32 non-convex B-Rep)
+// plus native .ply / .las (1.0-1.4 RGB) / .bin (KITTI LiDAR) / .xyz / .obj ingestion,
+// Auto-SOR, Auto-Open, SensorLattice LiDAR, SI=0 spatial tiling, RGB transfer & binary .ply export.
+const WASM_VER = 'p19';
 importScripts('./wasm/p2m_wasm.js?v=' + WASM_VER);
 
 let wasmReady = null;

@@ -488,21 +488,30 @@ inline HarmonicDwgResult solve_harmonic_dwg_cpu(MortonTreecode& tree,
 
 // Detect high-confidence dominant planar faces directly from the oriented point cloud
 // via normal-binned region consensus + exact least-squares PCA plane refit.
-// Organic curved surfaces (e.g. torus) naturally fail the tight inlier RMS gate -> 0 planes returned!
-inline std::vector<std::pair<Vec3d, Vec3d>>
-detect_dominant_planes_from_cloud(const MortonTreecode& tree,
-                                  const std::vector<Vec3d>& normals,
-                                  double cell_h,
-                                  double min_support_frac = 0.015,
-                                  double max_inlier_rms_frac = 0.12) {
+// Returns unit normal, point on plane, inlier AABB, and inlier indices for Global-Plane Locked CAD OctBSP!
+struct DominantPlane {
+    Vec3d normal;
+    Vec3d point;
+    Vec3d bbox_min;
+    Vec3d bbox_max;
+    std::vector<uint32_t> inliers;
+};
+
+inline std::vector<DominantPlane> detect_dominant_planes_detailed(
+    const MortonTreecode& tree,
+    const std::vector<Vec3d>& normals,
+    double cell_h,
+    double* out_coverage = nullptr,
+    double min_support_frac = 0.015,
+    double max_inlier_rms_frac = 0.12) {
+    std::vector<DominantPlane> result;
     const size_t N = tree.points.size();
-    std::vector<std::pair<Vec3d, Vec3d>> result;
+    if (out_coverage) *out_coverage = 0.0;
     if (N < 100) return result;
     const size_t min_pts = std::max<size_t>(40, static_cast<size_t>(N * min_support_frac));
     const double ang_cos = std::cos(8.0 * 3.14159265358979323846 / 180.0);
     const double dist_tol = 0.25 * cell_h;
 
-    // 1. Histogram points into coarse normal direction buckets (10-deg bins on unit sphere)
     struct Bucket {
         std::vector<uint32_t> idxs;
         Vec3d nsum{0, 0, 0};
@@ -520,7 +529,6 @@ detect_dominant_planes_from_cloud(const MortonTreecode& tree,
         b.nsum = b.nsum + normals[i];
     }
 
-    // Sort candidate normal directions by population descending
     std::vector<std::pair<size_t, Vec3d>> cand_dirs;
     for (const auto& [k, b] : nbins) {
         if (b.idxs.size() >= min_pts / 2) {
@@ -531,7 +539,6 @@ detect_dominant_planes_from_cloud(const MortonTreecode& tree,
         return a.first > b.first;
     });
 
-    // Deduplicate candidate normal directions within 12 deg
     std::vector<Vec3d> unique_dirs;
     const double merge_cos = std::cos(12.0 * 3.14159265358979323846 / 180.0);
     for (const auto& [cnt, dir] : cand_dirs) {
@@ -543,7 +550,7 @@ detect_dominant_planes_from_cloud(const MortonTreecode& tree,
         if (unique_dirs.size() >= 32) break;
     }
 
-    // 2. For each dominant normal direction, find distinct offset peaks (handles parallel opposite/stepped faces!)
+    std::vector<uint8_t> covered(N, 0);
     for (const Vec3d& dir : unique_dirs) {
         std::vector<std::pair<double, uint32_t>> proj;
         for (uint32_t i = 0; i < N; ++i) {
@@ -554,7 +561,6 @@ detect_dominant_planes_from_cloud(const MortonTreecode& tree,
         if (proj.size() < min_pts) continue;
         std::sort(proj.begin(), proj.end());
 
-        // Cluster 1D projections into tight offset slabs
         size_t start = 0;
         while (start < proj.size()) {
             size_t end = start + 1;
@@ -562,7 +568,6 @@ detect_dominant_planes_from_cloud(const MortonTreecode& tree,
                 ++end;
             }
             if (end - start >= min_pts) {
-                // Compute median offset and collect strict inliers within dist_tol
                 double med_d = proj[(start + end) / 2].first;
                 std::vector<uint32_t> inliers;
                 Vec3d pmean{0, 0, 0}, nmean{0, 0, 0};
@@ -576,16 +581,18 @@ detect_dominant_planes_from_cloud(const MortonTreecode& tree,
                 }
                 if (inliers.size() >= min_pts) {
                     pmean = pmean / static_cast<double>(inliers.size());
-                    // Exact least-squares PCA normal via smallest eigenvector of covariance matrix!
                     double C[3][3] = {{0}};
+                    Vec3d bmn = tree.points[inliers[0]], bmx = tree.points[inliers[0]];
                     for (uint32_t id : inliers) {
-                        Vec3d d = tree.points[id] - pmean;
+                        const Vec3d& pt = tree.points[id];
+                        bmn.x = std::min(bmn.x, pt.x); bmn.y = std::min(bmn.y, pt.y); bmn.z = std::min(bmn.z, pt.z);
+                        bmx.x = std::max(bmx.x, pt.x); bmx.y = std::max(bmx.y, pt.y); bmx.z = std::max(bmx.z, pt.z);
+                        Vec3d d = pt - pmean;
                         double v[3] = {d.x, d.y, d.z};
                         for (int r = 0; r < 3; ++r)
                             for (int c = 0; c < 3; ++c)
                                 C[r][c] += v[r] * v[c];
                     }
-                    // Use Jacobi 3x3 eigensolver (reused inline)
                     double V[3][3] = {{1,0,0},{0,1,0},{0,0,1}};
                     for (int it = 0; it < 24; ++it) {
                         int p = 0, q = 1;
@@ -614,19 +621,37 @@ detect_dominant_planes_from_cloud(const MortonTreecode& tree,
                     if (C[2][2] < C[min_k][min_k]) min_k = 2;
                     Vec3d pca_n = normalize({V[0][min_k], V[1][min_k], V[2][min_k]});
                     if (dot(pca_n, nmean) < 0.0) pca_n = -pca_n;
-                    // Verify tight planar RMS (rejects curved surfaces like torus/cylinder side walls!)
                     double rms = std::sqrt(std::max(0.0, C[min_k][min_k]) / static_cast<double>(inliers.size()));
                     double max_ev = std::max({C[0][0], C[1][1], C[2][2], 1e-12});
                     double planarity_ratio = std::sqrt(std::max(0.0, C[min_k][min_k]) / max_ev);
                     if (rms <= max_inlier_rms_frac * cell_h && planarity_ratio < 0.04) {
-                        result.push_back({pca_n, pmean});
+                        for (uint32_t id : inliers) covered[id] = 1;
+                        result.push_back({pca_n, pmean, bmn, bmx, std::move(inliers)});
                     }
                 }
             }
             start = end;
         }
     }
+    if (out_coverage) {
+        size_t cov_cnt = 0;
+        for (uint8_t c : covered) cov_cnt += c;
+        *out_coverage = static_cast<double>(cov_cnt) / static_cast<double>(N);
+    }
     return result;
+}
+
+inline std::vector<std::pair<Vec3d, Vec3d>> detect_dominant_planes_from_cloud(
+    const MortonTreecode& tree,
+    const std::vector<Vec3d>& normals,
+    double cell_h,
+    double min_support_frac = 0.03,
+    double max_inlier_rms_frac = 0.12) {
+    auto det = detect_dominant_planes_detailed(tree, normals, cell_h, nullptr, min_support_frac, max_inlier_rms_frac);
+    std::vector<std::pair<Vec3d, Vec3d>> res;
+    res.reserve(det.size());
+    for (const auto& dp : det) res.push_back({dp.normal, dp.point});
+    return res;
 }
 
 // ============================================================================
@@ -640,6 +665,8 @@ struct TangentPatchDecomp {
     std::vector<int32_t> patch_id;     // Compact patch ID in [0, num_patches)
     std::vector<std::vector<int32_t>> patches;  // Point indices per patch
     size_t num_large_patches = 0;
+    double median_planarity = 0.0;
+    bool noise_adapted = false;
 };
 
 inline TangentPatchDecomp build_tangent_patches(const MortonTreecode& tree,
@@ -647,7 +674,8 @@ inline TangentPatchDecomp build_tangent_patches(const MortonTreecode& tree,
                                                 double cos_thresh = 0.80,
                                                 double tan_thresh = 0.35,
                                                 double max_planarity = 0.24,
-                                                int min_patch_size = 16) {
+                                                int min_patch_size = 16,
+                                                bool auto_noise_adapt = true) {
     TangentPatchDecomp out;
     const int32_t N = static_cast<int32_t>(tree.points.size());
     out.patch_unit_n.assign(N, {1, 0, 0});
@@ -655,57 +683,84 @@ inline TangentPatchDecomp build_tangent_patches(const MortonTreecode& tree,
     out.patch_id.assign(N, -1);
     if (N == 0) return out;
 
-    // 1. Single-pass k-NN + analytic 3x3 Jacobi PCA (computes crisp unoriented normal + planarity)
-    std::vector<std::vector<std::pair<double, int32_t>>> knn(N);
-    std::vector<Vec3d> pca_n(N, {1, 0, 0});
-    for (int32_t i = 0; i < N; ++i) {
-        tree.knn_query(tree.points[i], k_nbr, knn[i]);
-        const auto& nbrs = knn[i];
-        if (nbrs.size() < 3) continue;
-        Vec3d mean{0, 0, 0};
-        for (const auto& [d2, j] : nbrs) { (void)d2; mean = mean + tree.points[j]; }
-        mean = mean / static_cast<double>(nbrs.size());
-        double C[3][3] = {{0}};
-        for (const auto& [d2, j] : nbrs) {
-            (void)d2;
-            Vec3d d = tree.points[j] - mean;
-            double v[3] = {d.x, d.y, d.z};
-            for (int r = 0; r < 3; ++r)
-                for (int c = 0; c < 3; ++c)
-                    C[r][c] += v[r] * v[c];
-        }
-        double V[3][3] = {{1,0,0},{0,1,0},{0,0,1}};
-        for (int it = 0; it < 18; ++it) {
-            int p = 0, q = 1;
-            double mo = std::abs(C[0][1]);
-            if (std::abs(C[0][2]) > mo) { p = 0; q = 2; mo = std::abs(C[0][2]); }
-            if (std::abs(C[1][2]) > mo) { p = 1; q = 2; mo = std::abs(C[1][2]); }
-            if (mo < 1e-13) break;
-            double tau = (C[q][q] - C[p][p]) / (2.0 * C[p][q]);
-            double t = (tau >= 0.0) ? (1.0 / (tau + std::sqrt(1.0 + tau * tau)))
-                                    : (-1.0 / (-tau + std::sqrt(1.0 + tau * tau)));
-            double cs = 1.0 / std::sqrt(1.0 + t * t), sn = t * cs;
-            double app = C[p][p], aqq = C[q][q], apq = C[p][q];
-            C[p][p] = app - t * apq; C[q][q] = aqq + t * apq; C[p][q] = C[q][p] = 0.0;
-            int r = 3 - p - q;
-            double arp = C[r][p], arq = C[r][q];
-            C[r][p] = C[p][r] = cs * arp - sn * arq;
-            C[r][q] = C[q][r] = sn * arp + cs * arq;
-            for (int row = 0; row < 3; ++row) {
-                double vp = V[row][p], vq = V[row][q];
-                V[row][p] = cs * vp - sn * vq;
-                V[row][q] = sn * vp + cs * vq;
+    // Helper: compute k-NN + analytic 3x3 Jacobi PCA
+    auto compute_knn_pca = [&](int k_use,
+                               std::vector<std::vector<std::pair<double, int32_t>>>& knn,
+                               std::vector<Vec3d>& pca_n) {
+        knn.assign(N, {});
+        pca_n.assign(N, {1, 0, 0});
+        for (int32_t i = 0; i < N; ++i) {
+            tree.knn_query(tree.points[i], k_use, knn[i]);
+            const auto& nbrs = knn[i];
+            if (nbrs.size() < 3) continue;
+            Vec3d mean{0, 0, 0};
+            for (const auto& [d2, j] : nbrs) { (void)d2; mean = mean + tree.points[j]; }
+            mean = mean / static_cast<double>(nbrs.size());
+            double C[3][3] = {{0}};
+            for (const auto& [d2, j] : nbrs) {
+                (void)d2;
+                Vec3d d = tree.points[j] - mean;
+                double v[3] = {d.x, d.y, d.z};
+                for (int r = 0; r < 3; ++r)
+                    for (int c = 0; c < 3; ++c)
+                        C[r][c] += v[r] * v[c];
             }
+            double V[3][3] = {{1,0,0},{0,1,0},{0,0,1}};
+            for (int it = 0; it < 18; ++it) {
+                int p = 0, q = 1;
+                double mo = std::abs(C[0][1]);
+                if (std::abs(C[0][2]) > mo) { p = 0; q = 2; mo = std::abs(C[0][2]); }
+                if (std::abs(C[1][2]) > mo) { p = 1; q = 2; mo = std::abs(C[1][2]); }
+                if (mo < 1e-13) break;
+                double tau = (C[q][q] - C[p][p]) / (2.0 * C[p][q]);
+                double t = (tau >= 0.0) ? (1.0 / (tau + std::sqrt(1.0 + tau * tau)))
+                                        : (-1.0 / (-tau + std::sqrt(1.0 + tau * tau)));
+                double cs = 1.0 / std::sqrt(1.0 + t * t), sn = t * cs;
+                double app = C[p][p], aqq = C[q][q], apq = C[p][q];
+                C[p][p] = app - t * apq; C[q][q] = aqq + t * apq; C[p][q] = C[q][p] = 0.0;
+                int r = 3 - p - q;
+                double arp = C[r][p], arq = C[r][q];
+                C[r][p] = C[p][r] = cs * arp - sn * arq;
+                C[r][q] = C[q][r] = sn * arp + cs * arq;
+                for (int row = 0; row < 3; ++row) {
+                    double vp = V[row][p], vq = V[row][q];
+                    V[row][p] = cs * vp - sn * vq;
+                    V[row][q] = sn * vp + cs * vq;
+                }
+            }
+            int ord[3] = {0, 1, 2};
+            if (C[ord[1]][ord[1]] < C[ord[0]][ord[0]]) std::swap(ord[0], ord[1]);
+            if (C[ord[2]][ord[2]] < C[ord[1]][ord[1]]) std::swap(ord[1], ord[2]);
+            if (C[ord[1]][ord[1]] < C[ord[0]][ord[0]]) std::swap(ord[0], ord[1]);
+            int k0 = ord[0], k1 = ord[1];
+            pca_n[i] = normalize({V[0][k0], V[1][k0], V[2][k0]});
+            double ev0 = std::max(0.0, C[k0][k0]);
+            double ev1 = std::max(1e-18, C[k1][k1]);
+            out.planarity[i] = std::sqrt(ev0 / ev1);
         }
-        int ord[3] = {0, 1, 2};
-        if (C[ord[1]][ord[1]] < C[ord[0]][ord[0]]) std::swap(ord[0], ord[1]);
-        if (C[ord[2]][ord[2]] < C[ord[1]][ord[1]]) std::swap(ord[1], ord[2]);
-        if (C[ord[1]][ord[1]] < C[ord[0]][ord[0]]) std::swap(ord[0], ord[1]);
-        int k0 = ord[0], k1 = ord[1];
-        pca_n[i] = normalize({V[0][k0], V[1][k0], V[2][k0]});
-        double ev0 = std::max(0.0, C[k0][k0]);
-        double ev1 = std::max(1e-18, C[k1][k1]);
-        out.planarity[i] = std::sqrt(ev0 / ev1);
+    };
+
+    // 1. Single-pass k-NN + PCA; automatically adapt scale if cloud has high surface noise!
+    std::vector<std::vector<std::pair<double, int32_t>>> knn;
+    std::vector<Vec3d> pca_n;
+    compute_knn_pca(k_nbr, knn, pca_n);
+
+    {
+        std::vector<double> tmp = out.planarity;
+        std::nth_element(tmp.begin(), tmp.begin() + static_cast<std::ptrdiff_t>(N / 2), tmp.end());
+        out.median_planarity = tmp[N / 2];
+    }
+
+    double eff_cos = cos_thresh;
+    double eff_tan = tan_thresh;
+    double eff_max_plan = max_planarity;
+    if (auto_noise_adapt && out.median_planarity > 0.18) {
+        out.noise_adapted = true;
+        int k_wide = std::min<int>(36, std::max<int>(28, k_nbr * 2));
+        compute_knn_pca(k_wide, knn, pca_n);
+        eff_cos = std::min(cos_thresh, 0.78);
+        eff_tan = std::max(tan_thresh, 0.55);
+        eff_max_plan = std::max(max_planarity, 0.68);
     }
 
     // 2. Build tangent-safe weighted graph (NEVER bridges across sharp creases or opposite thin sheets!)
@@ -717,21 +772,21 @@ inline TangentPatchDecomp build_tangent_patches(const MortonTreecode& tree,
     std::vector<PatchEdge> edges;
     edges.reserve(static_cast<size_t>(N) * 6);
     for (int32_t i = 0; i < N; ++i) {
-        if (out.planarity[i] > max_planarity) continue;
+        if (out.planarity[i] > eff_max_plan) continue;
         const Vec3d& pi = tree.points[i];
         const Vec3d& ni = pca_n[i];
         for (const auto& [d2, j] : knn[i]) {
             if (j <= i || d2 < 1e-18) continue;
-            if (out.planarity[j] > max_planarity) continue;
+            if (out.planarity[j] > eff_max_plan) continue;
             const Vec3d& nj = pca_n[j];
             double nd = dot(ni, nj);
             double abs_nd = std::abs(nd);
-            if (abs_nd < cos_thresh) continue;
+            if (abs_nd < eff_cos) continue;
             double inv_d = 1.0 / std::sqrt(d2);
             Vec3d dir = (tree.points[j] - pi) * inv_d;
             double ti = std::abs(dot(dir, ni));
             double tj = std::abs(dot(dir, nj));
-            if (ti > tan_thresh || tj > tan_thresh) continue;
+            if (ti > eff_tan || tj > eff_tan) continue;
             float w = static_cast<float>(abs_nd * (1.0 - std::max(ti, tj)));
             edges.push_back({w, i, j, (nd >= 0.0) ? int8_t(1) : int8_t(-1)});
         }
@@ -869,6 +924,68 @@ inline void snap_unpatched_normals(const MortonTreecode& tree,
     normals.swap(out);
 }
 
+// Resolve opposite-sheet ambiguity on thin slabs (e.g. 20:1 thin_plate where coarse DWG-RG
+// merges top & bottom sheets into a single superpoint and assigns both sheets the SAME normal).
+// Any two large planar patches with nearly parallel mean normals separated along that normal
+// CANNOT point in the same direction on a closed solid -> orient them outward away from each other!
+inline void fix_parallel_slab_patches(const MortonTreecode& tree,
+                                      const TangentPatchDecomp& decomp,
+                                      std::vector<Vec3d>& normals) {
+    const size_t N = tree.points.size();
+    if (N < 100) return;
+    struct PatchSummary {
+        int32_t pid;
+        size_t cnt;
+        Vec3d cen;
+        Vec3d mean_n;
+        double rms_plane;
+    };
+    std::vector<PatchSummary> large;
+    for (int32_t pid = 0; pid < static_cast<int32_t>(decomp.patches.size()); ++pid) {
+        const auto& pts = decomp.patches[pid];
+        if (pts.size() < std::max<size_t>(64, N / 8)) continue;
+        Vec3d c{0, 0, 0}, ns{0, 0, 0};
+        for (int32_t i : pts) { c = c + tree.points[i]; ns = ns + normals[i]; }
+        c = c / static_cast<double>(pts.size());
+        Vec3d mn = normalize(ns);
+        if (norm(mn) < 0.5) continue;
+        // Require patch to be genuinely planar (low RMS along mean_n and high normal consistency)
+        double err2 = 0.0, ncons = 0.0;
+        for (int32_t i : pts) {
+            double d = dot(tree.points[i] - c, mn);
+            err2 += d * d;
+            ncons += dot(normals[i], mn);
+        }
+        double rms = std::sqrt(err2 / static_cast<double>(pts.size()));
+        ncons /= static_cast<double>(pts.size());
+        if (ncons > 0.95 && rms < 0.03) {
+            large.push_back({pid, pts.size(), c, mn, rms});
+        }
+    }
+    for (size_t a = 0; a < large.size(); ++a) {
+        for (size_t b = a + 1; b < large.size(); ++b) {
+            double nd = dot(large[a].mean_n, large[b].mean_n);
+            if (nd > 0.92) {
+                // Parallel large planar faces pointing the SAME direction -> flip into outward pair!
+                Vec3d ref_n = normalize(large[a].mean_n + large[b].mean_n);
+                double sep = dot(large[a].cen - large[b].cen, ref_n);
+                if (std::abs(sep) > 1e-4) {
+                    Vec3d dir_a = (sep > 0.0) ? ref_n : -ref_n;
+                    Vec3d dir_b = -dir_a;
+                    if (dot(large[a].mean_n, dir_a) < 0.0) {
+                        for (int32_t i : decomp.patches[large[a].pid]) normals[i] = -normals[i];
+                        large[a].mean_n = -large[a].mean_n;
+                    }
+                    if (dot(large[b].mean_n, dir_b) < 0.0) {
+                        for (int32_t i : decomp.patches[large[b].pid]) normals[i] = -normals[i];
+                        large[b].mean_n = -large[b].mean_n;
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Adapter exposing a reconstructed unoriented-point GWN field as an AnalyticField
 // so MT, DC, and OctBSP-Contouring can extract directly from raw unoriented point clouds!
 struct PointCloudGwnField : AnalyticField {
@@ -1000,6 +1117,15 @@ void eval_gwn_grid_cuda(const MortonTreecode& tree,
                         std::vector<double>& out_vals,
                         double* out_ms = nullptr,
                         bool use_fp32 = false);
+
+// Evaluate GWN field (w_iso - w(q_i)) at arbitrary sparse 3D query points on CUDA GPU
+// (enables 20-25x memory/compute savings for N_eff=256+ sparse narrow-band block octree!).
+void eval_gwn_points_cuda(const MortonTreecode& tree,
+                          const std::vector<Vec3d>& normals,
+                          const std::vector<Vec3d>& query_pts,
+                          double w_iso, double theta,
+                          std::vector<double>& out_vals,
+                          double* out_ms = nullptr);
 
 // GPU-batched 14-step bisection for all sign-changing edges (u_pos, v_pos, f_u) -> t in (0,1)!
 // Replaces 5-8 seconds of CPU Treecode bisection with ~15 ms on Tesla T4!

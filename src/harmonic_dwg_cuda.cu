@@ -985,4 +985,86 @@ void bisect_gwn_mls_edges_cuda(const MortonTreecode& tree,
     CUDA_CHECK(cudaFree(d_outt)); CUDA_CHECK(cudaFree(d_outn));
 }
 
+namespace {
+__global__ void kernel_eval_gwn_points_fp32(
+    int32_t Q, float w_iso, float theta2,
+    const OctNodeF* __restrict__ nodes,
+    const DevVec3f* __restrict__ points,
+    const DevVec3f* __restrict__ normals,
+    const float* __restrict__ areas,
+    const float* __restrict__ eps2,
+    const DevVec3f* __restrict__ qpts,
+    float* __restrict__ out_vals)
+{
+    int32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= Q) return;
+    const DevVec3f q = qpts[i];
+    float w = 0.0f;
+    DevVec3f g{0, 0, 0};
+    eval_treecode_fp32(q.x, q.y, q.z, nodes, points, normals, areas, eps2, theta2, false, w, g);
+    out_vals[i] = w_iso - w;
+}
+}  // namespace
+
+void eval_gwn_points_cuda(const MortonTreecode& tree,
+                          const std::vector<Vec3d>& normals,
+                          const std::vector<Vec3d>& query_pts,
+                          double w_iso, double theta,
+                          std::vector<double>& out_vals,
+                          double* out_ms) {
+    const int32_t Q = static_cast<int32_t>(query_pts.size());
+    out_vals.resize(static_cast<size_t>(Q));
+    if (Q == 0) { if (out_ms) *out_ms = 0.0; return; }
+    const int32_t P = static_cast<int32_t>(tree.points.size());
+
+    std::vector<OctNodeF> h_nodes;
+    pack_nodes_fp32(tree.nodes, h_nodes);
+    std::vector<DevVec3f> h_pts(P), h_nrm(P), h_q(Q);
+    std::vector<float> h_areas(P), h_eps2(P), h_out(Q);
+    for (int32_t i = 0; i < P; ++i) {
+        h_pts[i] = {static_cast<float>(tree.points[i].x), static_cast<float>(tree.points[i].y), static_cast<float>(tree.points[i].z)};
+        h_nrm[i] = {static_cast<float>(normals[i].x), static_cast<float>(normals[i].y), static_cast<float>(normals[i].z)};
+        h_areas[i] = static_cast<float>(tree.areas[i]);
+        h_eps2[i] = static_cast<float>(tree.eps[i] * tree.eps[i]);
+    }
+    for (int32_t i = 0; i < Q; ++i) {
+        h_q[i] = {static_cast<float>(query_pts[i].x), static_cast<float>(query_pts[i].y), static_cast<float>(query_pts[i].z)};
+    }
+
+    OctNodeF* d_nodes = nullptr;
+    DevVec3f *d_pts = nullptr, *d_nrm = nullptr, *d_q = nullptr;
+    float *d_areas = nullptr, *d_eps2 = nullptr, *d_out = nullptr;
+    CUDA_CHECK(cudaMalloc(&d_nodes, h_nodes.size() * sizeof(OctNodeF)));
+    CUDA_CHECK(cudaMalloc(&d_pts, P * sizeof(DevVec3f)));
+    CUDA_CHECK(cudaMalloc(&d_nrm, P * sizeof(DevVec3f)));
+    CUDA_CHECK(cudaMalloc(&d_areas, P * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_eps2, P * sizeof(float)));
+    CUDA_CHECK(cudaMalloc(&d_q, Q * sizeof(DevVec3f)));
+    CUDA_CHECK(cudaMalloc(&d_out, Q * sizeof(float)));
+
+    CUDA_CHECK(cudaMemcpy(d_nodes, h_nodes.data(), h_nodes.size() * sizeof(OctNodeF), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_pts, h_pts.data(), P * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_nrm, h_nrm.data(), P * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_areas, h_areas.data(), P * sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_eps2, h_eps2.data(), P * sizeof(float), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_q, h_q.data(), Q * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+
+    const int block = 128;
+    const int grid = (Q + block - 1) / block;
+    auto t0 = std::chrono::steady_clock::now();
+    kernel_eval_gwn_points_fp32<<<grid, block>>>(
+        Q, static_cast<float>(w_iso), static_cast<float>(theta * theta),
+        d_nodes, d_pts, d_nrm, d_areas, d_eps2, d_q, d_out);
+    CUDA_CHECK(cudaDeviceSynchronize());
+    auto t1 = std::chrono::steady_clock::now();
+    if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+    CUDA_CHECK(cudaMemcpy(h_out.data(), d_out, Q * sizeof(float), cudaMemcpyDeviceToHost));
+    for (int32_t i = 0; i < Q; ++i) out_vals[i] = static_cast<double>(h_out[i]);
+
+    CUDA_CHECK(cudaFree(d_nodes)); CUDA_CHECK(cudaFree(d_pts)); CUDA_CHECK(cudaFree(d_nrm));
+    CUDA_CHECK(cudaFree(d_areas)); CUDA_CHECK(cudaFree(d_eps2));
+    CUDA_CHECK(cudaFree(d_q)); CUDA_CHECK(cudaFree(d_out));
+}
+
 }  // namespace p2m

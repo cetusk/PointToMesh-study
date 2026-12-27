@@ -10,9 +10,11 @@
 
 #include "p2m/analytic_csg.hpp"
 #include "p2m/harmonic_dwg.hpp"
+#include "p2m/hybrid_crease.hpp"
 #include "p2m/io_pointcloud.hpp"
 #include "p2m/octbsp_contouring.hpp"
 #include "p2m/open_surface.hpp"
+#include "p2m/temporal_4d.hpp"
 #include "p2m/topology_audit.hpp"
 
 #include <algorithm>
@@ -108,7 +110,11 @@ int main(int argc, char** argv) {
     bool use_jet = true;           // Phase 14: auto 2nd-order Quadric-Jet normals on smooth non-CAD clouds
     bool use_qbjp = true;          // Phase 14 Breakthrough 1: Curvature-Debiased Quadratic Bilateral Jet Denoising
     bool use_jet_subdiv = true;    // Phase 14 Breakthrough 2: 7-point Osculating Quadric-Jet Dipole Subdivision (sparse <=12K)
+    bool use_hybrid_crease = false; // Phase 16: Opt-in HybridCrease-Snap (disabled by default; see Phase 16 negative result on fixed-topology ECD)
     bool use_hybrid = false;
+    std::string prev_normals_path; // Phase 15 (Track 4): 4D temporal warm-start previous frame .p2mn
+    std::string save_normals_path; // Phase 15 (Track 4): save oriented frame .p2mn for next frame
+    int warm_iters = 2;            // Phase 15: GPU DWG refinement steps when warm-started (vs 8 cold!)
     bool use_analytic_csg = true;  // Phase 9 Breakthrough 1: Weingarten-Spectral Planes+Cylinders+Spheres CSG-VHO
     bool use_gpu_sparse = true;    // Phase 9 Breakthrough 2: Persistent GPU Treecode + Direct Brick Kuhn-6
     bool use_gpu_pca = true;
@@ -141,6 +147,11 @@ int main(int argc, char** argv) {
             else if (a == "--no-jet") use_jet = false;
             else if (a == "--no-qbjp") use_qbjp = false;
             else if (a == "--no-jet-subdiv") use_jet_subdiv = false;
+            else if (a == "--hybrid-crease") use_hybrid_crease = true;
+        else if (a == "--no-hybrid-crease") use_hybrid_crease = false;
+            else if (a == "--prev-normals" && i + 1 < argc) prev_normals_path = argv[++i];
+            else if (a == "--save-normals" && i + 1 < argc) save_normals_path = argv[++i];
+            else if (a == "--warm-iters" && i + 1 < argc) warm_iters = std::clamp(std::stoi(argv[++i]), 0, 8);
             else if (a == "--hybrid") use_hybrid = true;
             else if (a == "--no-hybrid") use_hybrid = false;
             else if (a == "--analytic-csg") use_analytic_csg = true;
@@ -213,57 +224,73 @@ int main(int argc, char** argv) {
     for (double e : tree.eps) mean_eps += e;
     mean_eps /= static_cast<double>(std::max<size_t>(1, tree.eps.size()));
 
-    // 3. Coarse RG-Prolongation + Noise-Adaptive Patch-DWG orientation
+    // 3. Coarse RG-Prolongation (or Phase 15 4D Temporal Advection Warm-Start!) + Patch-DWG orientation
     auto t_patch0 = std::chrono::steady_clock::now();
-    std::vector<p2m::Vec3d> prev_sn;
-    std::vector<int32_t> prev_f2s;
-    for (int d : {2, 3}) {
-        std::vector<p2m::Vec3d> sp;
-        std::vector<double> sa, se;
-        std::vector<int32_t> f2s;
-        p2m::extract_rg_superpoints(tree, d, sp, sa, se, f2s);
-        if (sp.size() >= pts.size() || sp.size() < 12) continue;
-        p2m::MortonTreecode ctree;
-        ctree.build(sp, 8, 10);
-        ctree.areas.resize(sp.size()); ctree.eps.resize(sp.size());
-        for (size_t i = 0; i < sp.size(); ++i) {
-            ctree.areas[i] = sa[ctree.orig_indices[i]];
-            ctree.eps[i] = se[ctree.orig_indices[i]];
-        }
-        std::vector<p2m::Vec3d> cn(sp.size());
-        if (prev_sn.empty()) {
-            p2m::Vec3d gcen{0,0,0}; double ga = 0;
-            for (size_t i = 0; i < sp.size(); ++i) { gcen = gcen + sp[i]*sa[i]; ga += sa[i]; }
-            if (ga > 1e-18) gcen = gcen / ga;
-            for (size_t i = 0; i < sp.size(); ++i) {
-                p2m::Vec3d r = p2m::normalize(ctree.points[i] - gcen);
-                cn[i] = (p2m::norm(r) > 0.5) ? r : p2m::Vec3d{1,0,0};
+    std::vector<p2m::Vec3d> nrm(pts.size());
+    bool used_warm_4d = false;
+    p2m::Temporal4DStats t4d_stats{};
+    if (!prev_normals_path.empty()) {
+        std::vector<p2m::Vec3d> prev_world, prev_n;
+        if (p2m::load_oriented_frame_p2mn(prev_normals_path, prev_world, prev_n)) {
+            std::vector<p2m::Vec3d> prev_norm(prev_world.size());
+            for (size_t i = 0; i < prev_world.size(); ++i) {
+                prev_norm[i] = (prev_world[i] - tf.center) * tf.scale;
             }
-        } else {
-            std::vector<p2m::Vec3d> acc(sp.size(), {0,0,0});
-            for (size_t fi = 0; fi < pts.size(); ++fi) acc[f2s[fi]] = acc[f2s[fi]] + prev_sn[prev_f2s[fi]];
-            for (size_t i = 0; i < sp.size(); ++i) {
-                p2m::Vec3d v = p2m::normalize(acc[ctree.orig_indices[i]]);
-                cn[i] = (p2m::norm(v) > 0.5) ? v : p2m::Vec3d{1,0,0};
-            }
+            p2m::advect_temporal_normals_4d(prev_norm, prev_n, tree, mean_eps, nrm, &t4d_stats);
+            t4d_stats.warm_iters_used = warm_iters;
+            used_warm_4d = true;
         }
-        p2m::run_dwg_jacobi_cpu(ctree, cn, 20, 0.5, 0.25, false, 0.0);
-        prev_sn.resize(sp.size());
-        for (size_t i = 0; i < sp.size(); ++i) prev_sn[ctree.orig_indices[i]] = cn[i];
-        prev_f2s = std::move(f2s);
     }
 
-    std::vector<p2m::Vec3d> nrm(pts.size());
-    if (!prev_sn.empty() && prev_f2s.size() == pts.size()) {
-        for (size_t i = 0; i < pts.size(); ++i) nrm[i] = prev_sn[prev_f2s[i]];
-    } else {
-        // Safe radial fallback for tiny (< 12 pt) or ultra-low-occupancy clouds!
-        p2m::Vec3d gcen{0, 0, 0};
-        for (const auto& p : tree.points) gcen = gcen + p;
-        gcen = gcen / static_cast<double>(pts.size());
-        for (size_t i = 0; i < pts.size(); ++i) {
-            p2m::Vec3d r = p2m::normalize(tree.points[i] - gcen);
-            nrm[i] = (p2m::norm(r) > 0.5) ? r : p2m::Vec3d{1, 0, 0};
+    if (!used_warm_4d) {
+        std::vector<p2m::Vec3d> prev_sn;
+        std::vector<int32_t> prev_f2s;
+        for (int d : {2, 3}) {
+            std::vector<p2m::Vec3d> sp;
+            std::vector<double> sa, se;
+            std::vector<int32_t> f2s;
+            p2m::extract_rg_superpoints(tree, d, sp, sa, se, f2s);
+            if (sp.size() >= pts.size() || sp.size() < 12) continue;
+            p2m::MortonTreecode ctree;
+            ctree.build(sp, 8, 10);
+            ctree.areas.resize(sp.size()); ctree.eps.resize(sp.size());
+            for (size_t i = 0; i < sp.size(); ++i) {
+                ctree.areas[i] = sa[ctree.orig_indices[i]];
+                ctree.eps[i] = se[ctree.orig_indices[i]];
+            }
+            std::vector<p2m::Vec3d> cn(sp.size());
+            if (prev_sn.empty()) {
+                p2m::Vec3d gcen{0,0,0}; double ga = 0;
+                for (size_t i = 0; i < sp.size(); ++i) { gcen = gcen + sp[i]*sa[i]; ga += sa[i]; }
+                if (ga > 1e-18) gcen = gcen / ga;
+                for (size_t i = 0; i < sp.size(); ++i) {
+                    p2m::Vec3d r = p2m::normalize(ctree.points[i] - gcen);
+                    cn[i] = (p2m::norm(r) > 0.5) ? r : p2m::Vec3d{1,0,0};
+                }
+            } else {
+                std::vector<p2m::Vec3d> acc(sp.size(), {0,0,0});
+                for (size_t fi = 0; fi < pts.size(); ++fi) acc[f2s[fi]] = acc[f2s[fi]] + prev_sn[prev_f2s[fi]];
+                for (size_t i = 0; i < sp.size(); ++i) {
+                    p2m::Vec3d v = p2m::normalize(acc[ctree.orig_indices[i]]);
+                    cn[i] = (p2m::norm(v) > 0.5) ? v : p2m::Vec3d{1,0,0};
+                }
+            }
+            p2m::run_dwg_jacobi_cpu(ctree, cn, 20, 0.5, 0.25, false, 0.0);
+            prev_sn.resize(sp.size());
+            for (size_t i = 0; i < sp.size(); ++i) prev_sn[ctree.orig_indices[i]] = cn[i];
+            prev_f2s = std::move(f2s);
+        }
+
+        if (!prev_sn.empty() && prev_f2s.size() == pts.size()) {
+            for (size_t i = 0; i < pts.size(); ++i) nrm[i] = prev_sn[prev_f2s[i]];
+        } else {
+            p2m::Vec3d gcen{0, 0, 0};
+            for (const auto& p : tree.points) gcen = gcen + p;
+            gcen = gcen / static_cast<double>(pts.size());
+            for (size_t i = 0; i < pts.size(); ++i) {
+                p2m::Vec3d r = p2m::normalize(tree.points[i] - gcen);
+                nrm[i] = (p2m::norm(r) > 0.5) ? r : p2m::Vec3d{1, 0, 0};
+            }
         }
     }
 
@@ -282,6 +309,30 @@ int main(int argc, char** argv) {
         n_large_patches = patches.num_large_patches;
         noise_adapted = patches.noise_adapted;
         med_planarity = patches.median_planarity;
+        if (used_warm_4d) {
+            // Phase 15 4D Temporal Coherent Warm-Start: vote patch signs directly from advected
+            // temporal normals, followed by only warm_iters (default 2 vs 8 cold!) GPU DWG steps!
+            std::vector<p2m::Vec3d> synced;
+            p2m::vote_patch_signs(patches, nrm, synced, 16);
+            nrm.swap(synced);
+            p2m::fix_parallel_slab_patches(tree, patches, nrm);
+            if (warm_iters > 0) {
+#ifdef P2M_HAS_CUDA
+                if (use_ctx) {
+                    w_iso = gpu_ctx.run_dwg_jacobi(tree, nrm, warm_iters, 0.5, 0.0, &gpu_diff_ms);
+                } else {
+                    p2m::CudaDwgTiming gt{};
+                    w_iso = p2m::run_dwg_jacobi_cuda(tree, nrm, warm_iters, 0.5, 0.0, false, 0.0, &gt, true);
+                    gpu_diff_ms = gt.diffuse_kernel_ms;
+                }
+#else
+                w_iso = p2m::run_dwg_jacobi_cpu(tree, nrm, warm_iters, 0.5, 0.0, false, 0.0);
+#endif
+                p2m::vote_patch_signs(patches, nrm, synced, 16);
+                nrm.swap(synced);
+                p2m::fix_parallel_slab_patches(tree, patches, nrm);
+            }
+        } else {
 #ifdef P2M_HAS_CUDA
         double k1 = 0.0, k2 = 0.0;
         if (use_ctx && pts.size() > 100000) {
@@ -387,6 +438,7 @@ int main(int argc, char** argv) {
         nrm.swap(synced);
         p2m::fix_parallel_slab_patches(tree, patches, nrm);
 #endif
+        }
         p2m::snap_unpatched_normals(tree, patches, nrm, 14, 16,
                                     have_gpu_pca ? &gpu_knn_idx : nullptr,
                                     have_gpu_pca ? 14 : 0);
@@ -948,12 +1000,12 @@ int main(int argc, char** argv) {
             }
         } else if (is_hybrid_cad_organic) {
             bo.preseeded_planes = dom_pl;
-            bo.flat_cos_thresh = 0.992;
-            bo.flat_err_frac = 0.04;
-            bo.sharp_cos_thresh = 0.70;
-            bo.sharp_err_ratio = 0.35;
-            bo.pool_cos_thresh = 0.975;
-            bo.pool_dist_frac = 0.18;
+            bo.flat_cos_thresh = 0.985;
+            bo.flat_err_frac = 0.06;
+            bo.sharp_cos_thresh = 0.85;
+            bo.sharp_err_ratio = 0.45;
+            bo.pool_cos_thresh = 0.965;
+            bo.pool_dist_frac = 0.20;
             bo.allow_unconditional_opposite = false;
             bo.probe_thin_cells = false;
         } else {
@@ -1012,9 +1064,30 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Phase 15 (Track 4): optionally export oriented frame for next 4D temporal frame warm-start
+    if (!save_normals_path.empty()) {
+        std::vector<p2m::Vec3d> world_pts(tree.points.size());
+        const double inv_sc = (tf.scale > 1e-12) ? (1.0 / tf.scale) : 1.0;
+        for (size_t i = 0; i < tree.points.size(); ++i) {
+            world_pts[i] = tree.points[i] * inv_sc + tf.center;
+        }
+        p2m::save_oriented_frame_p2mn(save_normals_path, world_pts, nrm);
+    }
+
     size_t pruned_dust_tris = 0;
     if (prune_dust && !open_mode && mesh.tris.size() > 16) {
         pruned_dust_tris = p2m::prune_tiny_closed_components(mesh, 0.002, 0.005);
+    }
+
+    // Phase 16: Hybrid CAD + Freeform Sharp Crease Locking (HybridCrease-Snap)
+    // Auto-activates on mixed mechanical+sculpted shapes (e.g. Fandisk) while preserving SI=0!
+    p2m::HybridCreaseStats hc_stats{};
+    if (use_hybrid_crease && !open_mode && !used_qbjp && !is_polyhedral_cad && !is_analytic_csg &&
+        !mesh.tris.empty() && tree.points.size() <= 150000) {
+        mesh = p2m::snap_hybrid_sharp_creases(
+            mesh, tree, nrm, cell_h, plane_cov, dom_det,
+            have_gpu_pca ? &gpu_knn_idx : nullptr,
+            have_gpu_pca ? 14 : 0, &hc_stats);
     }
     size_t open_trimmed_tris = 0;
     if (open_mode && !mesh.tris.empty()) {
@@ -1090,6 +1163,15 @@ int main(int argc, char** argv) {
               << ",\"disk_alpha_eff\":" << disk_alpha_eff
               << ",\"used_qbjp\":" << (used_qbjp ? "true" : "false")
               << ",\"used_jet_subdiv\":" << (used_jet_subdiv ? "true" : "false")
+              << ",\"used_warm_4d\":" << (used_warm_4d ? "true" : "false")
+              << ",\"advect_ms\":" << t4d_stats.advect_ms
+              << ",\"t4d_coh\":" << t4d_stats.coherence_frac
+              << ",\"morton_fastpath\":" << (tree.skipped_morton_sort ? "true" : "false")
+              << ",\"hc_trig\":" << (hc_stats.triggered ? "true" : "false")
+              << ",\"hc_ok\":" << (hc_stats.accepted ? "true" : "false")
+              << ",\"hc_edges\":" << hc_stats.snapped_edge_verts
+              << ",\"hc_corners\":" << hc_stats.snapped_corner_verts
+              << ",\"hc_ms\":" << hc_stats.snap_ms
               << ",\"pruned_dust\":" << pruned_dust_tris
               << ",\"open_trimmed\":" << open_trimmed_tris
               << ",\"analytic_csg\":" << (used_analytic_csg ? "true" : "false")

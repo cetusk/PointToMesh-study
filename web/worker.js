@@ -1,5 +1,6 @@
 // PointToMesh-study WebAssembly Worker (runs 100% locally off main thread; zero COOP/COEP required)
-importScripts('./wasm/p2m_wasm.js');
+const WASM_VER = 'p16';
+importScripts('./wasm/p2m_wasm.js?v=' + WASM_VER);
 
 let wasmReady = null;
 const presetCache = new Map();
@@ -7,7 +8,7 @@ const presetCache = new Map();
 function getWasm() {
   if (!wasmReady) {
     wasmReady = createP2mWasm({
-      locateFile: (path) => './wasm/' + path,
+      locateFile: (path) => './wasm/' + path + '?v=' + WASM_VER,
     });
   }
   return wasmReady;

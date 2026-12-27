@@ -12,7 +12,7 @@
 
 | 時期 | 論文 | 内容 |
 |---|---|---|
-| 2026-12 | [Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | **全 9 頁（A4 2 段組）**: 面積自己較正付き `Patch-DWG` / `OD-GWN`、GPU 反復 Brick フロンティア閉包による `BndE=0` 定理と 7 方向 Kuhn-6 等値面抽出（`SubSec-1M`）、厳密整数凸半空間交差 B-Rep（8–20 三角形）＋RANSAC 不要 `Weingarten-CSG`、開曲面バルーン切除（`--open`）の理論命題 4 件と、同一 Tesla T4 GPU 上での SIGGRAPH SOTA 含む 8 手法 × 23 形状全実測・アブレーション・負の結果・限界を収録 |
+| 2026-12 | [Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | **全 12 頁（A4 2 段組・300 DPI 3D 比較図 3 点・表 7 点）**: `Patch-DWG`・`OD-GWN`・`QBJP`・`JetSubdiv-OD`・GPU 反復 Brick フロンティア閉包・7 方向 Kuhn-6（`SubSec-1M`）・GPU 開曲面バルーン切除・厳密整数凸 B-Rep・`Weingarten-CSG` の理論命題 4 件と、同一 Tesla T4 GPU 上での SIGGRAPH SOTA 含む 8 手法 × 23 形状全実測、Track 4 エコシステム統合（`.pcc3` / 4D 時間コヒーレント / `EMBER++` 無修復 CSG）、9 項目アブレーション、負の結果（`HybridCrease-Snap` 含む）・限界を収録 |
 
 ---
 
@@ -58,10 +58,12 @@
 | | `WNNC + SPSR (d=8)` | T4 GPU | 165.76 s | 0.19× | 291,152 | 135 / 30 / 9 / 18 | 6.193 | 89.60% |
 | | Open3D / PCL Poisson (`d=8`) | CPU | 58.02 / 64.92 s | — | ~281K | `SI=126` / `BE=88` | 6.106 / 5.667 | 90.24 / 90.77% |
 
-### 4. 車載回転 LiDAR（KITTI 64ch）& エコシステム連携
+### 4. 車載回転 LiDAR（KITTI 64ch）& Track 4 エコシステム統合（Phase 15）
 
 - **車載回転 LiDAR (`SensorLattice` → 直接メッシュ化, [docs/phase3_open_and_real_results.md](docs/phase3_open_and_real_results.md))**: 工場校正メタデータゼロのブラインド 2D 格子復元により、実 KITTI 121K 点から **54.9 Hz（18.2 ms/フレーム）・厳密 `SI=0`** で直接サーフェス生成。
-- **エコシステム上の位置づけ**: 純整数完全可逆点群圧縮（[`PCC-study`](https://github.com/cetusk/PCC-study)）と固定幅整数厳密幾何・CSG エンジン（`EMBER++ / Krisite`）の間を繋ぎ、無向点群からそのまま厳密ブール演算へ入力可能な自己交差ゼロ多様体メッシュを直接供給する。
+- **`.pcc3` 圧縮ストリーム直接連携 ([docs/phase15_track4_ecosystem_results.md](docs/phase15_track4_ecosystem_results.md))**: [`PCC-study`](https://github.com/cetusk/PCC-study)（`--order-free --verify`）による 2.00–2.45× 無損失圧縮アーカイブから直接 `SI=0 / WT=YES` メッシュを再構成（`armadillo_1M` 100 万点: `CD=2.309` / `1.11 s`）。標準 Morton Z 順入力に対しては 8 パス基数ソートをスキップする $O(N)$ 高速経路を搭載。
+- **4D 時間コヒーレント・ウォームスタート（`--prev-normals` / `--warm-iters`）**: 8 フレーム非剛体変形シーケンス（`stanford_bunny` 35K・`stanford_armadillo` 50K）で、$4^3$ Block-Flow ＋ $48^3$ 空間格子法線移流により **GPU DWG 拡散時間を 10.3–12.0× 短縮**（`42.1 → 3.5 ms` / `70.3 → 6.8 ms`）、フレーム全体も **16.9–25.3% 高速化**しつつ **時間法線整合率 99.9%・符号反転ゼロ・14/14 `SI=0`** を達成。
+- **`EMBER++` 厳密ブール CSG 無修復連携**: 無向生点群から再構成したメッシュを修復一切なしで `ember-bool` へ直接投入し、**4/4（100%）厳密 CSG 実行成功**（`Cube \ L-Bracket` 233 ms、`DrilledCube ∪ Cube` 471 ms、`SphereCut \ Cube` 902 ms、`Bunny \ DrilledCube` 17.4 s）。一方 **`Open3D SPSR` 出力は 4/4（0%）失敗**（既定面数上限超過および `--max-faces 600000` 緩和後も退化細長三角形による整数量子化エラー `quantize: code 4`）。
 
 ---
 
@@ -145,6 +147,10 @@ python3 python/run_sota_gpu_comparison.py
 | `--open-mult M` | 開曲面トリム距離係数（既定 `3.5` × 平均近傍距離） |
 | `--no-analytic-csg` | `Weingarten-CSG` 解析プリミティブ分岐を無効化（平滑場比較用） |
 | `--no-cad-lock` | 多面体 CAD ロック / 凸 B-Rep 分岐を無効化（平滑場比較用） |
+| `--prev-normals PATH` | 前フレームの `.p2mn` 法線チェックポイントから 4D 時間コヒーレント移流 |
+| `--save-normals PATH` | 現フレームの向き付け済み点群＋法線を `.p2mn` へ書き出す |
+| `--warm-iters K` | 4D ウォームスタート時の GPU DWG 拡散反復数（既定 `2`、`1` で最速） |
+| `--hybrid-crease` | 実験的 `HybridCrease-Snap` を有効化（既定無効、Phase 16 負の結果の再現用） |
 | `--skip-audit` | 内蔵 `audit_mesh_exact` を省略し最速で `.obj` を書き出す |
 
 ---
@@ -158,6 +164,8 @@ include/p2m/   C++20 ヘッダオンリー本体（外部依存ゼロ）
                  octbsp_contouring.hpp              GpuBrickKuhn・OctBSP・厳密凸半空間 B-Rep・共面縮約
                  analytic_csg.hpp                   Weingarten 形状作用素・円柱/球/平面 CSG-VHO
                  open_surface.hpp                   SensorLattice LiDAR・開曲面バルーン切除
+                 temporal_4d.hpp                    4D Block-Flow 法線移流 & .p2mn バイナリ I/O
+                 hybrid_crease.hpp                  HybridCrease-Snap（局所厳密 SI ゲート付き稜線検証）
                  topology_audit.hpp                 厳密 orient3d_exact 位相・自己交差監査器
 src/           CLI・CUDA カーネル・ベンチマーク
                  p2m_sota_runner.cpp                統一再構成 CLI（Auto-Dispatch）
@@ -166,16 +174,18 @@ src/           CLI・CUDA カーネル・ベンチマーク
 wasm/          WebAssembly ビルド（p2m_wasm.cpp・build_wasm.sh・deploy_gh_pages.sh）
 web/           GitHub Pages ブラウザ版 WebAssembly + WebGL2 3D スタジオ（index.html・worker.js）
 demo/          ローカルネイティブ WebGL2 デモサーバー（server.py・index.html・generate_presets.py）
-paper/         論文一式（p2m.pdf [9 頁]・p2m.tex・Makefile）
-docs/          詳細実験レポート（Phase 1–13・SOTA 調査・アーキテクチャ・LaTeX 表・生データ JSON）
-python/        定量評価・Open3D/PCL/WNNC/DWG 再現ベンチマークスクリプト群
+paper/         論文一式（p2m.pdf [12 頁]・p2m.tex・300 DPI 3D 比較図 PNG 3 点・Makefile）
+docs/          詳細実験レポート（Phase 1–16・SOTA 調査・アーキテクチャ・LaTeX 表・生データ JSON）
+python/        定量評価・Open3D/PCL/WNNC/DWG 再現・3D 論文図レンダラ（render_paper_figures.py）
 ```
 
 <details>
-<summary>詳細ドキュメント一覧（docs/ 全 17 本）</summary>
+<summary>詳細ドキュメント一覧（docs/ 全 19 本）</summary>
 
 | ファイル | 内容 |
 |---|---|
+| [`docs/phase16_hybrid_crease_results.md`](docs/phase16_hybrid_crease_results.md) | **Phase 16**：`HybridCrease-Snap` 厳密 A/B 検証（20/20 誤発火ゼロ・`SI=0` 維持の一方、固定トポロジ稜線スナップは `fandisk` `ECD` を悪化させる負の結果を定量記録しオプトイン化、生データ: [`docs/phase16_hybrid_crease_results.json`](docs/phase16_hybrid_crease_results.json)） |
+| [`docs/phase15_track4_ecosystem_results.md`](docs/phase15_track4_ecosystem_results.md) | **Phase 15 (Track 4)**：`.pcc3` 連携（2.00–2.45× 圧縮＋Morton 高速経路）・4D 時間コヒーレント（GPU 拡散 10.3–12.0× 短縮・99.9% 整合）・`EMBER++` 無修復厳密 CSG（Ours 4/4 成功 vs Open3D 0/4 失敗、生データ: [`docs/phase15_track4_results.json`](docs/phase15_track4_results.json)） |
 | [`docs/phase14_qbjp_jetsubdiv_gpu_open.md`](docs/phase14_qbjp_jetsubdiv_gpu_open.md) | **Phase 14（最新）**：`QBJP` 曲率不偏 2 次バイラテラル射影・`JetSubdiv-OD` 7 点接放物面ダイポール分割・GPU 開曲面バルーン切除により **21 形状平均 `CD=2.990` / `NC=0.9700`・`eagle_real_scan` `2.14 s` (5.73× 高速化)・`armadillo_1M N=512` `2.91 s`** を達成（生データ: [`docs/phase14_ours_results.json`](docs/phase14_ours_results.json) / A/B アブレーション: [`docs/phase14_ablation.json`](docs/phase14_ablation.json)） |
 | [`docs/phase13_same_gpu_sota_paper_benchmark.md`](docs/phase13_same_gpu_sota_paper_benchmark.md) | **Phase 13**：同一 Tesla T4 GPU SIGGRAPH SOTA 8 手法 × 23 形状直接比較（`WNNC` SA'24 / `DWG_CUDA` SIG'25 / Open3D / PCL） |
 | [`docs/phase12_gap_closure_results.md`](docs/phase12_gap_closure_results.md) | **Phase 12**：Brick フロンティア閉包・Gauss 面積較正・厳密整数凸 B-Rep・`--open` による 23/23 完全無欠陥達成 |

@@ -28,6 +28,11 @@ inline constexpr uint64_t morton3d_21(uint32_t x, uint32_t y, uint32_t z) noexce
     return split_by_3_u21(x) | (split_by_3_u21(y) << 1) | (split_by_3_u21(z) << 2);
 }
 
+// PCC3-Octree-Mix bit order: MSB=x, mid=y, LSB=z => oct = ((x&1)<<2) | ((y&1)<<1) | (z&1)
+inline constexpr uint64_t morton3d_21_xyz(uint32_t x, uint32_t y, uint32_t z) noexcept {
+    return (split_by_3_u21(x) << 2) | (split_by_3_u21(y) << 1) | split_by_3_u21(z);
+}
+
 // Flat POD octree node (directly memcpy-able to CUDA GPU VRAM without pointer chasing!)
 struct OctNode {
     int32_t child[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
@@ -60,6 +65,7 @@ struct MortonTreecode {
     double bbox_size = 2.0;
     int max_leaf_size = 16;
     int max_depth = 12;
+    bool skipped_morton_sort = false;   // Phase 15: true when input arrived already in Morton Z-order (e.g. .pcc3)!
 
     void build(const std::vector<Vec3d>& raw_pts, int leaf_cap = 16, int depth_cap = 12) {
         max_leaf_size = std::max(leaf_cap, 1);
@@ -102,25 +108,91 @@ struct MortonTreecode {
             uint32_t qz = static_cast<uint32_t>(std::clamp((pz - bbox_min.z) * scale, 0.0, 2097151.0));
             items[static_cast<size_t>(i)] = {morton3d_21(qx, qy, qz), static_cast<uint32_t>(i)};
         }
-        // Stable O(N) 8-bit LSD radix sort on 63-bit Morton code for large clouds (preserves idx tie order!)
-        if (N > 65536) {
-            std::vector<MortonItem> tmp(N);
-            for (int shift = 0; shift < 64; shift += 8) {
-                size_t cnt[256] = {0};
-                for (size_t i = 0; i < N; ++i) ++cnt[(items[i].code >> shift) & 0xffu];
-                size_t off[256];
-                size_t acc = 0;
-                for (int b = 0; b < 256; ++b) { off[b] = acc; acc += cnt[b]; }
-                for (size_t i = 0; i < N; ++i) {
-                    tmp[off[(items[i].code >> shift) & 0xffu]++] = items[i];
-                }
-                items.swap(tmp);
+        // Phase 15 (.pcc3 --order-free fast path): detect already Morton-sorted streams in O(N)
+        // supporting both standard (x | y<<1 | z<<2) and PCC3-Octree-Mix (x<<2 | y<<1 | z)
+        // min-anchored power-of-2 octree bitstreams, skipping all 8 LSD radix sort passes!
+        bool already_sorted = true;
+        bool use_xyz_order = false;
+        for (size_t i = 1; i < N; ++i) {
+            if (items[i].code < items[i - 1].code) {
+                already_sorted = false;
+                break;
             }
-        } else {
-            std::sort(items.begin(), items.end(), [](const MortonItem& a, const MortonItem& b) {
-                if (a.code != b.code) return a.code < b.code;
-                return a.idx < b.idx;
-            });
+        }
+        if (!already_sorted && N >= 32) {
+            // Check PCC3-Octree-Mix min-anchored (x<<2 | y<<1 | z) order by inferring power-of-2 root span
+            double min_step = 1e30;
+            const size_t probe_n = std::min<size_t>(N, 1024);
+            for (size_t i = 1; i < probe_n; ++i) {
+                double dx = std::abs(raw_pts[i].x - raw_pts[i - 1].x);
+                double dy = std::abs(raw_pts[i].y - raw_pts[i - 1].y);
+                double dz = std::abs(raw_pts[i].z - raw_pts[i - 1].z);
+                if (dx > 1e-9 && dx < min_step) min_step = dx;
+                if (dy > 1e-9 && dy < min_step) min_step = dy;
+                if (dz > 1e-9 && dz < min_step) min_step = dz;
+            }
+            const double max_ext = std::max({ext.x, ext.y, ext.z, 1e-6});
+            std::array<double, 2> cand_spans = {max_ext * (1.0 + 1e-6), 0.0};
+            int n_cand = 1;
+            if (min_step < 1e20 && min_step >= max_ext * 1e-7) {
+                double steps = std::ceil(max_ext / min_step);
+                double pow2 = 1.0;
+                while (pow2 <= steps && pow2 < 1e9) pow2 *= 2.0;
+                cand_spans[n_cand++] = pow2 * min_step;
+            }
+            for (int ci = 0; ci < n_cand && !already_sorted; ++ci) {
+                const double span = cand_spans[ci];
+                const double inv_s = static_cast<double>((1u << 21) - 1u) / span;
+                uint64_t prev_c = 0;
+                bool ok = true;
+                for (size_t i = 0; i < N; ++i) {
+                    const Vec3d& p = raw_pts[i];
+                    uint32_t qx = static_cast<uint32_t>(std::clamp((p.x - mn.x) * inv_s, 0.0, 2097151.0));
+                    uint32_t qy = static_cast<uint32_t>(std::clamp((p.y - mn.y) * inv_s, 0.0, 2097151.0));
+                    uint32_t qz = static_cast<uint32_t>(std::clamp((p.z - mn.z) * inv_s, 0.0, 2097151.0));
+                    uint64_t c = morton3d_21_xyz(qx, qy, qz);
+                    if (i > 0 && c < prev_c) { ok = false; break; }
+                    prev_c = c;
+                }
+                if (ok) {
+                    already_sorted = true;
+                    use_xyz_order = true;
+                    bbox_min = mn;
+                    bbox_size = span;
+                    center = {mn.x + 0.5 * span, mn.y + 0.5 * span, mn.z + 0.5 * span};
+                    #pragma omp parallel for schedule(static) if(N > 32768)
+                    for (int64_t i = 0; i < static_cast<int64_t>(N); ++i) {
+                        const Vec3d& p = raw_pts[static_cast<size_t>(i)];
+                        uint32_t qx = static_cast<uint32_t>(std::clamp((p.x - mn.x) * inv_s, 0.0, 2097151.0));
+                        uint32_t qy = static_cast<uint32_t>(std::clamp((p.y - mn.y) * inv_s, 0.0, 2097151.0));
+                        uint32_t qz = static_cast<uint32_t>(std::clamp((p.z - mn.z) * inv_s, 0.0, 2097151.0));
+                        items[static_cast<size_t>(i)] = {morton3d_21_xyz(qx, qy, qz), static_cast<uint32_t>(i)};
+                    }
+                }
+            }
+        }
+        skipped_morton_sort = already_sorted;
+        if (!already_sorted) {
+            // Stable O(N) 8-bit LSD radix sort on 63-bit Morton code for large clouds (preserves idx tie order!)
+            if (N > 65536) {
+                std::vector<MortonItem> tmp(N);
+                for (int shift = 0; shift < 64; shift += 8) {
+                    size_t cnt[256] = {0};
+                    for (size_t i = 0; i < N; ++i) ++cnt[(items[i].code >> shift) & 0xffu];
+                    size_t off[256];
+                    size_t acc = 0;
+                    for (int b = 0; b < 256; ++b) { off[b] = acc; acc += cnt[b]; }
+                    for (size_t i = 0; i < N; ++i) {
+                        tmp[off[(items[i].code >> shift) & 0xffu]++] = items[i];
+                    }
+                    items.swap(tmp);
+                }
+            } else {
+                std::sort(items.begin(), items.end(), [](const MortonItem& a, const MortonItem& b) {
+                    if (a.code != b.code) return a.code < b.code;
+                    return a.idx < b.idx;
+                });
+            }
         }
 
         points.resize(N);
@@ -137,12 +209,13 @@ struct MortonTreecode {
         // Build flat octree recursively using Morton code bit-splits
         nodes.reserve(N / 4 + 64);
         build_node(codes, 0, static_cast<int32_t>(N), 0,
-                   center.x, center.y, center.z, 0.5 * bbox_size);
+                   center.x, center.y, center.z, 0.5 * bbox_size, use_xyz_order);
     }
 
     int32_t build_node(const std::vector<uint64_t>& codes,
                        int32_t start, int32_t end, int depth,
-                       double cx, double cy, double cz, double half) {
+                       double cx, double cy, double cz, double half,
+                       bool xyz_order = false) {
         int32_t nid = static_cast<int32_t>(nodes.size());
         nodes.emplace_back();
         nodes[nid].start = start;
@@ -182,10 +255,14 @@ struct MortonTreecode {
         const double chalf = 0.5 * half;
         for (int oct = 0; oct < 8; ++oct) {
             if (bounds[oct + 1] == bounds[oct]) continue;
-            double ncx = cx + ((oct & 1) ? chalf : -chalf);
-            double ncy = cy + ((oct & 2) ? chalf : -chalf);
-            double ncz = cz + ((oct & 4) ? chalf : -chalf);
-            int32_t cid = build_node(codes, bounds[oct], bounds[oct + 1], depth + 1, ncx, ncy, ncz, chalf);
+            const bool bx = xyz_order ? ((oct & 4) != 0) : ((oct & 1) != 0);
+            const bool by = (oct & 2) != 0;
+            const bool bz = xyz_order ? ((oct & 1) != 0) : ((oct & 4) != 0);
+            double ncx = cx + (bx ? chalf : -chalf);
+            double ncy = cy + (by ? chalf : -chalf);
+            double ncz = cz + (bz ? chalf : -chalf);
+            int32_t cid = build_node(codes, bounds[oct], bounds[oct + 1], depth + 1,
+                                     ncx, ncy, ncz, chalf, xyz_order);
             nodes[nid].child[oct] = cid;
         }
         return nid;

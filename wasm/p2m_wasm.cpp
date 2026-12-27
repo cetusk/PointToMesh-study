@@ -183,6 +183,7 @@ P2M_EXPORT int p2m_wasm_reconstruct(int res, int open_mode, double open_mult, in
     if (smooth_only) {
         args.push_back("--no-analytic-csg");
         args.push_back("--no-cad-lock");
+        args.push_back("--no-hybrid-crease");
     }
 
     std::vector<char*> argv;

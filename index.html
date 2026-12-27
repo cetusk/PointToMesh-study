@@ -178,7 +178,7 @@
 <div class="app">
   <aside class="sidebar">
     <div class="brand">
-      <h1>PointToMesh-study <span class="tag">WASM v19</span></h1>
+      <h1>PointToMesh-study <span class="tag">WASM v20</span></h1>
       <p>C++20 厳密位相再構成エンジン＋<code>.las</code>/<code>.bin</code>/RGB 対応＋<code>orient3d_exact</code> 監査器をブラウザ内 WebAssembly で実行</p>
       <div class="brand-links">
         <a class="nav-pill" href="https://github.com/cetusk/PointToMesh-study" target="_blank" rel="noopener">GitHub Repo</a>
@@ -211,6 +211,14 @@
           <option value="32" selected>N = 32 (Fast / CAD)</option>
           <option value="48">N = 48 (Balanced)</option>
           <option value="64">N = 64 (High Detail)</option>
+        </select>
+      </div>
+      <div class="ctrl-row">
+        <label for="fairSel">Curved Surface Quality</label>
+        <select id="fairSel">
+          <option value="1" selected>Smooth (FairOD)</option>
+          <option value="2">Ultra Fine Detail (--detail)</option>
+          <option value="0">Fast (Raw Kuhn-6)</option>
         </select>
       </div>
       <div class="ctrl-row">
@@ -901,6 +909,8 @@
     if (r.used_jet_subdiv) primParts.push("JetSubdiv-OD");
     if (r.auto_open_trig) primParts.push("Auto-Open");
     if (r.open_trimmed > 0) primParts.push(`Trimmed: ${r.open_trimmed.toLocaleString()}`);
+    if (r.fair_ms > 0) primParts.push(`FairOD (MinAng ${Number(r.mean_min_ang || 0).toFixed(1)}° · Sliv ${Number(r.sliver_pct || 0).toFixed(1)}%)`);
+    if (r.fair_subdiv > 0) primParts.push(`+Detail (+${r.fair_subdiv.toLocaleString()} tris)`);
     document.getElementById("hudPrims").textContent = primParts.length ? primParts.join(" · ") : "Smooth Manifold (OD-GWN)";
 
     const tms = Math.max(r.total_ms || 1, 1);
@@ -933,7 +943,7 @@
   }
 
   // ---- WebAssembly Worker Bridge ----
-  const worker = new Worker("./worker.js?v=p19");
+  const worker = new Worker("./worker.js?v=p20");
   let workerReady = false;
 
   worker.onmessage = (ev) => {
@@ -973,7 +983,7 @@
     state.busy = true;
     document.getElementById("runBtn").disabled = true;
     document.getElementById("spinMsg").textContent =
-      "Running C++20 Phase 19 WebAssembly reconstruction + FixedInt orient3d_exact audit...";
+      "Running C++20 Phase 20 WebAssembly (OD-GWN + FairOD) + FixedInt orient3d_exact audit...";
     document.getElementById("spinner").classList.add("show");
 
     const payload = {
@@ -986,6 +996,7 @@
       openMult: 3.0,
       sorMode: parseInt(document.getElementById("sorSel").value, 10),
       tileGrid: parseInt(document.getElementById("tileSel").value, 10),
+      fairMode: parseInt(document.getElementById("fairSel").value, 10),
       smoothOnly: document.getElementById("smoothOnlyToggle").checked,
     };
     if (state.customFile && state.customBuf) {
@@ -1012,6 +1023,7 @@
   }
 
   document.getElementById("runBtn").addEventListener("click", runReconstruct);
+  document.getElementById("fairSel").addEventListener("change", runReconstruct);
   document.getElementById("dlObjBtn").addEventListener("click", () => {
     downloadBlob(scene.lastObjBytes, "text/plain;charset=utf-8", scene.lastBaseName + ".obj");
   });

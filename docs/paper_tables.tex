@@ -1,0 +1,74 @@
+% Copyright 2026 PointToMesh-study contributors
+% Licensed under the Apache License, Version 2.0
+% Publication-ready LaTeX tables (requires \usepackage{booktabs,multirow})
+% All values generated directly from docs/phase13_unified_paper_benchmark.json
+
+\begin{table*}[t]
+\centering
+\caption{\textbf{Quantitative Comparison Across 21 Shapes (Tracks A--C: Organic, CAD/CSG, and Sparse/Noisy Stress).}
+Every method receives raw unoriented XYZ point clouds and every reconstructed mesh is audited by the same exact fixed-width integer predicate engine (\texttt{orient3d\_exact}).
+``Zero-Defect'' denotes $\mathrm{SI}=\mathrm{BndE}=\mathrm{NME}=\mathrm{Deg}=0$.
+$\mathrm{CD}$ and $\mathrm{ECD}$ are reported in units of $10^{-3}\times$ bounding-box diagonal.
+$^{\dagger}$For \texttt{WNNC+SPSR}, reported time excludes Python/PyTorch cold start (median GPU orientation $3.84\,\mathrm{s}$ + oriented-only SPSR $2.69\,\mathrm{s}$).
+$^{\ddagger}$\texttt{DWG\_CUDA} outputs normalized coordinates and is evaluated after generous GT bounding-box alignment.}
+\label{tab:main_21shape}
+\small
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}l l r r r r r r r r r@{}}
+\toprule
+Method & Hardware & $\mathrm{SI}=0$ & Watertight & Zero-Defect & Med.\ Time & Mean Time & Mean CD $\downarrow$ & CAD ECD $\downarrow$ & F1@0.5\% $\uparrow$ & Mean NC $\uparrow$ \\
+\midrule
+Open3D BPA & CPU (2c) & \textbf{21/21} & 0/21 & 0/21 & 3.21\,s & 19.60\,s & 3.343 & 4.053 & 83.35\% & 0.9325 \\
+PCL GP3 & CPU (2c) & 0/21 & 0/21 & 0/21 & 1.29\,s & 1.19\,s & 3.433 & 44.791 & 81.07\% & 0.9110 \\
+PCL MCHoppe ($64^3$) & CPU (2c) & 0/21 & 0/21 & 0/21 & 3.69\,s & 20.34\,s & 8.730 & 8.188 & 76.57\% & 0.8924 \\
+Open3D SPSR ($d=8$) & CPU (2c) & 4/21 & 17/21 & 4/21 & 6.41\,s & 21.94\,s & 5.894 & 11.306 & 82.70\% & 0.9383 \\
+PCL Poisson ($d=8$) & CPU (2c) & 19/21 & 11/21 & 10/21 & 7.45\,s & 22.70\,s & 6.100 & 10.551 & 82.46\% & 0.9447 \\
+\midrule
+DWG\_CUDA (SIG'25)$^{\ddagger}$ & T4 GPU & 0/21 & 0/21 & 0/21 & 3.40\,s & 3.28\,s & 6.685 & 43.935 & 64.09\% & 0.8771 \\
+WNNC (SA'24) + SPSR$^{\dagger}$ & T4 GPU & 4/21 & \textbf{21/21} & 4/21 & 6.50\,s & 6.51\,s & 3.340 & 8.006 & 85.92\% & 0.9529 \\
+\textbf{Ours (Unified)} & \textbf{T4 GPU} & \textbf{21/21} & \textbf{21/21} & \textbf{21/21} & \textbf{0.56\,s} & \textbf{0.81\,s} & \textbf{3.135} & \textbf{2.928} & \textbf{87.80\%} & \textbf{0.9562} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table*}[t]
+\centering
+\caption{\textbf{Track-by-Track Same-GPU SOTA Breakdown (Tesla T4) and 1M-Point Scalability (Track D).}}
+\label{tab:tracks_and_scale}
+\small
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}l l r r r r r r r@{}}
+\toprule
+Track / Dataset & Method & Zero-Defect & Time (s) & Speedup & Med./Out Tris & CD $\downarrow$ & ECD $\downarrow$ & F1@0.5\% $\uparrow$ \\
+\midrule
+\multirow{3}{*}{Track A: Organic (7)}
+  & WNNC + SPSR ($d=8$) & 0/7 & 7.89 & 1.0$\times$ & 195,040 & \textbf{2.504} & -- & \textbf{94.89\%} \\
+  & DWG\_CUDA (aligned) & 0/7 & 3.48 & 2.3$\times$ & 180,292 & 3.187 & -- & 93.49\% \\
+  & \textbf{Ours ($N=128$)} & \textbf{7/7} & \textbf{0.48} & \textbf{16.5$\times$} & \textbf{153,520} & 2.509 & -- & 94.81\% \\
+\midrule
+\multirow{3}{*}{Track B: CAD/CSG (9)}
+  & WNNC + SPSR ($d=8$) & 2/9 & 4.71 & 1.0$\times$ & 99,094 & 3.130 & 8.006 & 85.74\% \\
+  & DWG\_CUDA (aligned) & 0/9 & 3.09 & 1.5$\times$ & 314,248 & 8.923 & 43.935 & 50.41\% \\
+  & \textbf{Ours Auto ($N=64$)} & \textbf{9/9} & \textbf{1.14} & \textbf{4.1$\times$} & \textbf{782} & \textbf{3.105} & \textbf{2.928} & \textbf{85.98\%} \\
+\midrule
+\multirow{3}{*}{Track C: Stress (5)}
+  & WNNC + SPSR ($d=8$) & 2/5 & 7.41 & 1.0$\times$ & 117,688 & 4.888 & -- & 73.68\% \\
+  & DWG\_CUDA (aligned) & 0/5 & 3.40 & 2.2$\times$ & 302,020 & 7.554 & -- & 47.55\% \\
+  & \textbf{Ours ($N=128$)} & \textbf{5/5} & \textbf{0.91} & \textbf{8.2$\times$} & 210,416 & \textbf{4.063} & -- & \textbf{81.26\%} \\
+\midrule
+\multirow{6}{*}{Track D: \texttt{armadillo\_1M}}
+  & WNNC + SPSR ($d=8$) & -- & $>240$ (TO) & -- & -- & -- & -- & -- \\
+  & Open3D SPSR ($d=8$) & 0/1 & 88.89 & 1.0$\times$ & 265,660 & 2.295 & -- & 97.46\% \\
+  & DWG\_CUDA & 0/1 & 70.93 & 1.3$\times$ & 309,520 & -- & -- & -- \\
+  & \textbf{Ours ($N=128$)} & \textbf{1/1} & \textbf{1.29} & \textbf{68.9$\times$} & \textbf{154,236} & 2.309 & -- & 97.50\% \\
+  & \textbf{Ours ($N=256$)} & \textbf{1/1} & \textbf{1.95} & \textbf{45.6$\times$} & 628,460 & 2.295 & -- & 97.38\% \\
+  & \textbf{Ours ($N=512$)} & \textbf{1/1} & \textbf{3.03} & \textbf{29.4$\times$} & 2,527,756 & \textbf{2.281} & -- & \textbf{97.61\%} \\
+\midrule
+\multirow{4}{*}{Track D: \texttt{eagle\_scan}}
+  & WNNC + SPSR ($d=8$) & 0/1 & 165.76 & 1.0$\times$ & 291,152 & 6.193 & -- & 77.73\% \\
+  & Open3D SPSR ($d=8$) & 0/1 & 58.02 & 2.9$\times$ & 283,495 & 6.106 & -- & 79.45\% \\
+  & DWG\_CUDA & 0/1 & 32.11 & 5.2$\times$ & 337,748 & -- & -- & -- \\
+  & \textbf{Ours ($N=256$, \texttt{--open})} & \textbf{SI=0} & \textbf{12.24} & \textbf{13.5$\times$} & 611,150 & \textbf{2.784} & -- & \textbf{91.47\%} \\
+\bottomrule
+\end{tabular}
+\end{table*}

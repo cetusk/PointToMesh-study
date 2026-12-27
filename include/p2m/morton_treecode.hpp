@@ -578,6 +578,101 @@ struct MortonTreecode {
         res.g3_res = res.g3_res * INV_4PI;
         return res;
     }
+
+    // Phase 20: Closed-Form Oblate-Spheroidal Harmonic Disk GWN (OD-GWN) on CPU / WebAssembly!
+    // Matches CUDA eval_treecode_od_fp32_t mathematically: smooth C^infinity tangent disk kernel
+    // in the near field + exact 1st-order multipole Barnes-Hut expansion in the far field.
+    double eval_point_od(const Vec3d& p, const std::vector<Vec3d>& normals,
+                         double disk_alpha = 2.0, double theta = 0.5,
+                         const std::vector<double>* mean_curv = nullptr) const noexcept {
+        if (nodes.empty()) return 0.0;
+        constexpr double INV_4PI = 0.07957747154594767;
+        constexpr double INV_PI = 0.31830988618379067;
+        constexpr double HALF_PI = 1.5707963267948966;
+        const double theta2 = theta * theta;
+        const bool has_curv = (mean_curv && mean_curv->size() == points.size());
+
+        double w = 0.0;
+        int32_t stack[96];
+        int top = 0;
+        stack[top++] = 0;
+
+        while (top > 0) {
+            const OctNode& nd = nodes[stack[--top]];
+            double dx = nd.px - p.x;
+            double dy = nd.py - p.y;
+            double dz = nd.pz - p.z;
+            double d2 = dx * dx + dy * dy + dz * dz;
+
+            if (!nd.is_leaf && (nd.radius * nd.radius < theta2 * d2) && d2 > 1e-12) {
+                double inv_r = 1.0 / std::sqrt(d2);
+                double inv_r2 = inv_r * inv_r;
+                double inv_r3 = inv_r * inv_r2;
+                double inv_r5 = inv_r3 * inv_r2;
+                double dm = dx * nd.mx + dy * nd.my + dz * nd.mz;
+                double trQ = nd.q[0] + nd.q[4] + nd.q[8];
+                double dQd = dx * (nd.q[0]*dx + nd.q[1]*dy + nd.q[2]*dz)
+                           + dy * (nd.q[3]*dx + nd.q[4]*dy + nd.q[5]*dz)
+                           + dz * (nd.q[6]*dx + nd.q[7]*dy + nd.q[8]*dz);
+                w += (dm + trQ) * inv_r3 - 3.0 * dQd * inv_r5;
+            } else if (nd.is_leaf) {
+                for (int32_t i = nd.start; i < nd.start + nd.count; ++i) {
+                    const Vec3d& pt = points[i];
+                    const Vec3d& n = normals[i];
+                    double lx = pt.x - p.x;
+                    double ly = pt.y - p.y;
+                    double lz = pt.z - p.z;
+                    double a = areas[i];
+                    double dn = lx * n.x + ly * n.y + lz * n.z;
+                    double R = std::max(disk_alpha * std::sqrt(std::max(a, 1e-12) * INV_PI), 1e-4);
+                    double R2 = R * R;
+                    double r2 = lx * lx + ly * ly + lz * lz;
+                    if (r2 > 16.0 * R2) {
+                        double inv_r = 1.0 / std::sqrt(r2 + 1e-12);
+                        w += a * dn * inv_r * inv_r * inv_r;
+                    } else {
+                        double rho2 = std::max(0.0, r2 - dn * dn);
+                        double inv_R = 1.0 / R;
+                        double inv_R2 = inv_R * inv_R;
+                        double dn_eff = dn;
+                        if (has_curv) {
+                            double H = (*mean_curv)[i];
+                            if (H != 0.0) {
+                                double tau2 = r2 * inv_R2;
+                                double decay = 1.0 / (1.0 + tau2 * tau2);
+                                dn_eff = dn - 0.5 * H * std::min(rho2, R2) * decay;
+                            }
+                        }
+                        double z2 = dn_eff * dn_eff;
+                        double rho = std::sqrt(rho2);
+                        double rp = rho + R;
+                        double rm = rho - R;
+                        double u = 0.5 * (std::sqrt(z2 + rp * rp) + std::sqrt(z2 + rm * rm));
+                        double t2 = std::max(0.0, u * u - R2);
+                        double t = std::sqrt(t2);
+                        double tt = t * inv_R;
+                        double dn_reg = 0.08 * R;
+                        double eta = dn_eff / std::sqrt(t2 + dn_reg * dn_reg);
+                        double q1;
+                        if (tt < 1e-4) {
+                            q1 = 1.0 - tt * HALF_PI;
+                        } else if (tt > 4.0) {
+                            double inv_tt2 = 1.0 / (tt * tt);
+                            q1 = inv_tt2 * (1.0 / 3.0 - inv_tt2 * (0.2 - inv_tt2 * (1.0 / 7.0)));
+                        } else {
+                            q1 = 1.0 - tt * std::atan(1.0 / tt);
+                        }
+                        w += 3.0 * a * inv_R2 * eta * q1;
+                    }
+                }
+            } else {
+                for (int oct = 0; oct < 8; ++oct) {
+                    if (nd.child[oct] >= 0 && top < 96) stack[top++] = nd.child[oct];
+                }
+            }
+        }
+        return w * INV_4PI;
+    }
 };
 
 }  // namespace p2m

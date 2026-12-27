@@ -4,7 +4,7 @@
 
 指標の順は、厳密位相（`SI=0 / BndE=0 / NME=0 / Deg=0`）を前提に **速度 → 幾何精度（CD / ECD / F1 / NC）→ ポリゴン簡潔性**。
 
-> **ブラウザ版 3D リアルタイム再構成＆厳密位相監査スタジオ（GitHub Pages / WebAssembly）**: [https://cetusk.github.io/PointToMesh-study/](https://cetusk.github.io/PointToMesh-study/) — 実際の C++20 `PointToMesh-study` 再構成エンジンと `FixedInt` `orient3d_exact` 監査器を WebAssembly にコンパイルし、10 種の無向プリセット点群や手元の `.ply` / `.xyz` / `.obj` のローカル再構成・分割 3D 比較・鋭利稜線ハイライト・厳密位相監査・`.obj` 書き出しをブラウザ内で完結して検証できます。
+> **ブラウザ版 3D リアルタイム再構成＆厳密位相監査スタジオ（GitHub Pages / WebAssembly v20）**: [https://cetusk.github.io/PointToMesh-study/](https://cetusk.github.io/PointToMesh-study/) — 実際の C++20 `PointToMesh-study` 再構成エンジン（Phase 20 `OD-GWN` + `FairOD` 滑らか曲面フェアリング + `AdaptSubdiv-OD` 曲率適応細分化）と `FixedInt` `orient3d_exact` 監査器を WebAssembly にコンパイルし、12 種の無向プリセット点群や手元の `.ply` / `.las` / `.bin` / `.xyz` / `.obj` のローカル再構成・曲面品質切替・分割 3D 比較・厳密位相監査・`.obj`/`.ply` 書き出しをブラウザ内で完結して検証できます。
 
 ---
 
@@ -72,6 +72,13 @@
 - **`.pcc3` 圧縮ストリーム直接連携 ([docs/phase15_track4_ecosystem_results.md](docs/phase15_track4_ecosystem_results.md))**: [`PCC-study`](https://github.com/cetusk/PCC-study)（`--order-free --verify`）による 2.00–2.45× 無損失圧縮アーカイブから直接 `SI=0 / WT=YES` メッシュを再構成（`armadillo_1M` 100 万点: `CD=2.309` / `1.11 s`）。標準 Morton Z 順入力に対しては 8 パス基数ソートをスキップする $O(N)$ 高速経路を搭載。
 - **4D 時間コヒーレント・ウォームスタート（`--prev-normals` / `--warm-iters`）**: 8 フレーム非剛体変形シーケンス（`stanford_bunny` 35K・`stanford_armadillo` 50K）で、$4^3$ Block-Flow ＋ $48^3$ 空間格子法線移流により **GPU DWG 拡散時間を 10.3–12.0× 短縮**（`42.1 → 3.5 ms` / `70.3 → 6.8 ms`）、フレーム全体も **16.9–25.3% 高速化**しつつ **時間法線整合率 99.9%・符号反転ゼロ・14/14 `SI=0`** を達成。
 - **`EMBER++` 厳密ブール CSG 無修復連携**: 無向生点群から再構成したメッシュを修復一切なしで `ember-bool` へ直接投入し、**4/4（100%）厳密 CSG 実行成功**（`Cube \ L-Bracket` 233 ms、`DrilledCube ∪ Cube` 471 ms、`SphereCut \ Cube` 902 ms、`Bunny \ DrilledCube` 17.4 s）。一方 **`Open3D SPSR` 出力は 4/4（0%）失敗**（既定面数上限超過および `--max-faces 600000` 緩和後も退化細長三角形による整数量子化エラー `quantize: code 4`）。
+
+### 5. 高精細・滑らか曲面エンジン（Phase 20：`FairOD` + `AdaptSubdiv-OD`, `--smooth` / `--detail`）
+
+- **厳密 `SI=0` 等方曲面フェアリング（`--smooth` / `FairOD`）& 曲率適応細分化（`--detail` / `AdaptSubdiv-OD`）([docs/phase20_smooth_detail_results.md](docs/phase20_smooth_detail_results.md) / クローズアップ比較図: [docs/phase20_smooth_closeup.png](docs/phase20_smooth_closeup.png))**:
+  - 既定 CLI は Phase 19 の最速 `256 ms` モードを維持しつつ、`--smooth`（`FairOD`）で Kuhn-6 固有の細長三角形・45° ヘリンボーン縞を完全解消（曲率保護 Delaunay 辺フリップ＋面積重み接線リラクゼーション＋GPU 括り付き割線法による厳密 $C^\infty$ `OD-GWN` 等値面再射影＋単調厳密 `orient3d_exact` ロールバック）。
+  - **細長三角形 `< 15°` を 15–40× 削減（`~20% → 0.47%–1.33%`）**、**平均最小内角 `29° → 42.5°–44.8°`**、**全 30/30 条件で厳密 `SI=0 / NME=0 / Deg=0` を維持**しつつ、`armadillo_1M`（`N=128` NC `0.9538 → 0.9637`, `N=256` NC `0.9643 → 0.9693`）、`stanford_bunny`（NC `0.9865`）、`fandisk`（`CD 2.995 → 2.965`, NC `0.9753 → 0.9795`）を全方位改善。
+  - **CPU / WebAssembly 版 (`WASM v20`)** も閉形式 `OD-GWN`＋`FairOD` / `--detail` 切替に対応。
 
 ---
 

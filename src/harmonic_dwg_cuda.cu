@@ -3750,4 +3750,143 @@ void CudaTreecodeContext::extract_patch_edges_gpu(int k_edge_lim, double eff_cos
     }
 }
 
+// ============================================================================
+// Phase 20: GPU-Accelerated Exact OD-GWN Zero-Level-Set Projection Kernel
+//   Projects each vertex along its unit surface normal dir onto W_OD(x) = w_iso
+//   via 3-step safeguarded central-difference Newton-Secant (zero 1/1024 quantization!).
+// ============================================================================
+namespace {
+
+__global__ void kernel_project_verts_od_gwn_fp32(
+    int32_t V, float w_iso, float theta2, float probe_eps, float max_shift,
+    const OctNodeF* __restrict__ nodes,
+    const DevVec3f* __restrict__ points,
+    const DevVec3f* __restrict__ normals,
+    const float* __restrict__ areas,
+    const float* __restrict__ disk_r,
+    const float* __restrict__ mean_curv,
+    const DevVec3f* __restrict__ in_verts,
+    const DevVec3f* __restrict__ dirs,
+    DevVec3f* __restrict__ out_verts)
+{
+    int32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= V) return;
+    const DevVec3f p0 = in_verts[i];
+    const DevVec3f d = dirs[i];
+    const float dmag = sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+    if (dmag < 1e-6f) { out_verts[i] = p0; return; }
+    const float nx = d.x / dmag, ny = d.y / dmag, nz = d.z / dmag;
+
+    auto eval_f = [&](float s) -> float {
+        float w = eval_treecode_od_fp32(
+            p0.x + nx * s, p0.y + ny * s, p0.z + nz * s,
+            nodes, points, normals, areas, disk_r, mean_curv, theta2);
+        return w_iso - w;
+    };
+
+    float s = 0.0f;
+    float f = eval_f(0.0f);
+    if (fabsf(f) < 1e-5f) {
+        out_verts[i] = p0;
+        return;
+    }
+
+    // Bracketed Secant+Bisection along vertex normal (immune to ultra-thin 1M-point OD-GWN step profiles!)
+    // Since f = w_iso - w increases outward (+n direction), sign(-f) gives the exact direction toward f=0!
+    float dir_sign = (f > 0.0f) ? -1.0f : 1.0f;
+    float step = fminf(probe_eps, 0.25f * max_shift);
+    float s_lo = 0.0f, f_lo = f;
+    float s_hi = dir_sign * step;
+    float f_hi = eval_f(s_hi);
+
+    // Expand bracket once if sign hasn't flipped yet
+    if ((f_lo < 0.0f) == (f_hi < 0.0f)) {
+        float s_try = dir_sign * fminf(max_shift, 4.0f * step);
+        float f_try = eval_f(s_try);
+        if ((f_lo < 0.0f) != (f_try < 0.0f)) {
+            s_lo = s_hi; f_lo = f_hi;
+            s_hi = s_try; f_hi = f_try;
+        } else {
+            // Try a gentle damped secant step if moving closer to 0, else keep best point
+            if (fabsf(f_try) < fabsf(f_hi) && fabsf(f_try) < fabsf(f_lo)) {
+                s = s_try;
+            } else if (fabsf(f_hi) < fabsf(f_lo)) {
+                s = s_hi;
+            } else {
+                s = 0.0f;
+            }
+            out_verts[i] = {p0.x + nx * s, p0.y + ny * s, p0.z + nz * s};
+            return;
+        }
+    }
+
+    // Now [s_lo, s_hi] strictly brackets the exact zero crossing! Run 3 safeguarded secant steps!
+    for (int it = 0; it < 3; ++it) {
+        float denom = f_lo - f_hi;
+        float sm;
+        if (fabsf(denom) > 1e-9f) {
+            float t = f_lo / denom;
+            t = fminf(fmaxf(t, 0.08f), 0.92f);
+            sm = s_lo + (s_hi - s_lo) * t;
+        } else {
+            sm = 0.5f * (s_lo + s_hi);
+        }
+        float fm = eval_f(sm);
+        if ((f_lo < 0.0f) == (fm < 0.0f)) {
+            s_lo = sm; f_lo = fm;
+        } else {
+            s_hi = sm; f_hi = fm;
+        }
+        if (fabsf(fm) < 5e-5f) break;
+    }
+    float denom = f_lo - f_hi;
+    s = (fabsf(denom) > 1e-9f) ? (s_lo + (s_hi - s_lo) * fminf(fmaxf(f_lo / denom, 0.0f), 1.0f))
+                               : (0.5f * (s_lo + s_hi));
+    s = fminf(fmaxf(s, -max_shift), max_shift);
+    out_verts[i] = {p0.x + nx * s, p0.y + ny * s, p0.z + nz * s};
+}
+
+}  // namespace
+
+void CudaTreecodeContext::project_verts_od_gwn(const std::vector<Vec3d>& in_verts,
+                                               const std::vector<Vec3d>& dirs,
+                                               double w_iso, double theta,
+                                               double probe_eps, double max_shift,
+                                               std::vector<Vec3d>& out_verts,
+                                               double* out_ms) {
+    const int32_t V = static_cast<int32_t>(in_verts.size());
+    out_verts = in_verts;
+    if (V == 0 || !impl->d_nodes || !impl->d_diskr || static_cast<int32_t>(dirs.size()) != V) {
+        if (out_ms) *out_ms = 0.0;
+        return;
+    }
+    std::vector<DevVec3f> h_v(V), h_d(V), h_out(V);
+    #pragma omp parallel for schedule(static) if(V > 16384)
+    for (int32_t i = 0; i < V; ++i) {
+        h_v[i] = {static_cast<float>(in_verts[i].x), static_cast<float>(in_verts[i].y), static_cast<float>(in_verts[i].z)};
+        h_d[i] = {static_cast<float>(dirs[i].x), static_cast<float>(dirs[i].y), static_cast<float>(dirs[i].z)};
+    }
+    CudaBuf<DevVec3f> d_v(V), d_d(V), d_out(V);
+    CUDA_CHECK(cudaMemcpy(d_v.get(), h_v.data(), V * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_d.get(), h_d.data(), V * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+
+    const int block = 128, grid = (V + block - 1) / block;
+    auto t0 = std::chrono::steady_clock::now();
+    kernel_project_verts_od_gwn_fp32<<<grid, block>>>(
+        V, static_cast<float>(w_iso), static_cast<float>(theta * theta),
+        static_cast<float>(probe_eps), static_cast<float>(max_shift),
+        impl->d_nodes, impl->d_pts, impl->d_nrm, impl->d_areas,
+        impl->d_diskr, impl->has_curv ? impl->d_curv : nullptr,
+        d_v.get(), d_d.get(), d_out.get());
+    CUDA_CHECK(cudaDeviceSynchronize());
+    auto t1 = std::chrono::steady_clock::now();
+    if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+    CUDA_CHECK(cudaMemcpy(h_out.data(), d_out.get(), V * sizeof(DevVec3f), cudaMemcpyDeviceToHost));
+    #pragma omp parallel for schedule(static) if(V > 16384)
+    for (int32_t i = 0; i < V; ++i) {
+        out_verts[i] = {static_cast<double>(h_out[i].x), static_cast<double>(h_out[i].y), static_cast<double>(h_out[i].z)};
+    }
+}
+
 }  // namespace p2m

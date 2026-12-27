@@ -1,10 +1,10 @@
-// PointToMesh-study Phase 19 WebAssembly Worker
+// PointToMesh-study Phase 20 WebAssembly Worker
 // Runs 100% locally off main thread (zero COOP/COEP required).
-// Includes Phase 19 hyper-speed CPU/WASM optimizations (6-pass 11-bit radix sort,
-// pre-rejected coplanar B-Rep collapse, tighter WeingartenCSG narrow band, N=32 non-convex B-Rep)
+// Includes Phase 20 Ultra-Smooth & Fine-Detail Zero-Defect Engine (Closed-form CPU/WASM OD-GWN,
+// FairOD isotropic edge-flip + tangential relaxation + exact OD-GWN projection, AdaptSubdiv-OD)
 // plus native .ply / .las (1.0-1.4 RGB) / .bin (KITTI LiDAR) / .xyz / .obj ingestion,
 // Auto-SOR, Auto-Open, SensorLattice LiDAR, SI=0 spatial tiling, RGB transfer & binary .ply export.
-const WASM_VER = 'p19';
+const WASM_VER = 'p20';
 importScripts('./wasm/p2m_wasm.js?v=' + WASM_VER);
 
 let wasmReady = null;
@@ -66,7 +66,8 @@ self.onmessage = async (ev) => {
 
       // openMode: 0=off, 1=--open, 2=--auto-open
       // sorMode:  0=--no-sor, 1=--auto-sor, 2=--sor
-      const ok = M._p2m_wasm_reconstruct_ex(
+      // fairMode: 0=fast, 1=Smooth FairOD, 2=Ultra Fine Detail (--detail)
+      const ok = M._p2m_wasm_reconstruct_v20(
         msg.resolution | 0,
         msg.openMode | 0,
         msg.openMult || 3.0,
@@ -74,7 +75,8 @@ self.onmessage = async (ev) => {
         (msg.sorMode !== undefined ? msg.sorMode : 1) | 0,
         fmt.code | 0,
         (msg.tileGrid || 0) | 0,
-        msg.noisePct || 0.0
+        msg.noisePct || 0.0,
+        (msg.fairMode !== undefined ? msg.fairMode : 1) | 0
       );
       const res = JSON.parse(M.UTF8ToString(M._p2m_get_json_ptr()));
       if (!ok || !res.ok) throw new Error(res.error || 'WASM reconstruction failed');

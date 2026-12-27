@@ -261,14 +261,15 @@ std::string json_escape(const std::string& s) {
 
 extern "C" {
 
-// Phase 18 extended entry point:
+// Phase 20 extended entry point:
 //   fmt_code: 0=/in.ply, 1=/in.las, 2=/in.xyz, 3=/in.bin (KITTI LiDAR), 4=/in.obj (point cloud)
 //   open_mode: 0=off, 1=--open, 2=--auto-open
 //   sor_mode:  0=--no-sor, 1=--auto-sor, 2=--sor
 //   tile_grid: 0=off, 2=2x2x1, 3=3x3x1, 4=4x4x1
-P2M_EXPORT int p2m_wasm_reconstruct_ex(int res, int open_mode, double open_mult,
-                                       int smooth_only, int sor_mode, int fmt_code,
-                                       int tile_grid, double noise_pct) {
+//   fair_mode: 0=fast (--no-fair), 1=Smooth FairOD (--smooth --fair-flips 1 --fair-iters 1), 2=Ultra Fine Detail (--detail)
+P2M_EXPORT int p2m_wasm_reconstruct_v20(int res, int open_mode, double open_mult,
+                                        int smooth_only, int sor_mode, int fmt_code,
+                                        int tile_grid, double noise_pct, int fair_mode) {
     g_json.clear();
     g_in_pts.clear();
     g_in_cols.clear();
@@ -363,6 +364,21 @@ P2M_EXPORT int p2m_wasm_reconstruct_ex(int res, int open_mode, double open_mult,
         args.push_back("--tile-res");
         args.push_back(std::to_string(std::min(res, 48)));
     }
+    if (fair_mode == 1) {
+        args.push_back("--smooth");
+        args.push_back("--fair-flips");
+        args.push_back("1");
+        args.push_back("--fair-iters");
+        args.push_back("1");
+    } else if (fair_mode >= 2) {
+        args.push_back("--detail");
+        args.push_back("--fair-flips");
+        args.push_back("2");
+        args.push_back("--fair-iters");
+        args.push_back("1");
+    } else {
+        args.push_back("--no-fair");
+    }
 
     std::vector<char*> argv;
     argv.reserve(args.size());
@@ -453,8 +469,14 @@ P2M_EXPORT int p2m_wasm_reconstruct_ex(int res, int open_mode, double open_mult,
     return 1;
 }
 
+P2M_EXPORT int p2m_wasm_reconstruct_ex(int res, int open_mode, double open_mult,
+                                       int smooth_only, int sor_mode, int fmt_code,
+                                       int tile_grid, double noise_pct) {
+    return p2m_wasm_reconstruct_v20(res, open_mode, open_mult, smooth_only, sor_mode, fmt_code, tile_grid, noise_pct, 1);
+}
+
 P2M_EXPORT int p2m_wasm_reconstruct(int res, int open_mode, double open_mult, int smooth_only) {
-    return p2m_wasm_reconstruct_ex(res, open_mode, open_mult, smooth_only, 1, 0, 0, 0.0);
+    return p2m_wasm_reconstruct_v20(res, open_mode, open_mult, smooth_only, 1, 0, 0, 0.0, 1);
 }
 
 P2M_EXPORT const char* p2m_get_json_ptr() { return g_json.c_str(); }

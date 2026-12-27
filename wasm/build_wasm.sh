@@ -14,7 +14,7 @@ em++ -O3 -std=c++20 -ffp-contract=off \
   -s MAXIMUM_MEMORY=1073741824 \
   -s TOTAL_STACK=16777216 \
   -s FORCE_FILESYSTEM=1 \
-  -s EXPORTED_FUNCTIONS='["_p2m_wasm_reconstruct","_p2m_wasm_reconstruct_ex","_p2m_get_json_ptr","_p2m_get_in_pts_ptr","_p2m_get_in_pts_cnt","_p2m_get_in_cols_ptr","_p2m_get_in_cols_cnt","_p2m_get_verts_ptr","_p2m_get_verts_cnt","_p2m_get_vcols_ptr","_p2m_get_vcols_cnt","_p2m_get_tris_ptr","_p2m_get_tris_cnt","_p2m_get_creases_ptr","_p2m_get_creases_cnt","_p2m_get_obj_ptr","_p2m_get_obj_len","_p2m_get_ply_ptr","_p2m_get_ply_len"]' \
+  -s EXPORTED_FUNCTIONS='["_p2m_wasm_reconstruct","_p2m_wasm_reconstruct_ex","_p2m_wasm_reconstruct_v20","_p2m_get_json_ptr","_p2m_get_in_pts_ptr","_p2m_get_in_pts_cnt","_p2m_get_in_cols_ptr","_p2m_get_in_cols_cnt","_p2m_get_verts_ptr","_p2m_get_verts_cnt","_p2m_get_vcols_ptr","_p2m_get_vcols_cnt","_p2m_get_tris_ptr","_p2m_get_tris_cnt","_p2m_get_creases_ptr","_p2m_get_creases_cnt","_p2m_get_obj_ptr","_p2m_get_obj_len","_p2m_get_ply_ptr","_p2m_get_ply_len"]' \
   -s EXPORTED_RUNTIME_METHODS='["FS","UTF8ToString","HEAPU8","HEAPF32","HEAPU32"]' \
   -s ENVIRONMENT='web,worker,node' \
   -o "$OUT_DIR/p2m_wasm.js"

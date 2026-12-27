@@ -23,6 +23,7 @@
 #include "p2m/open_surface.hpp"
 #include "p2m/real_world_io.hpp"
 #include "p2m/spatial_tiling.hpp"
+#include "p2m/surface_fairing.hpp"
 #include "p2m/temporal_4d.hpp"
 #include "p2m/topology_audit.hpp"
 
@@ -152,6 +153,12 @@ struct RunnerOptions {
     bool auto_open = false;
     double open_mult = 3.5;
     bool prune_dust = true;
+    // Phase 20: Ultra-Smooth & Fine-Detail Zero-Defect Curved Surface Engine (FairOD + AdaptSubdiv-OD)
+    // Opt-in on CLI (--smooth / --fair / --detail) to preserve Phase 19 256 ms warm hyper-speed default!
+    bool use_fair = false;
+    int fair_flips = 2;
+    int fair_iters = 2;
+    int subdiv_iters = 0;
 };
 
 struct SingleRunStats {
@@ -191,6 +198,7 @@ struct SingleRunStats {
     bool use_direct_gpu_sparse = false;
     bool use_legacy_sparse = false;
     bool used_curv = false;
+    p2m::SmoothFairingStats fair_stats{};
     int reported_N = 64;
     p2m::NormTransform tf{};
     bool has_normalized_mesh = false;
@@ -627,7 +635,9 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         }
 #else
         for (size_t i = 0; i < sample_pts.size(); ++i)
-            ws[i] = tree.eval_point(sample_pts[i], nrm, 0.5, false, false).w;
+            ws[i] = opt.use_od
+                ? tree.eval_point_od(sample_pts[i], nrm, alpha_use, 0.5, curv_ptr)
+                : tree.eval_point(sample_pts[i], nrm, 0.5, false, false).w;
 #endif
         double wsum = 0.0;
         for (double w : ws) wsum += w;
@@ -917,9 +927,13 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         gvals.resize(static_cast<size_t>(N1) * N1 * N1);
         for (int iz = 0; iz <= opt.grid_N; ++iz)
             for (int iy = 0; iy <= opt.grid_N; ++iy)
-                for (int ix = 0; ix <= opt.grid_N; ++ix)
-                    gvals[(static_cast<size_t>(iz) * N1 + iy) * N1 + ix] =
-                        w_iso - tree.eval_point({-1.0 + ix * h, -1.0 + iy * h, -1.0 + iz * h}, nrm, 0.5, false, false).w;
+                for (int ix = 0; ix <= opt.grid_N; ++ix) {
+                    p2m::Vec3d qp{-1.0 + ix * h, -1.0 + iy * h, -1.0 + iz * h};
+                    double wv = opt.use_od
+                        ? tree.eval_point_od(qp, nrm, disk_alpha_eff, 0.5, curv_ptr)
+                        : tree.eval_point(qp, nrm, 0.5, false, false).w;
+                    gvals[(static_cast<size_t>(iz) * N1 + iy) * N1 + ix] = w_iso - wv;
+                }
 #endif
         p2m::AnalyticPrimitiveVHO avho;
         avho.build(tree, adet.prims);
@@ -999,6 +1013,9 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         gf.tree = &tree;
         gf.normals = &nrm;
         gf.w_iso = w_iso;
+        gf.use_od = opt.use_od;
+        gf.disk_alpha = disk_alpha_eff;
+        gf.mean_curv = curv_ptr;
 
         std::vector<std::pair<p2m::Vec3d, p2m::Vec3d>> dom_pl;
         dom_pl.reserve(dom_det.size());
@@ -1168,6 +1185,103 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         }
     }
 
+    // Phase 20: Ultra-Smooth & Fine-Detail Zero-Defect Curved Surface Fairing (FairOD + AdaptSubdiv-OD)
+    // Never touches exact polyhedral B-Rep or analytic Weingarten-CSG meshes!
+    if (opt.use_fair && !is_polyhedral_cad && !is_analytic_csg && !out_st.used_brep &&
+        !out_st.used_cad_lock && !opt.cad_mode && mesh.tris.size() >= 8) {
+        const double fair_h = 2.0 / static_cast<double>(std::max(16, out_st.reported_N));
+        const double probe_eps = std::max(1e-5, std::min(0.15 * fair_h, 0.85 * mean_eps));
+
+        p2m::OdEvalFn eval_fn = [&](const std::vector<p2m::Vec3d>& qpts, std::vector<double>& out_f) {
+#ifdef P2M_HAS_CUDA
+            if (use_ctx && opt.use_od) {
+                gpu_ctx.eval_od_gwn_points(qpts, w_iso, 0.5, out_f, nullptr);
+                return;
+            }
+#endif
+            out_f.resize(qpts.size());
+            #pragma omp parallel for schedule(static) if(qpts.size() > 1024)
+            for (int64_t i = 0; i < static_cast<int64_t>(qpts.size()); ++i) {
+                double wv = opt.use_od
+                    ? tree.eval_point_od(qpts[static_cast<size_t>(i)], nrm, disk_alpha_eff, 0.5, curv_ptr)
+                    : tree.eval_point(qpts[static_cast<size_t>(i)], nrm, 0.5, false, false).w;
+                out_f[static_cast<size_t>(i)] = w_iso - wv;
+            }
+        };
+
+        p2m::OdProjectFn proj_fn = [&](const std::vector<p2m::Vec3d>& iv,
+                                       const std::vector<p2m::Vec3d>& dirs,
+                                       double max_sh,
+                                       std::vector<p2m::Vec3d>& ov) {
+#ifdef P2M_HAS_CUDA
+            if (use_ctx && opt.use_od) {
+                gpu_ctx.project_verts_od_gwn(iv, dirs, w_iso, 0.5, probe_eps, max_sh, ov, nullptr);
+                return;
+            }
+#endif
+            const size_t nv = iv.size();
+            ov = iv;
+            #pragma omp parallel for schedule(dynamic, 128) if(nv > 1024)
+            for (int64_t ii = 0; ii < static_cast<int64_t>(nv); ++ii) {
+                size_t i = static_cast<size_t>(ii);
+                const p2m::Vec3d p0 = iv[i];
+                const p2m::Vec3d d = dirs[i];
+                double dm = p2m::norm(d);
+                if (dm < 1e-8) continue;
+                p2m::Vec3d dn = d / dm;
+                auto eval_f = [&](double s) -> double {
+                    p2m::Vec3d q = p0 + dn * s;
+                    double wv = opt.use_od
+                        ? tree.eval_point_od(q, nrm, disk_alpha_eff, 0.5, curv_ptr)
+                        : tree.eval_point(q, nrm, 0.5, false, false).w;
+                    return w_iso - wv;
+                };
+                double s = 0.0;
+                double f = eval_f(0.0);
+                if (std::abs(f) < 1e-5) continue;
+                double dir_sign = (f > 0.0) ? -1.0 : 1.0;
+                double step = std::min(probe_eps, 0.25 * max_sh);
+                double s_lo = 0.0, f_lo = f;
+                double s_hi = dir_sign * step, f_hi = eval_f(s_hi);
+                if ((f_lo < 0.0) == (f_hi < 0.0)) {
+                    double s_try = dir_sign * std::min(max_sh, 4.0 * step);
+                    double f_try = eval_f(s_try);
+                    if ((f_lo < 0.0) != (f_try < 0.0)) {
+                        s_lo = s_hi; f_lo = f_hi; s_hi = s_try; f_hi = f_try;
+                    } else {
+                        if (std::abs(f_try) < std::abs(f_hi) && std::abs(f_try) < std::abs(f_lo)) s = s_try;
+                        else if (std::abs(f_hi) < std::abs(f_lo)) s = s_hi;
+                        ov[i] = p0 + dn * s;
+                        continue;
+                    }
+                }
+                for (int it = 0; it < 3; ++it) {
+                    double denom = f_lo - f_hi;
+                    double sm = (std::abs(denom) > 1e-9)
+                        ? (s_lo + (s_hi - s_lo) * std::clamp(f_lo / denom, 0.08, 0.92))
+                        : (0.5 * (s_lo + s_hi));
+                    double fm = eval_f(sm);
+                    if ((f_lo < 0.0) == (fm < 0.0)) { s_lo = sm; f_lo = fm; }
+                    else { s_hi = sm; f_hi = fm; }
+                    if (std::abs(fm) < 5e-5) break;
+                }
+                double denom = f_lo - f_hi;
+                s = (std::abs(denom) > 1e-9)
+                    ? (s_lo + (s_hi - s_lo) * std::clamp(f_lo / denom, 0.0, 1.0))
+                    : (0.5 * (s_lo + s_hi));
+                s = std::clamp(s, -max_sh, max_sh);
+                ov[i] = p0 + dn * s;
+            }
+        };
+
+        p2m::SmoothFairingOptions fopt;
+        fopt.flip_passes = (mesh.tris.size() > 800000) ? std::min(opt.fair_flips, 1) : opt.fair_flips;
+        fopt.fair_iters = (mesh.tris.size() > 800000) ? std::min(opt.fair_iters, 1) : opt.fair_iters;
+        fopt.subdiv_iters = (mesh.tris.size() > 350000) ? 0 : opt.subdiv_iters;
+        fopt.taubin_post_weight = out_st.used_qbjp ? 0.22 : 0.0;
+        p2m::fair_and_refine_smooth_surface(mesh, fair_h, eval_fn, proj_fn, fopt, &out_st.fair_stats);
+    }
+
     out_st.contour_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_cont0).count();
     if (unnormalize_output) {
         p2m::unnormalize_mesh(mesh, tf);
@@ -1243,6 +1357,12 @@ static int run_one_cli(int argc, char** argv) {
             else if (a == "--no-auto-open") opt.auto_open = false;
             else if (a == "--open-mult" && i + 1 < argc) opt.open_mult = std::stod(argv[++i]);
             else if (a == "--no-prune") opt.prune_dust = false;
+            else if (a == "--smooth" || a == "--fair") opt.use_fair = true;
+            else if (a == "--no-fair" || a == "--no-smooth") opt.use_fair = false;
+            else if (a == "--fair-iters" && i + 1 < argc) { opt.use_fair = true; opt.fair_iters = std::clamp(std::stoi(argv[++i]), 0, 5); }
+            else if (a == "--fair-flips" && i + 1 < argc) { opt.use_fair = true; opt.fair_flips = std::clamp(std::stoi(argv[++i]), 0, 4); }
+            else if (a == "--detail") { opt.use_fair = true; opt.subdiv_iters = std::max(opt.subdiv_iters, 1); }
+            else if (a == "--subdiv" && i + 1 < argc) { opt.use_fair = true; opt.subdiv_iters = std::clamp(std::stoi(argv[++i]), 0, 2); }
             else if (a == "--sor") sor_mode = 2;
             else if (a == "--auto-sor") sor_mode = 1;
             else if (a == "--no-sor") sor_mode = 0;
@@ -1396,7 +1516,7 @@ static int run_one_cli(int argc, char** argv) {
 #ifdef P2M_HAS_CUDA
             : (st.used_curv ? "QOD-GWN+" : (opt.use_od ? "OD-GWN+" : (opt.use_mls ? "MLS+" : "IsoGWN+")))))));
 #else
-            : "IsoGWN-CPU+"))));
+            : (opt.use_od ? "OD-GWN-CPU+" : "IsoGWN-CPU+"))))) ;
 #endif
         method_str = std::string(opt.use_patch ? "PatchDWG+" : "DWG+") + mode_tag + "N" + std::to_string(st.reported_N);
     }
@@ -1459,6 +1579,13 @@ static int run_one_cli(int argc, char** argv) {
               << ",\"lidar_rings\":" << lidar_st.detected_rings
               << ",\"tiles_run\":" << tile_st.tiles_run
               << ",\"tiles_total\":" << tile_st.tiles_total
+              << ",\"fair_ms\":" << std::setprecision(1) << st.fair_stats.total_ms
+              << ",\"fair_flips\":" << st.fair_stats.flipped_edges
+              << ",\"fair_subdiv\":" << st.fair_stats.subdiv_added_tris
+              << ",\"min_ang\":" << std::setprecision(2) << st.fair_stats.after_q.min_angle_deg
+              << ",\"mean_min_ang\":" << st.fair_stats.after_q.mean_min_angle_deg
+              << ",\"sliver_pct\":" << st.fair_stats.after_q.sliver_pct_15deg
+              << ",\"mean_dih\":" << st.fair_stats.after_q.mean_dihedral_deg
               << ",\"tris\":" << aud.num_tris
               << ",\"si\":" << aud.self_intersections
               << ",\"bnd_e\":" << aud.boundary_edges

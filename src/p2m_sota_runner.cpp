@@ -105,7 +105,9 @@ int main(int argc, char** argv) {
     bool use_vho = true;
     bool use_peel = true;
     bool use_brep = true;
-    bool use_jet = false;
+    bool use_jet = true;           // Phase 14: auto 2nd-order Quadric-Jet normals on smooth non-CAD clouds
+    bool use_qbjp = true;          // Phase 14 Breakthrough 1: Curvature-Debiased Quadratic Bilateral Jet Denoising
+    bool use_jet_subdiv = true;    // Phase 14 Breakthrough 2: 7-point Osculating Quadric-Jet Dipole Subdivision (sparse <=12K)
     bool use_hybrid = false;
     bool use_analytic_csg = true;  // Phase 9 Breakthrough 1: Weingarten-Spectral Planes+Cylinders+Spheres CSG-VHO
     bool use_gpu_sparse = true;    // Phase 9 Breakthrough 2: Persistent GPU Treecode + Direct Brick Kuhn-6
@@ -137,6 +139,8 @@ int main(int argc, char** argv) {
             else if (a == "--no-brep") use_brep = false;
             else if (a == "--jet") use_jet = true;
             else if (a == "--no-jet") use_jet = false;
+            else if (a == "--no-qbjp") use_qbjp = false;
+            else if (a == "--no-jet-subdiv") use_jet_subdiv = false;
             else if (a == "--hybrid") use_hybrid = true;
             else if (a == "--no-hybrid") use_hybrid = false;
             else if (a == "--analytic-csg") use_analytic_csg = true;
@@ -387,9 +391,9 @@ int main(int argc, char** argv) {
                                     have_gpu_pca ? &gpu_knn_idx : nullptr,
                                     have_gpu_pca ? 14 : 0);
         if (noise_adapted) {
-            p2m::bilateral_filter_normals(tree, nrm, 2, 16, 18.0);
-        } else if (use_jet && !cad_mode) {
-            p2m::refine_normals_quadric_jet(tree, nrm, 20);
+            p2m::bilateral_filter_normals(tree, nrm, 2, 16, 18.0,
+                                          have_gpu_pca ? &gpu_knn_idx : nullptr,
+                                          have_gpu_pca ? 14 : 0);
         }
     } else {
 #ifdef P2M_HAS_CUDA
@@ -403,7 +407,50 @@ int main(int argc, char** argv) {
 #else
         w_iso = p2m::run_dwg_jacobi_cpu(tree, nrm, 12, 0.5, 0.25, false, 0.0);
 #endif
-        p2m::bilateral_filter_normals(tree, nrm, 2, 12, 14.0);
+        p2m::bilateral_filter_normals(tree, nrm, 2, 12, 14.0,
+                                      have_gpu_pca ? &gpu_knn_idx : nullptr,
+                                      have_gpu_pca ? 14 : 0);
+    }
+
+    // Phase 14 Breakthrough 1: Scale-Invariant Normal Noise Ratio + Quadratic Bilateral Jet Projection (QBJP)
+    double noise_ratio = 0.0;
+    double disk_alpha_eff = disk_alpha;
+    bool used_qbjp = false;
+    bool used_jet_subdiv = false;
+    if (noise_adapted && use_qbjp && !cad_mode) {
+        noise_ratio = p2m::estimate_normal_noise_ratio(
+            tree, nrm, have_gpu_pca ? &gpu_knn_idx : nullptr, have_gpu_pca ? 14 : 0);
+        // Quadratic-residual noise_ratio cleanly separates genuine 3D noise (0.20-0.65)
+        // from clean high-curvature sparse shapes (<0.12, e.g. 5K armadillo)!
+        if (noise_ratio > 0.16 && pts.size() <= 120000) {
+            std::vector<p2m::Vec3d> denoised_pts;
+            const int qpasses = (noise_ratio > 0.34) ? 3 : 2;
+            const int qk = (noise_ratio > 0.34) ? 28 : 22;
+            p2m::denoise_points_quadric_bilateral(tree, nrm, denoised_pts, qpasses, qk);
+            // Rebuild Morton tree on curvature-debiased denoised points (remapping normals!)
+            p2m::MortonTreecode dtree;
+            dtree.build(denoised_pts, 16, 12);
+            std::vector<p2m::Vec3d> dnrm(denoised_pts.size());
+            for (size_t i = 0; i < denoised_pts.size(); ++i) dnrm[i] = nrm[dtree.orig_indices[i]];
+            tree = std::move(dtree);
+            nrm = std::move(dnrm);
+#ifdef P2M_HAS_CUDA
+            if (use_ctx) {
+                gpu_ctx.upload_geometry(tree);
+                std::vector<p2m::Vec3d> dummy_n;
+                std::vector<double> dummy_p;
+                gpu_ctx.compute_knn_pca_area(tree, 14, 1.05, dummy_n, dummy_p, gpu_knn_idx, nullptr);
+            } else
+#endif
+            {
+                tree.estimate_areas_and_eps(8, 1.05);
+            }
+            p2m::bilateral_filter_normals(tree, nrm, 1, 16, 18.0,
+                                          have_gpu_pca ? &gpu_knn_idx : nullptr,
+                                          have_gpu_pca ? 14 : 0);
+            disk_alpha_eff = std::clamp(disk_alpha + 3.0 * (noise_ratio - 0.14), disk_alpha, 3.2);
+            used_qbjp = true;
+        }
     }
     double patch_ms = std::max(0.0, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_patch0).count() - gpu_diff_ms);
 
@@ -411,20 +458,21 @@ int main(int argc, char** argv) {
     std::vector<double> mean_curv;
     const std::vector<double>* curv_ptr = nullptr;
     if (use_od && use_qod && !noise_adapted && !cad_mode) {
-        p2m::compute_signed_mean_curvature(tree, nrm, disk_alpha, mean_curv,
+        p2m::compute_signed_mean_curvature(tree, nrm, disk_alpha_eff, mean_curv,
                                            have_gpu_pca ? &gpu_knn_idx : nullptr,
                                            have_gpu_pca ? 14 : 0);
         curv_ptr = &mean_curv;
     }
 
-    // Global outward winding check & accurate median w_iso (using persistent GPU context!)
-    tree.update_moments(nrm);
+    // Helper lambda: Global outward winding check & Gauss-integral area self-calibration
+    auto calibrate_gwn_field = [&](double alpha_use) {
+        (void)alpha_use;
+        tree.update_moments(nrm);
 #ifdef P2M_HAS_CUDA
-    if (use_ctx) {
-        gpu_ctx.sync_normals_and_moments(tree, nrm, disk_alpha, curv_ptr);
-    }
+        if (use_ctx) {
+            gpu_ctx.sync_normals_and_moments(tree, nrm, alpha_use, curv_ptr);
+        }
 #endif
-    {
         std::vector<p2m::Vec3d> sample_pts;
         size_t step = std::max<size_t>(1, tree.points.size() / 1024);
         sample_pts.reserve(1024);
@@ -436,7 +484,7 @@ int main(int argc, char** argv) {
             if (use_ctx) {
                 gpu_ctx.eval_od_gwn_points(sample_pts, 0.0, 0.5, f0, nullptr);
             } else {
-                p2m::eval_od_gwn_points_cuda(tree, nrm, sample_pts, 0.0, 0.5, disk_alpha, f0, nullptr, curv_ptr);
+                p2m::eval_od_gwn_points_cuda(tree, nrm, sample_pts, 0.0, 0.5, alpha_use, f0, nullptr, curv_ptr);
             }
             for (size_t i = 0; i < f0.size(); ++i) ws[i] = -f0[i];
         } else {
@@ -456,53 +504,125 @@ int main(int argc, char** argv) {
             for (auto& h : mean_curv) h = -h;
             tree.update_moments(nrm);
 #ifdef P2M_HAS_CUDA
-            if (use_ctx) gpu_ctx.sync_normals_and_moments(tree, nrm, disk_alpha, curv_ptr);
+            if (use_ctx) gpu_ctx.sync_normals_and_moments(tree, nrm, alpha_use, curv_ptr);
 #endif
         }
         std::nth_element(ws.begin(), ws.begin() + static_cast<std::ptrdiff_t>(ws.size() / 2), ws.end());
         double ws_med = ws[ws.size() / 2];
-        // First-principles Gauss-integral area self-calibration:
-        // Under heavy 3D Gaussian noise, 3D kNN spacing inflates pi*eps^2 by 1.5-3x, pushing
-        // true surface winding w_med above 0.60. Rescaling areas by (0.5 / w_med) restores
-        // exact canonical [0, 1] winding scale with w_iso = 0.50 without clamping bias!
-        if (ws_med > 0.58 && ws_med < 8.0) {
+        // First-principles Gauss-integral area self-calibration
+        if (ws_med > 0.56 && ws_med < 8.0) {
             const double area_scale = 0.5 / ws_med;
             for (double& a : tree.areas) a *= area_scale;
             tree.update_moments(nrm);
 #ifdef P2M_HAS_CUDA
-            if (use_ctx) gpu_ctx.sync_normals_and_moments(tree, nrm, disk_alpha, curv_ptr);
+            if (use_ctx) gpu_ctx.sync_normals_and_moments(tree, nrm, alpha_use, curv_ptr);
 #endif
             w_iso = 0.5;
         } else {
-            w_iso = std::clamp(ws_med, 0.25, 0.58);
+            w_iso = std::clamp(ws_med, 0.25, 0.56);
         }
-    }
+    };
+    calibrate_gwn_field(disk_alpha_eff);
 
-    // 4. Plane Peeling + Phase 9 Breakthrough 1: Weingarten-Spectral Analytic Primitive Peeling
+    // 4. Plane Peeling + Weingarten-Spectral Analytic Primitive Peeling
+    //    Phase 14: Fast strided screening for massive (>80K) clouds eliminates multi-second CPU waste!
     auto t_prim0 = std::chrono::steady_clock::now();
     const double cell_h = 2.0 / static_cast<double>(grid_N);
     double plane_cov = 0.0;
-    auto dom_det = use_peel
-        ? p2m::detect_dominant_planes_peeling(tree, nrm, cell_h, &plane_cov, 0.012, 0.12)
-        : p2m::detect_dominant_planes_detailed(tree, nrm, cell_h, &plane_cov, 0.012, 0.12);
-
+    std::vector<p2m::DominantPlane> dom_det;
     p2m::AnalyticDetectionResult adet{};
-    if (use_analytic_csg && !noise_adapted && !cad_mode &&
-        (pts.size() <= 150000 || plane_cov >= 0.08)) {
-        adet = p2m::detect_analytic_primitives_weingarten(
-            tree, nrm, cell_h, dom_det,
-            have_gpu_pca ? &gpu_knn_idx : nullptr,
-            have_gpu_pca ? 14 : 0);
+    bool skip_heavy_prims = false;
+    if (!cad_mode && pts.size() > 80000) {
+        const size_t stride = std::max<size_t>(1, tree.points.size() / 32000);
+        std::vector<p2m::Vec3d> sub_p, sub_n;
+        sub_p.reserve(32000); sub_n.reserve(32000);
+        for (size_t i = 0; i < tree.points.size(); i += stride) {
+            sub_p.push_back(tree.points[i]);
+            sub_n.push_back(nrm[i]);
+        }
+        p2m::MortonTreecode ptree;
+        ptree.build(sub_p, 16, 10);
+        std::vector<p2m::Vec3d> pn_ord(sub_p.size());
+        for (size_t i = 0; i < sub_p.size(); ++i) pn_ord[i] = sub_n[ptree.orig_indices[i]];
+        double probe_cov = 0.0;
+        (void)p2m::detect_dominant_planes_detailed(ptree, pn_ord, cell_h, &probe_cov, 0.015, 0.12);
+        if (probe_cov < 0.45) {
+            plane_cov = probe_cov;
+            skip_heavy_prims = true;
+        }
+    }
+    if (!skip_heavy_prims) {
+        dom_det = use_peel
+            ? p2m::detect_dominant_planes_peeling(tree, nrm, cell_h, &plane_cov, 0.012, 0.12)
+            : p2m::detect_dominant_planes_detailed(tree, nrm, cell_h, &plane_cov, 0.012, 0.12);
+        if (use_analytic_csg && !noise_adapted && !cad_mode &&
+            (pts.size() <= 150000 || plane_cov >= 0.08)) {
+            adet = p2m::detect_analytic_primitives_weingarten(
+                tree, nrm, cell_h, dom_det,
+                have_gpu_pca ? &gpu_knn_idx : nullptr,
+                have_gpu_pca ? 14 : 0);
+        }
     }
     double prim_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_prim0).count();
 
+    double curved_cov = 0.0;
+    if (!adet.prims.empty() && !tree.points.empty()) {
+        size_t curved_inliers = 0;
+        for (const auto& ap : adet.prims) {
+            if (ap.kind != p2m::PrimKind::Plane) curved_inliers += ap.inliers.size();
+        }
+        curved_cov = static_cast<double>(curved_inliers) / static_cast<double>(tree.points.size());
+    }
     const bool is_analytic_csg = use_analytic_csg && !cad_mode &&
                                  (adet.num_cylinders + adet.num_spheres >= 1) &&
+                                 (curved_cov >= 0.05) && (plane_cov < 0.95) &&
                                  (adet.total_coverage >= 0.78);
     const bool is_polyhedral_cad = (!is_analytic_csg) &&
                                    (cad_mode || (dom_det.size() >= 3 && plane_cov >= 0.78));
     const bool is_hybrid_cad_organic = (!is_analytic_csg && !is_polyhedral_cad) && use_hybrid &&
                                        (!dom_det.empty()) && (plane_cov >= 0.15);
+
+    // Phase 14 Breakthroughs 2 & 3:
+    //   - Clean smooth non-CAD clouds: 2nd-order Quadric-Jet normal refinement (eliminates PCA curvature bias -> higher NC!)
+    //   - Clean ultra-sparse smooth clouds (N <= 12K, !used_qbjp): 7-Point Osculating Quadric-Jet Dipole Subdivision (JetSubdiv-OD!)
+    if (!used_qbjp && !is_polyhedral_cad && !is_analytic_csg && !is_hybrid_cad_organic) {
+        if (use_jet_subdiv && tree.points.size() <= 12000 && tree.points.size() >= 64) {
+            std::vector<p2m::Vec3d> s_pts, s_nrm;
+            std::vector<double> s_areas, s_eps;
+            p2m::subdivide_sparse_quadric_dipoles(tree, nrm, s_pts, s_nrm, s_areas, s_eps, 18);
+            if (s_pts.size() > tree.points.size()) {
+                p2m::MortonTreecode stree;
+                stree.build(s_pts, 16, 12);
+                const size_t SN = stree.points.size();
+                stree.areas.resize(SN);
+                stree.eps.resize(SN);
+                std::vector<p2m::Vec3d> snrm(SN);
+                for (size_t i = 0; i < SN; ++i) {
+                    uint32_t oi = stree.orig_indices[i];
+                    stree.areas[i] = s_areas[oi];
+                    stree.eps[i] = s_eps[oi];
+                    snrm[i] = s_nrm[oi];
+                }
+                tree = std::move(stree);
+                nrm = std::move(snrm);
+                // Area was split 7-way -> sqrt(a_m/pi) shrinks by 1/sqrt(7)=0.378;
+                // disk_alpha_eff = 3.6 restores exact 2.0x sub-dipole overlap so sparse gaps seal smoothly!
+                disk_alpha_eff = std::max(disk_alpha_eff, 3.6);
+#ifdef P2M_HAS_CUDA
+                if (use_ctx) {
+                    gpu_ctx.upload_geometry(tree);
+                }
+#endif
+                calibrate_gwn_field(disk_alpha_eff);
+                used_jet_subdiv = true;
+            }
+        } else if (use_jet && !noise_adapted && tree.points.size() <= 150000) {
+            p2m::refine_normals_quadric_jet(tree, nrm, 20,
+                                            have_gpu_pca ? &gpu_knn_idx : nullptr,
+                                            have_gpu_pca ? 14 : 0);
+            calibrate_gwn_field(disk_alpha_eff);
+        }
+    }
     const bool use_direct_gpu_sparse =
 #ifdef P2M_HAS_CUDA
         use_ctx && use_gpu_sparse && use_od && !use_mls &&
@@ -558,7 +678,7 @@ int main(int argc, char** argv) {
         std::vector<double> cvals;
         double t_cg = 0.0, t_fg = 0.0;
         if (use_od) {
-            p2m::eval_od_gwn_grid_cuda(tree, nrm, Nc, 1.0, w_iso, 0.5, disk_alpha, cvals, &t_cg, curv_ptr);
+            p2m::eval_od_gwn_grid_cuda(tree, nrm, Nc, 1.0, w_iso, 0.5, disk_alpha_eff, cvals, &t_cg, curv_ptr);
         } else {
             p2m::eval_gwn_grid_cuda(tree, nrm, Nc, 1.0, w_iso, 0.5, cvals, &t_cg, true);
         }
@@ -624,7 +744,7 @@ int main(int argc, char** argv) {
         sparse_corners = query_pts.size();
         std::vector<double> fvals;
         if (use_od) {
-            p2m::eval_od_gwn_points_cuda(tree, nrm, query_pts, w_iso, 0.5, disk_alpha, fvals, &t_fg, curv_ptr);
+            p2m::eval_od_gwn_points_cuda(tree, nrm, query_pts, w_iso, 0.5, disk_alpha_eff, fvals, &t_fg, curv_ptr);
         } else {
             p2m::eval_gwn_points_cuda(tree, nrm, query_pts, w_iso, 0.5, fvals, &t_fg);
         }
@@ -663,7 +783,7 @@ int main(int argc, char** argv) {
             for (int d = 0; d < 7; ++d) try_edge(cid[DIAGS[d][0]], cid[DIAGS[d][1]]);
         }
         if (use_od) {
-            p2m::bisect_od_gwn_edges_cuda(tree, nrm, w_iso, 0.5, disk_alpha, ea, eb, efa, et, &gpu_edge_ms, curv_ptr);
+            p2m::bisect_od_gwn_edges_cuda(tree, nrm, w_iso, 0.5, disk_alpha_eff, ea, eb, efa, et, &gpu_edge_ms, curv_ptr);
         } else {
             p2m::bisect_gwn_edges_cuda(tree, nrm, w_iso, 0.5, ea, eb, efa, et, &gpu_edge_ms);
         }
@@ -687,7 +807,7 @@ int main(int argc, char** argv) {
         if (use_ctx) {
             gpu_ctx.eval_od_gwn_grid(grid_N, 1.0, w_iso, 0.5, gvals, &gpu_grid_ms);
         } else {
-            p2m::eval_od_gwn_grid_cuda(tree, nrm, grid_N, 1.0, w_iso, 0.5, disk_alpha, gvals, &gpu_grid_ms, curv_ptr);
+            p2m::eval_od_gwn_grid_cuda(tree, nrm, grid_N, 1.0, w_iso, 0.5, disk_alpha_eff, gvals, &gpu_grid_ms, curv_ptr);
         }
 #else
         const int N1 = grid_N + 1;
@@ -731,7 +851,7 @@ int main(int argc, char** argv) {
             if (use_ctx) {
                 gpu_ctx.eval_od_gwn_grid(grid_N, 1.0, w_iso, 0.5, gvals, &gpu_grid_ms);
             } else {
-                p2m::eval_od_gwn_grid_cuda(tree, nrm, grid_N, 1.0, w_iso, 0.5, disk_alpha, gvals, &gpu_grid_ms, curv_ptr);
+                p2m::eval_od_gwn_grid_cuda(tree, nrm, grid_N, 1.0, w_iso, 0.5, disk_alpha_eff, gvals, &gpu_grid_ms, curv_ptr);
             }
             std::vector<uint64_t> ekeys;
             std::vector<p2m::Vec3d> ea, eb;
@@ -740,7 +860,7 @@ int main(int argc, char** argv) {
             if (use_ctx) {
                 gpu_ctx.bisect_od_gwn_edges(w_iso, 0.5, ea, eb, efa, et, &gpu_edge_ms);
             } else {
-                p2m::bisect_od_gwn_edges_cuda(tree, nrm, w_iso, 0.5, disk_alpha, ea, eb, efa, et, &gpu_edge_ms, curv_ptr);
+                p2m::bisect_od_gwn_edges_cuda(tree, nrm, w_iso, 0.5, disk_alpha_eff, ea, eb, efa, et, &gpu_edge_ms, curv_ptr);
             }
             edge_t_map.reserve(ekeys.size() * 2);
             for (size_t i = 0; i < ekeys.size(); ++i) edge_t_map.emplace(ekeys[i], et[i]);
@@ -846,6 +966,9 @@ int main(int argc, char** argv) {
         mesh = p2m::extract_octbsp_contouring(gf, bo, &st);
 
         if (used_cad_lock && use_brep) {
+            if (prune_dust && !open_mode && mesh.tris.size() > 64) {
+                p2m::prune_tiny_closed_components(mesh, 0.002, 0.005);
+            }
             p2m::TriMesh collapsed = p2m::collapse_coplanar_halfedge_mesh(mesh, 1e-4, 4e-3);
             auto caud = p2m::audit_mesh_exact(collapsed);
             if (caud.self_intersections == 0 && caud.boundary_edges == 0 &&
@@ -890,13 +1013,20 @@ int main(int argc, char** argv) {
     }
 
     size_t pruned_dust_tris = 0;
-    if (prune_dust && !open_mode && mesh.tris.size() > 64) {
+    if (prune_dust && !open_mode && mesh.tris.size() > 16) {
         pruned_dust_tris = p2m::prune_tiny_closed_components(mesh, 0.002, 0.005);
     }
     size_t open_trimmed_tris = 0;
     if (open_mode && !mesh.tris.empty()) {
         double max_supp = std::max(open_mult * mean_eps, 1.5 * cell_h);
-        mesh = p2m::trim_open_surface_balloons(mesh, tree, max_supp, &open_trimmed_tris);
+#ifdef P2M_HAS_CUDA
+        if (use_ctx) {
+            mesh = gpu_ctx.trim_open_surface_balloons(mesh, max_supp, &open_trimmed_tris);
+        } else
+#endif
+        {
+            mesh = p2m::trim_open_surface_balloons(mesh, tree, max_supp, &open_trimmed_tris);
+        }
     }
 
     double contour_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_cont0).count();
@@ -956,6 +1086,10 @@ int main(int argc, char** argv) {
               << ",\"med_plan\":" << med_planarity
               << ",\"w_iso\":" << w_iso
               << ",\"mean_eps\":" << mean_eps
+              << ",\"noise_ratio\":" << noise_ratio
+              << ",\"disk_alpha_eff\":" << disk_alpha_eff
+              << ",\"used_qbjp\":" << (used_qbjp ? "true" : "false")
+              << ",\"used_jet_subdiv\":" << (used_jet_subdiv ? "true" : "false")
               << ",\"pruned_dust\":" << pruned_dust_tris
               << ",\"open_trimmed\":" << open_trimmed_tris
               << ",\"analytic_csg\":" << (used_analytic_csg ? "true" : "false")

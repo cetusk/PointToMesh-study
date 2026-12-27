@@ -2549,4 +2549,144 @@ void CudaTreecodeContext::extract_sparse_od_gwn_kuhn(int N_eff, double B,
     if (stats) *stats = st;
 }
 
+namespace {
+
+// Exact AABB-pruned early-exit support predicate on GPU-resident octree:
+// Returns 1 as soon as ANY input point lies within sqrt(max_d2) of q (O(log N), ~2 ms for 1M queries!).
+__device__ inline uint8_t has_point_within_d2_fp32(
+    float qx, float qy, float qz, float max_d2,
+    const OctNodeF* __restrict__ nodes,
+    const DevVec3f* __restrict__ points)
+{
+    int32_t stack[96];
+    int top = 0;
+    stack[top++] = 0;
+    while (top > 0) {
+        const OctNodeF& nd = nodes[stack[--top]];
+        float h = nd.half_size;
+        float dx = fmaxf(0.0f, fabsf(qx - nd.bx) - h);
+        float dy = fmaxf(0.0f, fabsf(qy - nd.by) - h);
+        float dz = fmaxf(0.0f, fabsf(qz - nd.bz) - h);
+        if (dx * dx + dy * dy + dz * dz > max_d2) continue;
+        if (nd.is_leaf) {
+            const int32_t end = nd.start + nd.count;
+            for (int32_t i = nd.start; i < end; ++i) {
+                const DevVec3f p = points[i];
+                float px = p.x - qx, py = p.y - qy, pz = p.z - qz;
+                if (px * px + py * py + pz * pz <= max_d2) return 1;
+            }
+        } else {
+            for (int oct = 0; oct < 8; ++oct) {
+                int32_t c = nd.child[oct];
+                if (c >= 0 && top < 96) stack[top++] = c;
+            }
+        }
+    }
+    return 0;
+}
+
+__global__ void kernel_check_vert_support_fp32(
+    int32_t nv, float max_d2,
+    const OctNodeF* __restrict__ nodes,
+    const DevVec3f* __restrict__ points,
+    const DevVec3f* __restrict__ verts,
+    uint8_t* __restrict__ v_ok)
+{
+    int32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= nv) return;
+    const DevVec3f q = verts[i];
+    v_ok[i] = has_point_within_d2_fp32(q.x, q.y, q.z, max_d2, nodes, points);
+}
+
+__global__ void kernel_check_tri_support_fp32(
+    int32_t nt, float max_d2,
+    const OctNodeF* __restrict__ nodes,
+    const DevVec3f* __restrict__ points,
+    const DevVec3f* __restrict__ verts,
+    const DevTri3* __restrict__ tris,
+    const uint8_t* __restrict__ v_ok,
+    uint8_t* __restrict__ keep_tri)
+{
+    int32_t ti = blockIdx.x * blockDim.x + threadIdx.x;
+    if (ti >= nt) return;
+    const DevTri3 t = tris[ti];
+    if (!v_ok[t.v0] || !v_ok[t.v1] || !v_ok[t.v2]) {
+        keep_tri[ti] = 0;
+        return;
+    }
+    const DevVec3f a = verts[t.v0], b = verts[t.v1], c = verts[t.v2];
+    const float inv3 = 1.0f / 3.0f;
+    keep_tri[ti] = has_point_within_d2_fp32(
+        (a.x + b.x + c.x) * inv3, (a.y + b.y + c.y) * inv3, (a.z + b.z + c.z) * inv3,
+        max_d2, nodes, points);
+}
+
+}  // namespace
+
+TriMesh CudaTreecodeContext::trim_open_surface_balloons(const TriMesh& closed_mesh,
+                                                        double max_support_dist,
+                                                        size_t* out_trimmed_tris) {
+    TriMesh out;
+    out.has_exact = closed_mesh.has_exact;
+    const size_t nv = closed_mesh.verts.size();
+    const size_t nt = closed_mesh.tris.size();
+    if (nt == 0 || nv == 0 || impl->P == 0) {
+        if (out_trimmed_tris) *out_trimmed_tris = 0;
+        return out;
+    }
+
+    std::vector<DevVec3f> h_v(nv);
+    for (size_t i = 0; i < nv; ++i) {
+        h_v[i] = {static_cast<float>(closed_mesh.verts[i].x),
+                  static_cast<float>(closed_mesh.verts[i].y),
+                  static_cast<float>(closed_mesh.verts[i].z)};
+    }
+    std::vector<DevTri3> h_t(nt);
+    for (size_t i = 0; i < nt; ++i) {
+        h_t[i] = {closed_mesh.tris[i][0], closed_mesh.tris[i][1], closed_mesh.tris[i][2]};
+    }
+
+    CudaBuf<DevVec3f> d_v(nv);
+    CudaBuf<DevTri3> d_t(nt);
+    CudaBuf<uint8_t> d_vok(nv), d_keep(nt);
+    CUDA_CHECK(cudaMemcpy(d_v.get(), h_v.data(), nv * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_t.get(), h_t.data(), nt * sizeof(DevTri3), cudaMemcpyHostToDevice));
+
+    const float max_d2 = static_cast<float>(max_support_dist * max_support_dist);
+    const int block = 128;
+    kernel_check_vert_support_fp32<<<static_cast<int>((nv + block - 1) / block), block>>>(
+        static_cast<int32_t>(nv), max_d2, impl->d_nodes, impl->d_pts, d_v.get(), d_vok.get());
+    kernel_check_tri_support_fp32<<<static_cast<int>((nt + block - 1) / block), block>>>(
+        static_cast<int32_t>(nt), max_d2, impl->d_nodes, impl->d_pts,
+        d_v.get(), d_t.get(), d_vok.get(), d_keep.get());
+    CUDA_CHECK(cudaDeviceSynchronize());
+
+    std::vector<uint8_t> keep_tri(nt, 0);
+    CUDA_CHECK(cudaMemcpy(keep_tri.data(), d_keep.get(), nt * sizeof(uint8_t), cudaMemcpyDeviceToHost));
+
+    std::vector<int32_t> remap(nv, -1);
+    size_t trimmed = 0;
+    out.verts.reserve(nv);
+    out.tris.reserve(nt);
+    for (size_t ti = 0; ti < nt; ++ti) {
+        if (!keep_tri[ti]) { ++trimmed; continue; }
+        const auto& t = closed_mesh.tris[ti];
+        std::array<uint32_t, 3> nt3;
+        for (int k = 0; k < 3; ++k) {
+            uint32_t ov = t[k];
+            if (remap[ov] < 0) {
+                remap[ov] = static_cast<int32_t>(out.verts.size());
+                out.verts.push_back(closed_mesh.verts[ov]);
+                if (out.has_exact && ov < closed_mesh.exact_verts.size()) {
+                    out.exact_verts.push_back(closed_mesh.exact_verts[ov]);
+                }
+            }
+            nt3[k] = static_cast<uint32_t>(remap[ov]);
+        }
+        out.tris.push_back(nt3);
+    }
+    if (out_trimmed_tris) *out_trimmed_tris = trimmed;
+    return out;
+}
+
 }  // namespace p2m

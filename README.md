@@ -104,6 +104,25 @@ python3 python/eval_metrics.py --dir bench_phase2
 
 ---
 
+## ローカル 3D インタラクティブデモ（WebGL2 Live Studio）
+
+ブラウザ上で無向点群と再構成メッシュを並べて比較し、リアルタイムで再構成時間・検出プリミティブ・厳密 `FixedInt` 位相監査（`SI / BndE / NME / Deg / χ / Watertight`）・鋭利稜線ハイライト・ノイズ注入耐性・開曲面トリミング（`--open`）・任意 `.ply/.xyz/.obj` ドラッグ＆ドロップを確認できるゼロ依存 WebGL2 デモを同梱しています（外部 JS CDN・Web フレームワーク不要、Python 3 標準ライブラリ + NumPy のみ）。
+
+```bash
+# 1. ネイティブバイナリをビルド（Linux/WSL は cmake、Windows は zig c++ でも可）
+cmake -S . -B build_local -DCMAKE_BUILD_TYPE=Release
+cmake --build build_local -j --target p2m_sota_runner p2m_audit_obj
+
+# Windows (zig c++ 使用時):
+zig c++ -std=c++20 -O3 -ffp-contract=off -Iinclude src/p2m_sota_runner.cpp -o build_local/p2m_sota_runner.exe
+zig c++ -std=c++20 -O3 -ffp-contract=off -Iinclude src/p2m_audit_obj.cpp -o build_local/p2m_audit_obj.exe
+
+# 2. ローカルデモサーバーを起動してブラウザで http://127.0.0.1:8765 を開く
+python demo/server.py
+```
+
+---
+
 ## ライセンス・実装原則
 
 - 本リポジトリのライセンスは `PCC-study` と同じく **Apache License 2.0** とし、外部依存ゼロの純粋な研究・実装基盤を維持する。

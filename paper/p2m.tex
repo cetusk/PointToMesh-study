@@ -4,6 +4,7 @@
 \usepackage[utf8]{inputenc}
 \usepackage{lmodern}
 \usepackage{booktabs}
+\usepackage{array}
 \usepackage{multirow}
 \usepackage{amsmath}
 \usepackage{amssymb}
@@ -206,10 +207,8 @@ A closed triangle mesh $\mathcal{M} = (V, F)$ is an \emph{exact zero-defect
 manifold} if, under exact integer geometric predicates on quantised vertex
 coordinates, it satisfies all four conditions simultaneously:
 \begin{equation}
-\mathrm{SI}(\mathcal{M}) = 0,\quad
-\mathrm{BndE}(\mathcal{M}) = 0,\quad
-\mathrm{NME}(\mathcal{M}) = 0,\quad
-\mathrm{Deg}(\mathcal{M}) = 0
+\mathrm{SI}(\mathcal{M}) = \mathrm{BndE}(\mathcal{M}) =
+\mathrm{NME}(\mathcal{M}) = \mathrm{Deg}(\mathcal{M}) = 0
 \label{eq:zerodefect}
 \end{equation}
 where $\mathrm{SI}$ is the count of non-adjacent intersecting triangle pairs
@@ -234,8 +233,8 @@ baseline.
 
 Figure~\ref{fig:pipeline} summarises the unified pipeline. A single binary
 invocation (\texttt{p2m\_sota\_runner}) runs on every input with no shape-class
-flag; only open partial laser scans pass an explicit \texttt{--open} option
-(\S\ref{sec:open}).
+flag; only open partial laser scans pass an explicit \texttt{-{}-open} option
+(\S\ref{sec:cad}).
 
 \begin{figure*}[t]\centering
 \begin{tikzpicture}[
@@ -244,8 +243,8 @@ flag; only open partial laser scans pass an explicit \texttt{--open} option
               font=\scriptsize,align=center,fill=gray!6},
   gate/.style={draw,rounded corners=2pt,minimum height=8.5mm,inner sep=4pt,
                font=\scriptsize,align=center,fill=blue!6},
-  out/.style={draw,thick,rounded corners=2pt,minimum height=8.5mm,inner sep=4pt,
-              font=\scriptsize\bfseries,align=center,fill=green!6},
+  outbox/.style={draw,thick,rounded corners=2pt,minimum height=8.5mm,inner sep=4pt,
+                 font=\scriptsize\bfseries,align=center,fill=green!6},
   arr/.style={-{Stealth[length=2mm]},thick}
 ]
 \node[box] (in) {Raw XYZ\\$P=\{\mathbf{p}_i\}_{i=1}^{N}$};
@@ -260,7 +259,7 @@ flag; only open partial laser scans pass an explicit \texttt{--open} option
 \node[box,below right=3.5mm and 7mm of disp,text width=40mm] (smooth)
   {\textbf{Organic / Noisy / 1M-Pt}\\Gauss-Calibrated \texttt{OD-GWN} +\\GPU Brick-Frontier Kuhn-6};
 
-\node[out,right=6.5mm of wcsg,text width=26mm] (mesh)
+\node[outbox,right=6.5mm of wcsg,text width=26mm] (mesh)
   {Exact Manifold\\$\mathrm{SI}=\mathrm{BndE}=0$\\$\mathrm{NME}=\mathrm{Deg}=0$};
 
 \draw[arr] (in) -- (pca);
@@ -345,10 +344,10 @@ of radius $R_j = \alpha\sqrt{a_j/\pi}$ ($\alpha=2.0$) in the tangent plane of
 point $(\mathbf{p}_j, \mathbf{n}_j, a_j)$. Writing local cylindrical
 coordinates $z = \langle \mathbf{x}-\mathbf{p}_j, \mathbf{n}_j\rangle$ and
 $\rho = \lVert (\mathbf{x}-\mathbf{p}_j) - z\mathbf{n}_j\rVert$, define
-\begin{equation}
-u = \frac{\sqrt{z^2+(\rho+R_j)^2}+\sqrt{z^2+(\rho-R_j)^2}}{2},\quad
-t = \sqrt{\max(0, u^2 - R_j^2)},
-\end{equation}
+\begin{align}
+u &= \tfrac{1}{2}\Bigl(\sqrt{z^2+(\rho+R_j)^2}+\sqrt{z^2+(\rho-R_j)^2}\Bigr), \\
+t &= \sqrt{\max(0, u^2 - R_j^2)},
+\end{align}
 $\tilde{t}=t/R_j$, and $\eta = z / \sqrt{t^2 + (0.08 R_j)^2}$. The leaf
 contribution is
 \begin{equation}
@@ -374,7 +373,7 @@ the input samples, $w_{\mathrm{med}} = \operatorname{median}_i W(\mathbf{p}_i)$,
 drifts well above $0.5$. Clamping the isovalue $w_{\mathrm{iso}}$ below
 $w_{\mathrm{med}}$ shifts the extracted zero set outward and balloons the mesh.
 
-\begin{proposition}[Gauss-integral area self-calibration]\label{prop:gauss}
+\begin{proposition}[Gauss area calibration]\label{prop:gauss}
 For a closed oriented surface, $W(\mathbf{x})$ is linear in $\{a_j\}$ and takes
 the canonical value $\frac{1}{2}$ on the surface. Whenever
 $w_{\mathrm{med}} > 0.58$, rescaling
@@ -437,7 +436,7 @@ Each cell is split into the canonical six Kuhn tetrahedra sharing the main
 diagonal $+\mathbf{e}_{xyz}$, whose shared face diagonals match identically
 across adjacent cells.
 
-\begin{proposition}[Zero self-intersection and strict 2-manifoldness]\label{prop:kuhn}
+\begin{proposition}[Exact 2-manifoldness]\label{prop:kuhn}
 Within every Kuhn tetrahedron, each sign-change configuration emits either one
 triangle or a convex planar quad split along an interior diagonal whose
 vertices lie strictly in the interior of distinct tetrahedron edges
@@ -506,7 +505,7 @@ edge collapse verified by the exact topological audit gate.
 
 \paragraph{Open partial scans.}\label{sec:open}
 For partial laser scans that are genuinely open (such as an eagle scanned
-without its underside), passing \texttt{--open} invokes an OpenMP-parallel
+without its underside), passing \texttt{-{}-open} invokes an OpenMP-parallel
 balloon trimmer (\texttt{trim\_open\_surface\_balloons}) after closed GPU
 extraction, removing triangles whose distance to the input cloud exceeds an
 adaptive local spacing multiple while strictly preserving
@@ -520,7 +519,7 @@ All GPU methods --- Ours, \texttt{WNNC} (SIGGRAPH Asia 2024 \cite{wnnc}) and
 exact same Google Colab Tesla T4 GPU ($15$\,GB VRAM, SM 7.5, CUDA 13.0) paired
 with an Intel Xeon 2-core CPU ($2.00$\,GHz, Ubuntu 24.04). CPU baselines
 (Open3D 0.20.0 \cite{open3d} and PCL 1.14.0 \cite{pcl}) ran on the same host.
-Ours is compiled with \texttt{-O3 -std=c++20 --fmad=false} and OpenMP.
+Ours is compiled with \texttt{-O3 -std=c++20 -{}-fmad=false} and OpenMP.
 
 \paragraph{Benchmark corpus (23 shapes, 4 tracks).}
 Table~\ref{tab:corpus} lists the four tracks. Track~A comprises seven widely
@@ -536,13 +535,13 @@ Track~D tests large-scale reconstruction on $1{,}000{,}000$ unoriented points
 (\texttt{armadillo\_1M}) and a real open laser scan of $796{,}825$ points
 (\texttt{eagle\_real\_scan}).
 
-\begin{table}[t]\centering\small
+\begin{table}[t]\centering\footnotesize
 \caption{The 23-shape benchmark corpus across four tracks}
 \label{tab:corpus}
-\setlength{\tabcolsep}{4pt}
-\begin{tabular}{@{}l r l l@{}}
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{@{}l r l >{\raggedright\arraybackslash}p{3.8cm}@{}}
 \toprule
-Track & Shapes & Points & Composition \\
+Track & \# & Points & Composition \\
 \midrule
 A: Organic & 7 & $35\text{K}$--$50\text{K}$ & Bunny, Armadillo, Knot, Fertility ($g{=}4$), Cow, Bumpy, Cheburashka \\
 B: CAD/CSG & 9 & $20\text{K}$--$40\text{K}$ & Fandisk, Cube, L-Bracket, ThinPlate ($20{:}1$), Wedge ($20^{\circ}$), 4 CSG \\
@@ -576,10 +575,10 @@ normal consistency $\mathrm{NC}$.
 
 \subsection{Main 21-shape comparison (Tracks A--C)}
 
-\begin{table*}[t]\centering\small
+\begin{table*}[t]\centering\footnotesize
 \caption{Eight-method comparison across all 21 shapes in Tracks~A--C (organic,
 CAD/CSG and sparse/noisy stress). Every method takes raw unoriented XYZ points
-and is audited by the same exact \texttt{orient3d\_exact} engine. Zero-Defect
+and is audited by the same exact \texttt{orient3d\_exact} engine. ZD (Zero-Defect)
 means $\mathrm{SI}=\mathrm{BndE}=\mathrm{NME}=\mathrm{Deg}=0$. $\mathrm{CD}$
 and $\mathrm{ECD}$ are in $10^{-3}\times$ bounding-box diagonal.
 $^{\dagger}$\texttt{WNNC+SPSR} excludes Python/PyTorch cold start (median GPU
@@ -587,20 +586,20 @@ orientation $3.84$\,s + oriented-only \texttt{SPSR} $2.69$\,s).
 $^{\ddagger}$\texttt{DWG\_CUDA} is evaluated after generous GT bounding-box
 alignment and vertex welding}
 \label{tab:main_21shape}
-\setlength{\tabcolsep}{4.2pt}
+\setlength{\tabcolsep}{3.6pt}
 \begin{tabular}{@{}l l r r r r r r r r r@{}}
 \toprule
-Method & Hardware & $\mathrm{SI}=0$ & WT & Zero-Defect & Med.\ Time & Mean Time & Mean CD $\downarrow$ & CAD ECD $\downarrow$ & F1@0.5\% $\uparrow$ & Mean NC $\uparrow$ \\
+Method & HW & $\mathrm{SI}{=}0$ & WT & ZD & Med.\ t & Mean t & Mean CD$\downarrow$ & CAD ECD$\downarrow$ & F1@.5$\uparrow$ & NC$\uparrow$ \\
 \midrule
-Open3D BPA & CPU (2c) & \textbf{21/21} & 0/21 & 0/21 & 3.21\,s & 19.60\,s & 3.343 & 4.053 & 83.35\% & 0.9325 \\
-PCL GP3 & CPU (2c) & 0/21 & 0/21 & 0/21 & 1.29\,s & 1.19\,s & 3.433 & 44.791 & 81.07\% & 0.9110 \\
-PCL MCHoppe ($64^3$) & CPU (2c) & 0/21 & 0/21 & 0/21 & 3.69\,s & 20.34\,s & 8.730 & 8.188 & 76.57\% & 0.8924 \\
-Open3D SPSR ($d=8$) & CPU (2c) & 4/21 & 17/21 & 4/21 & 6.41\,s & 21.94\,s & 5.894 & 11.306 & 82.70\% & 0.9383 \\
-PCL Poisson ($d=8$) & CPU (2c) & 19/21 & 11/21 & 10/21 & 7.45\,s & 22.70\,s & 6.100 & 10.551 & 82.46\% & 0.9447 \\
+Open3D BPA & CPU & \textbf{21/21} & 0/21 & 0/21 & 3.21\,s & 19.60\,s & 3.343 & 4.053 & 83.35\% & 0.9325 \\
+PCL GP3 & CPU & 0/21 & 0/21 & 0/21 & 1.29\,s & 1.19\,s & 3.433 & 44.791 & 81.07\% & 0.9110 \\
+PCL MCHoppe ($64^3$) & CPU & 0/21 & 0/21 & 0/21 & 3.69\,s & 20.34\,s & 8.730 & 8.188 & 76.57\% & 0.8924 \\
+Open3D SPSR ($d{=}8$) & CPU & 4/21 & 17/21 & 4/21 & 6.41\,s & 21.94\,s & 5.894 & 11.306 & 82.70\% & 0.9383 \\
+PCL Poisson ($d{=}8$) & CPU & 19/21 & 11/21 & 10/21 & 7.45\,s & 22.70\,s & 6.100 & 10.551 & 82.46\% & 0.9447 \\
 \midrule
-DWG\_CUDA (SIG'25)$^{\ddagger}$ & T4 GPU & 0/21 & 0/21 & 0/21 & 3.40\,s & 3.28\,s & 6.685 & 43.935 & 64.09\% & 0.8771 \\
-WNNC (SA'24) + SPSR$^{\dagger}$ & T4 GPU & 4/21 & \textbf{21/21} & 4/21 & 6.50\,s & 6.51\,s & 3.340 & 8.006 & 85.92\% & 0.9529 \\
-\textbf{Ours (Unified)} & \textbf{T4 GPU} & \textbf{21/21} & \textbf{21/21} & \textbf{21/21} & \textbf{0.56\,s} & \textbf{0.81\,s} & \textbf{3.135} & \textbf{2.928} & \textbf{87.80\%} & \textbf{0.9562} \\
+DWG\_CUDA (SIG'25)$^{\ddagger}$ & T4 & 0/21 & 0/21 & 0/21 & 3.40\,s & 3.28\,s & 6.685 & 43.935 & 64.09\% & 0.8771 \\
+WNNC (SA'24) + SPSR$^{\dagger}$ & T4 & 4/21 & \textbf{21/21} & 4/21 & 6.50\,s & 6.51\,s & 3.340 & 8.006 & 85.92\% & 0.9529 \\
+\textbf{Ours (Unified)} & \textbf{T4} & \textbf{21/21} & \textbf{21/21} & \textbf{21/21} & \textbf{0.56\,s} & \textbf{0.81\,s} & \textbf{3.135} & \textbf{2.928} & \textbf{87.80\%} & \textbf{0.9562} \\
 \bottomrule
 \end{tabular}
 \end{table*}
@@ -631,27 +630,26 @@ all eight methods in Mean CD ($3.135$), CAD Mean ECD ($2.928$), F1@0.5\%
   xmode=log,
   xlabel={Median runtime across 21 shapes [s] (log scale)},
   ylabel={Mean CD [$\times 10^{-3}$]},
-  xmin=0.4,xmax=11,ymin=2.5,ymax=9.5,
+  xmin=0.4,xmax=16,ymin=2.2,ymax=9.6,
   grid=both,grid style={gray!18},
-  tick align=outside,
-  clip=false
+  tick align=outside
 ]
 \addplot[only marks,mark=*,mark size=2.8,blue!75!black] coordinates {(0.559,3.135)};
-\node[anchor=west,font=\scriptsize\bfseries,blue!75!black] at (axis cs:0.62,3.135) {Ours (21/21)};
+\node[anchor=north west,font=\scriptsize\bfseries,blue!75!black] at (axis cs:0.52,2.98) {Ours (21/21)};
 
 \addplot[only marks,mark=square*,mark size=2.3,orange!85!black] coordinates {(6.502,3.340)};
-\node[anchor=south east,font=\scriptsize,orange!80!black] at (axis cs:6.3,3.55) {WNNC+SPSR (4/21)};
+\node[anchor=south,font=\scriptsize,orange!80!black] at (axis cs:6.0,3.62) {WNNC+SPSR (4/21)};
 
 \addplot[only marks,mark=triangle*,mark size=2.6,red!75!black] coordinates {(3.399,6.685)};
-\node[anchor=west,font=\scriptsize,red!75!black] at (axis cs:3.65,6.685) {DWG (0/21)};
+\node[anchor=east,font=\scriptsize,red!75!black] at (axis cs:3.05,6.685) {DWG (0/21)};
 
 \addplot[only marks,mark=o,mark size=2.2,gray!75!black] coordinates
   {(1.295,3.433)(3.207,3.343)(3.695,8.730)(6.412,5.894)(7.446,6.100)};
-\node[anchor=south,font=\scriptsize,gray!55!black] at (axis cs:1.295,3.62) {GP3};
-\node[anchor=north,font=\scriptsize,gray!55!black] at (axis cs:3.207,3.15) {BPA};
-\node[anchor=west,font=\scriptsize,gray!55!black] at (axis cs:3.95,8.73) {MCHoppe};
-\node[anchor=east,font=\scriptsize,gray!55!black] at (axis cs:6.0,5.82) {O3D SPSR};
-\node[anchor=north,font=\scriptsize,gray!55!black] at (axis cs:7.45,5.90) {PCL-P (10/21)};
+\node[anchor=south,font=\scriptsize,gray!55!black] at (axis cs:1.295,3.68) {GP3};
+\node[anchor=north,font=\scriptsize,gray!55!black] at (axis cs:3.207,3.12) {BPA};
+\node[anchor=west,font=\scriptsize,gray!55!black] at (axis cs:4.05,8.73) {MCHoppe};
+\node[anchor=east,font=\scriptsize,gray!55!black] at (axis cs:5.6,5.72) {O3D SPSR};
+\node[anchor=south,font=\scriptsize,gray!55!black] at (axis cs:7.6,6.42) {PCL-P (10/21)};
 \end{axis}
 \end{tikzpicture}
 \caption{Speed--accuracy trade-off over the 21 shapes of Tracks~A--C.
@@ -675,18 +673,18 @@ space and eliminates CPU-side edge hashing.
 
 \subsection{Track B: polyhedral CAD and mixed analytic CSG}
 
-\begin{table*}[t]\centering\small
+\begin{table*}[t]\centering\footnotesize
 \caption{Per-shape breakdown on Track~B (9 CAD and mixed CSG shapes) under
 zero-flag automatic dispatch (\texttt{Ours Auto}, $N=64$) versus same-GPU
 \texttt{WNNC+SPSR} ($d=8$). All nine \texttt{Ours} meshes satisfy
 $\mathrm{SI}=\mathrm{BndE}=\mathrm{NME}=\mathrm{Deg}=0$}
 \label{tab:cad_detail}
-\setlength{\tabcolsep}{4.2pt}
-\begin{tabular}{@{}l l r r r r r@{\hspace{10pt}} r r r r r@{}}
+\setlength{\tabcolsep}{3.4pt}
+\begin{tabular}{@{}l l r r r r r@{\hspace{8pt}} r r r r r@{}}
 \toprule
 & & \multicolumn{5}{c}{\textbf{Ours Auto ($N=64$, T4 GPU)}} & \multicolumn{5}{c}{\texttt{WNNC+SPSR} ($d=8$, T4 GPU)} \\
 \cmidrule(lr){3-7}\cmidrule(lr){8-12}
-Shape ($\chi_{\mathrm{GT}}$) & Dispatched path & Time (ms) & Tris & $\chi$ & CD & ECD & Time (ms) & Tris & SI & CD & ECD \\
+Shape ($\chi_{\mathrm{GT}}$) & Dispatched path & t (ms) & Tris & $\chi$ & CD & ECD & t (ms) & Tris & SI & CD & ECD \\
 \midrule
 \texttt{fandisk} (2)         & OD-GWN         & \textbf{559}   & 45{,}344 & 2 & 2.798 & \textbf{5.600} & 8{,}224 & 137{,}300 & 27 & \textbf{2.770} & 6.767 \\
 \texttt{cad\_rotated\_cube} (2) & Exact B-Rep & \textbf{348}   & \textbf{12} & 2 & \textbf{2.326} & \textbf{1.420} & 3{,}319 & 94{,}426 & 26 & 2.336 & 3.876 \\
@@ -719,23 +717,23 @@ triangle count by $127\times$ ($782$ vs.\ $99{,}094$).
 
 \subsection{Track C: sparsity and noise stress}\label{sec:stress}
 
-\begin{table}[t]\centering\small
+\begin{table}[t]\centering\footnotesize
 \caption{Track~C per-shape stress comparison (same Tesla T4 GPU).
 \texttt{Ours} ($N=128$) achieves $5/5$ zero-defect; \texttt{WNNC+SPSR} wins the
 two clean sparse clouds while \texttt{Ours} dominates noisy scans}
 \label{tab:stress_detail}
-\setlength{\tabcolsep}{3.5pt}
-\begin{tabular}{@{}l r r r@{\hspace{7pt}} r r r@{}}
+\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{@{}l r r r@{\hspace{5pt}} r r r@{}}
 \toprule
-& \multicolumn{3}{c}{\textbf{Ours ($N=128$)}} & \multicolumn{3}{c}{\texttt{WNNC+SPSR}} \\
+& \multicolumn{3}{c}{\textbf{Ours ($N{=}128$)}} & \multicolumn{3}{c}{\texttt{WNNC+SPSR}} \\
 \cmidrule(lr){2-4}\cmidrule(lr){5-7}
 Shape & Time & CD & F1@.5 & Time & CD & SI \\
 \midrule
-\texttt{bunny\_sparse\_3k}       & \textbf{0.30\,s} & 3.751 & 86.5\% & 1.56\,s & \textbf{3.250} & 0 \\
-\texttt{armadillo\_sparse\_5k}   & \textbf{0.30\,s} & 3.071 & 91.4\% & 1.85\,s & \textbf{2.709} & 0 \\
-\texttt{bunny\_noise\_0.5pct}    & \textbf{1.06\,s} & \textbf{3.339} & \textbf{87.8\%} & 7.41\,s & 4.107 & 52 \\
-\texttt{bunny\_noise\_1.0pct}    & \textbf{0.91\,s} & \textbf{6.699} & \textbf{54.8\%} & 8.60\,s & 11.057 & 105 \\
-\texttt{armadillo\_noise\_0.5pct}& \textbf{1.05\,s} & 3.456 & 85.9\% & 12.22\,s & \textbf{3.318} & 303 \\
+\texttt{bunny\_3k}     & \textbf{0.30\,s} & 3.751 & 86.5\% & 1.56\,s & \textbf{3.250} & 0 \\
+\texttt{arm\_5k}       & \textbf{0.30\,s} & 3.071 & 91.4\% & 1.85\,s & \textbf{2.709} & 0 \\
+\texttt{bunny\_0.5\%}  & \textbf{1.06\,s} & \textbf{3.339} & \textbf{87.8\%} & 7.41\,s & 4.107 & 52 \\
+\texttt{bunny\_1.0\%}  & \textbf{0.91\,s} & \textbf{6.699} & \textbf{54.8\%} & 8.60\,s & 11.057 & 105 \\
+\texttt{arm\_0.5\%}    & \textbf{1.05\,s} & 3.456 & 85.9\% & 12.22\,s & \textbf{3.318} & 303 \\
 \midrule
 Mean / ZD & \textbf{0.72\,s} & \textbf{4.063} & \textbf{81.3\%} & 6.33\,s & 4.888 & 2/5 \\
 \bottomrule
@@ -757,47 +755,47 @@ $\mathrm{CD}=24.049$, $\mathrm{SI}=211$, $\mathrm{BndE}=291$).
 
 \subsection{Track D: million-point and real laser scan scalability}
 
-\begin{table*}[t]\centering\small
+\begin{table*}[t]\centering\footnotesize
 \caption{Track-by-track same-GPU summary (Tracks~A--C) and Track~D massive-scale
 benchmarks on the same Tesla T4 GPU. On \texttt{armadillo\_1M},
 \texttt{WNNC+SPSR} exceeded the $240$\,s timeout. Track~D \texttt{DWG\_CUDA}
 wall times and exact topology audits are scale-invariant; temporary output
 files were cleaned prior to bbox-aligned CD evaluation}
 \label{tab:tracks}
-\setlength{\tabcolsep}{4.3pt}
+\setlength{\tabcolsep}{3.6pt}
 \begin{tabular}{@{}l l r r r r r r r@{}}
 \toprule
-Track / Dataset & Method & Zero-Defect & Time (s) & Speedup & Med./Out Tris & CD $\downarrow$ & ECD $\downarrow$ & F1@0.5\% $\uparrow$ \\
+Track / Dataset & Method & ZD / Topo & Time (s) & Speedup & Tris & CD$\downarrow$ & ECD$\downarrow$ & F1@.5$\uparrow$ \\
 \midrule
 \multirow{3}{*}{Track A: Organic (7)}
-  & WNNC + SPSR ($d=8$) & 0/7 & 7.89 & $1.0\times$ & 195{,}040 & \textbf{2.504} & --- & \textbf{94.89\%} \\
+  & WNNC + SPSR ($d{=}8$) & 0/7 & 7.89 & $1.0\times$ & 195{,}040 & \textbf{2.504} & --- & \textbf{94.89\%} \\
   & DWG\_CUDA (aligned) & 0/7 & 3.48 & $2.3\times$ & 180{,}292 & 3.187 & --- & 93.49\% \\
-  & \textbf{Ours ($N=128$)} & \textbf{7/7} & \textbf{0.48} & \textbf{16.5$\times$} & \textbf{153{,}520} & 2.509 & --- & 94.81\% \\
+  & \textbf{Ours ($N{=}128$)} & \textbf{7/7} & \textbf{0.48} & \textbf{16.5$\times$} & \textbf{153{,}520} & 2.509 & --- & 94.81\% \\
 \midrule
 \multirow{3}{*}{Track B: CAD/CSG (9)}
-  & WNNC + SPSR ($d=8$) & 2/9 & 4.71 & $1.0\times$ & 99{,}094 & 3.130 & 8.006 & 85.74\% \\
+  & WNNC + SPSR ($d{=}8$) & 2/9 & 4.71 & $1.0\times$ & 99{,}094 & 3.130 & 8.006 & 85.74\% \\
   & DWG\_CUDA (aligned) & 0/9 & 3.09 & $1.5\times$ & 314{,}248 & 8.923 & 43.935 & 50.41\% \\
-  & \textbf{Ours Auto ($N=64$)} & \textbf{9/9} & \textbf{1.14} & \textbf{4.1$\times$} & \textbf{782} & \textbf{3.105} & \textbf{2.928} & \textbf{85.98\%} \\
+  & \textbf{Ours Auto ($N{=}64$)} & \textbf{9/9} & \textbf{1.14} & \textbf{4.1$\times$} & \textbf{782} & \textbf{3.105} & \textbf{2.928} & \textbf{85.98\%} \\
 \midrule
 \multirow{3}{*}{Track C: Stress (5)}
-  & WNNC + SPSR ($d=8$) & 2/5 & 7.41 & $1.0\times$ & 117{,}688 & 4.888 & --- & 73.68\% \\
+  & WNNC + SPSR ($d{=}8$) & 2/5 & 7.41 & $1.0\times$ & 117{,}688 & 4.888 & --- & 73.68\% \\
   & DWG\_CUDA (aligned) & 0/5 & 3.40 & $2.2\times$ & 302{,}020 & 7.554 & --- & 47.55\% \\
-  & \textbf{Ours ($N=128$)} & \textbf{5/5} & \textbf{0.91} & \textbf{8.2$\times$} & 210{,}416 & \textbf{4.063} & --- & \textbf{81.26\%} \\
+  & \textbf{Ours ($N{=}128$)} & \textbf{5/5} & \textbf{0.91} & \textbf{8.2$\times$} & 210{,}416 & \textbf{4.063} & --- & \textbf{81.26\%} \\
 \midrule
 \multirow{6}{*}{Track D: \texttt{armadillo\_1M}}
-  & WNNC + SPSR ($d=8$) & --- & $>240$ (TO) & --- & --- & --- & --- & --- \\
-  & Open3D SPSR ($d=8$, CPU) & 0/1 (SI=116) & 88.89 & $1.0\times$ & 265{,}660 & 2.295 & --- & 97.46\% \\
-  & DWG\_CUDA & 0/1 (SI=15.4K) & 70.93 & $1.3\times$ & 309{,}520 & --- & --- & --- \\
-  & \textbf{Ours ($N=128$)} & \textbf{1/1} ($\chi=2$) & \textbf{1.29} & \textbf{68.9$\times$} & \textbf{154{,}236} & 2.309 & --- & 97.50\% \\
-  & \textbf{Ours ($N=256$)} & \textbf{1/1} ($\chi=2$) & \textbf{1.95} & \textbf{45.6$\times$} & 628{,}460 & 2.295 & --- & 97.38\% \\
-  & \textbf{Ours ($N=512$)} & \textbf{1/1} ($\chi=2$) & \textbf{3.03} & \textbf{29.4$\times$} & 2{,}527{,}756 & \textbf{2.281} & --- & \textbf{97.61\%} \\
+  & WNNC + SPSR ($d{=}8$) & --- & $>240$ (TO) & --- & --- & --- & --- & --- \\
+  & Open3D SPSR (CPU) & 0/1 (SI 116) & 88.89 & $1.0\times$ & 265{,}660 & 2.295 & --- & 97.46\% \\
+  & DWG\_CUDA & 0/1 (SI 15.4K) & 70.93 & $1.3\times$ & 309{,}520 & --- & --- & --- \\
+  & \textbf{Ours ($N{=}128$)} & \textbf{1/1} ($\chi{=}2$) & \textbf{1.29} & \textbf{68.9$\times$} & \textbf{154{,}236} & 2.309 & --- & 97.50\% \\
+  & \textbf{Ours ($N{=}256$)} & \textbf{1/1} ($\chi{=}2$) & \textbf{1.95} & \textbf{45.6$\times$} & 628{,}460 & 2.295 & --- & 97.38\% \\
+  & \textbf{Ours ($N{=}512$)} & \textbf{1/1} ($\chi{=}2$) & \textbf{3.03} & \textbf{29.4$\times$} & 2{,}527{,}756 & \textbf{2.281} & --- & \textbf{97.61\%} \\
 \midrule
 \multirow{5}{*}{Track D: \texttt{eagle\_scan}}
-  & WNNC + SPSR ($d=8$) & 0/1 (SI=135) & 165.76 & $1.0\times$ & 291{,}152 & 6.193 & --- & 77.73\% \\
-  & Open3D SPSR ($d=8$, CPU) & 0/1 (SI=126) & 58.02 & $2.9\times$ & 283{,}495 & 6.106 & --- & 79.45\% \\
-  & DWG\_CUDA & 0/1 (SI=26.2K) & 32.11 & $5.2\times$ & 337{,}748 & --- & --- & --- \\
-  & \textbf{Ours ($N=128$ Closed)} & \textbf{1/1} & \textbf{10.98} & \textbf{15.1$\times$} & 188{,}948 & 8.098 & --- & 77.75\% \\
-  & \textbf{Ours ($N=256$, \texttt{--open})} & \textbf{SI=0, NME=0} & \textbf{12.24} & \textbf{13.5$\times$} & 611{,}150 & \textbf{2.784} & --- & \textbf{91.47\%} \\
+  & WNNC + SPSR ($d{=}8$) & 0/1 (SI 135) & 165.76 & $1.0\times$ & 291{,}152 & 6.193 & --- & 77.73\% \\
+  & Open3D SPSR (CPU) & 0/1 (SI 126) & 58.02 & $2.9\times$ & 283{,}495 & 6.106 & --- & 79.45\% \\
+  & DWG\_CUDA & 0/1 (SI 26.2K) & 32.11 & $5.2\times$ & 337{,}748 & --- & --- & --- \\
+  & \textbf{Ours ($N{=}128$ Closed)} & \textbf{1/1} & \textbf{10.98} & \textbf{15.1$\times$} & 188{,}948 & 8.098 & --- & 77.75\% \\
+  & \textbf{Ours ($N{=}256$, \texttt{-{}-open})} & \textbf{SI=0, NME=0} & \textbf{12.24} & \textbf{13.5$\times$} & 611{,}150 & \textbf{2.784} & --- & \textbf{91.47\%} \\
 \bottomrule
 \end{tabular}
 \end{table*}
@@ -806,13 +804,15 @@ Track / Dataset & Method & Zero-Defect & Time (s) & Speedup & Med./Out Tris & CD
 \begin{tikzpicture}
 \begin{axis}[
   xbar,
-  width=7.2cm,height=4.4cm,font=\footnotesize,
+  width=6.5cm,height=4.8cm,font=\footnotesize,
   xmode=log,
-  xmin=0.8,xmax=360,
+  xmin=0.8,xmax=1400,
+  enlarge y limits=0.14,
   xlabel={End-to-end wall time on \texttt{armadillo\_1M} ($10^6$ pts) [s]},
   symbolic y coords={WNNC+SPSR,O3D SPSR,DWG CUDA,Ours N=512,Ours N=256,Ours N=128},
-  ytick=data,
+  ytick={WNNC+SPSR,O3D SPSR,DWG CUDA,Ours N=512,Ours N=256,Ours N=128},
   bar width=6.5pt,
+  bar shift=0pt,
   nodes near coords,
   nodes near coords align={horizontal},
   every node near coord/.append style={font=\scriptsize},
@@ -853,7 +853,7 @@ $7{,}130$ boundary edges, while \texttt{WNNC+SPSR} times out past $240$\,s
 
 On the real $796{,}825$-point open laser scan \texttt{eagle\_real\_scan},
 closed-surface solvers hallucinate a dome across the missing underside
-($\mathrm{CD}=5.67$--$8.10$). With \texttt{--open}, our balloon trimmer removes
+($\mathrm{CD}=5.67$--$8.10$). With \texttt{-{}-open}, our balloon trimmer removes
 the closing dome in under $1.2$\,s ($12.24$\,s total, $13.5\times$ faster than
 \texttt{WNNC+SPSR}'s $165.76$\,s), reducing CD by $2.2\times$ to $2.784$
 ($\mathrm{F1}@1.0\%=99.69\%$) while retaining $\mathrm{SI}=\mathrm{NME}=
@@ -861,41 +861,41 @@ the closing dome in under $1.2$\,s ($12.24$\,s total, $13.5\times$ faster than
 
 \subsection{Ablation and diagnostic measurements}\label{sec:ablation}
 
-\begin{table}[t]\centering\small
+\begin{table}[t]\centering\footnotesize
 \caption{Controlled ablations isolating each algorithmic component (Tesla T4)}
 \label{tab:ablation}
-\setlength{\tabcolsep}{3.5pt}
+\setlength{\tabcolsep}{2.2pt}
 \begin{tabular}{@{}l l r r r@{}}
 \toprule
-Component / Case & Variant & Key defect & CD & Time \\
+Mechanism & Variant & Key metric & CD & t \\
 \midrule
-\multirow{2}{*}{\texttt{Patch-DWG} (Knot)}
-  & Plain \texttt{DWG-RG} & 9.35\% flips & 11.666 & 0.89\,s \\
-  & \texttt{Patch-DWG}    & \textbf{0.00\% flips} & \textbf{3.607} & \textbf{0.78\,s} \\
+\multirow{2}{*}{\texttt{Patch-DWG}}
+  & Plain \texttt{DWG-RG} & 9.35\% flip & 11.666 & 0.89\,s \\
+  & \texttt{Patch-DWG}    & \textbf{0.00\% flip} & \textbf{3.607} & \textbf{0.78\,s} \\
 \midrule
-\multirow{2}{*}{\texttt{OD-GWN} (Bunny 3K)}
-  & Isotropic Plummer & SI=0 & 4.140 & 0.39\,s \\
-  & \texttt{OD-GWN} ($\alpha=2$) & SI=0 & \textbf{3.634} & \textbf{0.37\,s} \\
+\multirow{2}{*}{\texttt{OD-GWN}}
+  & Iso Plummer & SI=0 & 4.140 & 0.39\,s \\
+  & \texttt{OD-GWN} ($\alpha{=}2$) & SI=0 & \textbf{3.634} & \textbf{0.37\,s} \\
 \midrule
-\multirow{2}{*}{Frontier (\texttt{arm\_5k})}
-  & 1-cell brick dilate & $\mathrm{BndE}=52$ & 3.716 & 0.30\,s \\
-  & Iterative frontier  & \textbf{$\mathrm{BndE}=0$} & \textbf{3.071} & 0.30\,s \\
+\multirow{2}{*}{Frontier}
+  & 1-cell dilate & $\mathrm{BndE}{=}52$ & 3.716 & 0.30\,s \\
+  & Iter.\ frontier  & \textbf{$\mathrm{BndE}{=}0$} & \textbf{3.071} & 0.30\,s \\
 \midrule
-\multirow{2}{*}{Calib (\texttt{bun\_1.0\%})}
-  & Fixed $w_{\mathrm{iso}}$ clamp & F1@.5 9.2\% & 13.084 & 0.91\,s \\
-  & Gauss area rescale & \textbf{F1@.5 54.8\%} & \textbf{6.699} & 0.91\,s \\
+\multirow{2}{*}{Noise calib}
+  & Fixed clamp & F1@.5 9.2\% & 13.084 & 0.91\,s \\
+  & Gauss rescale & \textbf{F1@.5 54.8\%} & \textbf{6.699} & 0.91\,s \\
 \midrule
-\multirow{2}{*}{Exact B-Rep (Wedge)}
-  & Voxel \texttt{VHO-LockCAD} & $\mathrm{NME}=19$ & 3.271 & 1.03\,s \\
+\multirow{2}{*}{Convex B-Rep}
+  & Voxel \texttt{VHO} & $\mathrm{NME}{=}19$ & 3.271 & 1.03\,s \\
   & Exact \texttt{FixedInt} & \textbf{8 tris, ZD} & \textbf{2.950} & \textbf{0.25\,s} \\
 \midrule
-\multirow{2}{*}{Secant (\texttt{arm\_1M})}
-  & 2-step ($N=256$) & NC 0.9546 & 1.359$^\ast$ & 1.65\,s \\
-  & 3-step ($N=256$) & \textbf{NC 0.9779} & \textbf{1.353}$^\ast$ & 1.79\,s \\
+\multirow{2}{*}{Secant (1M)}
+  & 2-step ($256$) & NC 0.9546 & 1.359$^\ast$ & 1.65\,s \\
+  & 3-step ($256$) & \textbf{NC 0.9779} & \textbf{1.353}$^\ast$ & 1.79\,s \\
 \bottomrule
 \end{tabular}
 \vspace{2pt}
-{\scriptsize $^\ast$Measured against the un-normalised Phase~9 Armadillo reference.}
+{\scriptsize Cases: Knot, Bunny 3K, \texttt{arm\_5k}, \texttt{bun\_1.0\%}, Wedge, \texttt{arm\_1M}. $^\ast$Un-normalised Phase~9 ref.}
 \end{table}
 
 Table~\ref{tab:ablation} isolates six individual mechanisms:
@@ -955,7 +955,7 @@ thin plate, whereas \texttt{OctBSP} achieved $16/16$ $\mathrm{SI}=0$.
 Unconstrained QEF vertices cannot guarantee non-folding across neighbouring
 cells without an exact convex cellular partition.
 
-\subsection{Why local $k$ reduction breaks mixed-CSG rims}
+\subsection{Why local \texorpdfstring{$k$}{k} reduction breaks mixed-CSG rims}
 
 When optimising \texttt{AnalyticPrimitiveVHO}, reducing the primitive-voting
 neighbourhood from $k=16$ to $k=10$ saved milliseconds but created microscopic
@@ -996,7 +996,7 @@ Third, \texttt{Weingarten-CSG} currently detects planes, circular cylinders and
 spheres. General cones, tori, extruded fillets and B-spline CAD surfaces fall
 back safely to \texttt{OD-GWN} rather than producing compact B-Reps.
 
-Fourth, open-surface trimming currently requires the explicit \texttt{--open}
+Fourth, open-surface trimming currently requires the explicit \texttt{-{}-open}
 flag. Automatic open-vs.-closed detection from boundary-ring winding dropoff
 remains unimplemented, so a partial scan run in default closed mode will cap
 its missing side (as shown in Table~\ref{tab:tracks} for closed

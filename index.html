@@ -20,7 +20,7 @@
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Sans", "Yu Gothic UI", sans-serif; overflow: hidden; }
-  .app { display: grid; grid-template-columns: 336px 1fr; height: 100vh; }
+  .app { display: grid; grid-template-columns: 342px 1fr; height: 100vh; }
 
   /* Sidebar */
   .sidebar {
@@ -29,8 +29,8 @@
     display: flex;
     flex-direction: column;
     overflow-y: auto;
-    padding: 15px;
-    gap: 12px;
+    padding: 14px;
+    gap: 11px;
   }
   .brand { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
   .brand h1 { font-size: 15.5px; font-weight: 700; letter-spacing: 0.2px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
@@ -45,17 +45,18 @@
   .nav-pill:hover { border-color: var(--accent); color: var(--accent); }
 
   .sec-title { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.8px; color: var(--muted); margin-bottom: 6px; }
-  .preset-list { display: grid; grid-template-columns: 1fr; gap: 5px; max-height: 230px; overflow-y: auto; padding-right: 2px; }
+  .preset-list { display: grid; grid-template-columns: 1fr; gap: 5px; max-height: 220px; overflow-y: auto; padding-right: 2px; }
   .preset-btn {
     text-align: left; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
-    padding: 7px 10px; color: var(--text); cursor: pointer; transition: all 0.14s ease;
+    padding: 6.5px 10px; color: var(--text); cursor: pointer; transition: all 0.14s ease;
     display: flex; justify-content: space-between; align-items: center; gap: 8px;
   }
   .preset-btn:hover { border-color: var(--accent); background: #1c2638; }
   .preset-btn.active { border-color: var(--accent); background: rgba(56,189,248,0.13); box-shadow: 0 0 0 1px rgba(56,189,248,0.35); }
-  .preset-name { font-size: 12.2px; font-weight: 600; }
+  .preset-name { font-size: 12px; font-weight: 600; }
   .preset-cat { font-size: 10px; padding: 2px 6px; border-radius: 999px; background: rgba(129,140,248,0.16); color: #a5b4fc; white-space: nowrap; }
-  .preset-desc { font-size: 11.2px; color: var(--muted); background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; line-height: 1.45; min-height: 46px; }
+  .preset-cat.real { background: rgba(16,185,129,0.18); color: #34d399; }
+  .preset-desc { font-size: 11.2px; color: var(--muted); background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 8px; padding: 7px 9px; line-height: 1.45; min-height: 44px; }
 
   .dropzone {
     border: 1.5px dashed var(--border); border-radius: 8px; padding: 9px; text-align: center;
@@ -63,15 +64,15 @@
   }
   .dropzone:hover, .dropzone.drag { border-color: var(--accent); color: var(--text); background: rgba(56,189,248,0.08); }
 
-  .ctrl-group { display: flex; flex-direction: column; gap: 9px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 11px; }
-  .ctrl-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; }
+  .ctrl-group { display: flex; flex-direction: column; gap: 8px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 11px; }
+  .ctrl-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 11.8px; }
   .ctrl-row label { color: var(--muted); font-weight: 500; }
   .ctrl-row select, .ctrl-row input[type=range] { accent-color: var(--accent); }
   .ctrl-row select {
     background: var(--bg); color: var(--text); border: 1px solid var(--border);
-    border-radius: 6px; padding: 4px 8px; font-size: 12px;
+    border-radius: 6px; padding: 3.5px 7px; font-size: 11.5px; max-width: 158px;
   }
-  .toggle-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--muted); cursor: pointer; }
+  .toggle-row { display: flex; align-items: center; justify-content: space-between; font-size: 11.8px; color: var(--muted); cursor: pointer; }
   .toggle-row input { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
 
   .btn-primary {
@@ -83,13 +84,14 @@
   .btn-primary:hover { opacity: 0.94; }
   .btn-primary:active { transform: scale(0.99); }
   .btn-primary:disabled { opacity: 0.5; cursor: wait; }
+  .dl-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
   .btn-secondary {
-    width: 100%; padding: 7.5px 12px; border-radius: 8px; border: 1px solid var(--border);
-    background: var(--panel-2); color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer;
+    width: 100%; padding: 7.5px 8px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--panel-2); color: var(--text); font-size: 11.5px; font-weight: 600; cursor: pointer;
   }
   .btn-secondary:hover:not(:disabled) { border-color: var(--accent); }
   .btn-secondary:disabled { opacity: 0.45; cursor: not-allowed; }
-  .privacy-note { font-size: 10.5px; color: var(--muted); line-height: 1.4; }
+  .privacy-note { font-size: 10.4px; color: var(--muted); line-height: 1.4; }
 
   /* Main Viewport */
   .stage { position: relative; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
@@ -100,7 +102,7 @@
   .seg { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 2px; gap: 2px; }
   .seg button {
     border: none; background: transparent; color: var(--muted); font-size: 11.5px; font-weight: 600;
-    padding: 5px 10px; border-radius: 6px; cursor: pointer;
+    padding: 5px 9px; border-radius: 6px; cursor: pointer;
   }
   .seg button.active { background: var(--accent); color: #06121e; }
   .top-checks { display: flex; align-items: center; gap: 12px; font-size: 11.5px; color: var(--muted); }
@@ -129,13 +131,13 @@
     position: absolute; left: 14px; right: 14px; bottom: 14px;
     background: rgba(15,20,30,0.88); border: 1px solid var(--border); border-radius: 12px;
     padding: 12px 16px; backdrop-filter: blur(10px);
-    display: grid; grid-template-columns: 1.2fr 1fr 1.3fr; gap: 14px; align-items: center;
+    display: grid; grid-template-columns: 1.25fr 1fr 1.3fr; gap: 14px; align-items: center;
     pointer-events: auto;
   }
   .hud-block { display: flex; flex-direction: column; gap: 5px; }
   .hud-k { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.8px; color: var(--muted); }
   .hud-main { font-size: 18px; font-weight: 800; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-  .hud-sub { font-size: 11.5px; color: var(--muted); }
+  .hud-sub { font-size: 11.2px; color: var(--muted); }
   .pipe-badge {
     font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 6px;
     background: rgba(56,189,248,0.16); color: var(--accent); border: 1px solid rgba(56,189,248,0.35);
@@ -176,17 +178,17 @@
 <div class="app">
   <aside class="sidebar">
     <div class="brand">
-      <h1>PointToMesh-study <span class="tag">WASM LIVE</span></h1>
-      <p>C++20 厳密位相再構成エンジン＋<code>FixedInt</code> <code>orient3d_exact</code> 監査器をブラウザ内 WebAssembly でリアルタイム実行</p>
+      <h1>PointToMesh-study <span class="tag">WASM v18</span></h1>
+      <p>C++20 厳密位相再構成エンジン＋<code>.las</code>/<code>.bin</code>/RGB 対応＋<code>orient3d_exact</code> 監査器をブラウザ内 WebAssembly で実行</p>
       <div class="brand-links">
         <a class="nav-pill" href="https://github.com/cetusk/PointToMesh-study" target="_blank" rel="noopener">GitHub Repo</a>
-        <a class="nav-pill" href="./paper/p2m.pdf" target="_blank" rel="noopener">Paper (PDF, 9p)</a>
+        <a class="nav-pill" href="./paper/p2m.pdf" target="_blank" rel="noopener">Paper (PDF)</a>
         <a class="nav-pill" href="https://cetusk.github.io/PCC-study/" target="_blank" rel="noopener">PCC-study Lab</a>
       </div>
     </div>
 
     <div>
-      <div class="sec-title">Showcase Presets (10 Unoriented Clouds)</div>
+      <div class="sec-title">Showcase Presets (12 Unoriented Clouds)</div>
       <div class="preset-list" id="presetList"></div>
     </div>
 
@@ -195,8 +197,8 @@
     <div>
       <div class="sec-title">Custom Point Cloud (100% Local)</div>
       <div class="dropzone" id="dropzone">
-        <code>.ply</code> / <code>.xyz</code> / <code>.obj</code> をドラッグ＆ドロップ<br/>またはクリックしてファイル選択
-        <input type="file" id="fileInput" accept=".ply,.xyz,.pts,.txt,.obj" style="display:none" />
+        <code>.ply</code> / <code>.las</code> (RGB) / <code>.bin</code> (LiDAR) / <code>.xyz</code> / <code>.obj</code><br/>をドラッグ＆ドロップ、またはクリック選択
+        <input type="file" id="fileInput" accept=".ply,.las,.bin,.xyz,.pts,.txt,.obj" style="display:none" />
       </div>
     </div>
 
@@ -212,13 +214,33 @@
         </select>
       </div>
       <div class="ctrl-row">
-        <label for="noiseRange">Inject Noise: <strong id="noiseVal" style="color:var(--text)">0.0%</strong></label>
-        <input id="noiseRange" type="range" min="0" max="1.0" step="0.1" value="0.0" style="width:125px" />
+        <label for="openSel">Open-Surface Trim</label>
+        <select id="openSel">
+          <option value="0">Off (Closed Solid)</option>
+          <option value="2">Auto (--auto-open)</option>
+          <option value="1">Force (--open)</option>
+        </select>
       </div>
-      <label class="toggle-row">
-        <span>Open-Surface Trim (<code>--open</code>)</span>
-        <input type="checkbox" id="openToggle" />
-      </label>
+      <div class="ctrl-row">
+        <label for="sorSel">Outlier Filter (SOR)</label>
+        <select id="sorSel">
+          <option value="1" selected>Auto (--auto-sor)</option>
+          <option value="2">Strict (--sor)</option>
+          <option value="0">Off (--no-sor)</option>
+        </select>
+      </div>
+      <div class="ctrl-row">
+        <label for="tileSel">Spatial Tiling (SI=0)</label>
+        <select id="tileSel">
+          <option value="0" selected>Off (Single Grid)</option>
+          <option value="2">2&times;2&times;1 Tiles</option>
+          <option value="4">4&times;4&times;1 Tiles</option>
+        </select>
+      </div>
+      <div class="ctrl-row">
+        <label for="noiseRange">Inject Noise: <strong id="noiseVal" style="color:var(--text)">0.0%</strong></label>
+        <input id="noiseRange" type="range" min="0" max="1.0" step="0.1" value="0.0" style="width:120px" />
+      </div>
       <label class="toggle-row">
         <span>Force Smooth OD-GWN Only</span>
         <input type="checkbox" id="smoothOnlyToggle" />
@@ -226,9 +248,12 @@
     </div>
 
     <button class="btn-primary" id="runBtn">Reconstruct Mesh (WASM)</button>
-    <button class="btn-secondary" id="dlBtn" disabled>Download Reconstructed .OBJ</button>
+    <div class="dl-row">
+      <button class="btn-secondary" id="dlObjBtn" disabled>Download .OBJ</button>
+      <button class="btn-secondary" id="dlPlyBtn" disabled>Download .PLY</button>
+    </div>
     <p class="privacy-note">
-      すべての再構成・<code>orient3d_exact</code> 監査・OBJ 生成はブラウザ内 WebAssembly で完結し、点群データは外部サーバへ一切送信されません（単一スレッド WASM 実行のためネイティブ CUDA より低速です）。
+      <code>.las</code>/<code>.bin</code>/<code>.ply</code> 解析・再構成・RGB 色転写・<code>orient3d_exact</code> 監査はすべてブラウザ内 WebAssembly で完結し、点群は外部へ一切送信されません。
     </p>
   </aside>
 
@@ -241,8 +266,9 @@
         <button data-v="points">Points Only</button>
       </div>
       <div class="seg" id="shadeSeg">
-        <button data-s="flat" class="active">Flat Facets</button>
+        <button data-s="flat" class="active">Flat</button>
         <button data-s="smooth">Smooth</button>
+        <button data-s="clay">Clay</button>
         <button data-s="normal">Normals</button>
       </div>
       <div class="top-checks">
@@ -296,26 +322,30 @@
 <script>
 (() => {
   const PRESETS = [
-    { id: "rotated_cube", name: "Rotated CAD Cube", category: "Exact B-Rep", default_res: 32, default_open: false,
+    { id: "rotated_cube", ext: "ply", name: "Rotated CAD Cube", category: "Exact B-Rep", default_res: 32, default_open: 0, default_tile: 0,
       desc: "Off-axis rotated cube (23/37/19 deg). Exact integer half-space clipping yields theoretical-minimum 12 triangles." },
-    { id: "acute_wedge_20deg", name: "20-deg Acute Wedge", category: "Exact B-Rep", default_res: 32, default_open: false,
+    { id: "acute_wedge_20deg", ext: "ply", name: "20-deg Acute Wedge", category: "Exact B-Rep", default_res: 32, default_open: 0, default_tile: 0,
       desc: "Extreme 20-deg sharp dihedral prism. Reconstructs cleanly to 8 exact triangles with zero tip rounding." },
-    { id: "thin_plate_20to1", name: "20:1 Thin CAD Plate", category: "Exact B-Rep", default_res: 32, default_open: false,
+    { id: "thin_plate_20to1", ext: "ply", name: "20:1 Thin CAD Plate", category: "Exact B-Rep", default_res: 32, default_open: 0, default_tile: 0,
       desc: "Ultra-thin 20:1 aspect-ratio slab. Recovers all 6 faces to 12 exact triangles without collapsing." },
-    { id: "cad_l_bracket", name: "Non-Convex L-Bracket", category: "Non-Convex CAD", default_res: 32, default_open: false,
+    { id: "cad_l_bracket", ext: "ply", name: "Non-Convex L-Bracket", category: "Non-Convex CAD", default_res: 32, default_open: 0, default_tile: 0,
       desc: "Non-convex extruded CAD bracket with concave 90-deg notch. CSG-VHO + Link-Condition coplanar collapse (20 tris)." },
-    { id: "genus1_ring", name: "Genus-1 Hollow Ring", category: "Weingarten-CSG", default_res: 48, default_open: false,
+    { id: "genus1_ring", ext: "ply", name: "Genus-1 Hollow Ring", category: "Weingarten-CSG", default_res: 48, default_open: 0, default_tile: 0,
       desc: "Hollow bushing (Euler chi=0): Weingarten shape operator peels 2 planes + inner/outer cylinders deterministically." },
-    { id: "drilled_cube", name: "Drilled CAD Block", category: "Weingarten-CSG", default_res: 48, default_open: false,
+    { id: "drilled_cube", ext: "ply", name: "Drilled CAD Block", category: "Weingarten-CSG", default_res: 48, default_open: 0, default_tile: 0,
       desc: "Cube with cylindrical through-hole (chi=0): 6 planes + 1 inner cylinder with razor-sharp circular rims." },
-    { id: "sphere_cut_cube", name: "Sphere-Cut Cube", category: "Weingarten-CSG", default_res: 48, default_open: false,
+    { id: "sphere_cut_cube", ext: "ply", name: "Sphere-Cut Cube", category: "Weingarten-CSG", default_res: 48, default_open: 0, default_tile: 0,
       desc: "Boolean box minus sphere cavity (chi=2): 6 planes + 1 inner sphere + Crease-Snap + flat collapse." },
-    { id: "trefoil_knot", name: "Trefoil Knot (Genus 1)", category: "Smooth Organic", default_res: 48, default_open: false,
+    { id: "trefoil_knot", ext: "ply", name: "Trefoil Knot (Genus 1)", category: "Smooth Organic", default_res: 48, default_open: 0, default_tile: 0,
       desc: "Smooth knotted tube (chi=0). OD-GWN + Patch-DWG reconstructs strict 2-manifold with zero self-intersections." },
-    { id: "noisy_organic", name: "Noisy Organic (0.5% Noise)", category: "Noise Stress", default_res: 32, default_open: false,
-      desc: "Corrugated organic surface with 0.5% 3D Gaussian noise. Gauss-integral self-calibration stays watertight & SI=0." },
-    { id: "open_bowl", name: "Open Hemisphere Scan", category: "Open Surface", default_res: 48, default_open: true,
-      desc: "Incomplete open scan missing its top cap. Toggle Open-Surface Balloon Trimming (--open) to compare." },
+    { id: "noisy_organic", ext: "ply", name: "Noisy Organic (0.5% Noise)", category: "Noise Stress", default_res: 32, default_open: 0, default_tile: 0,
+      desc: "Corrugated organic surface with 0.5% 3D Gaussian noise. QBJP + Gauss-integral self-calibration stays watertight & SI=0." },
+    { id: "open_bowl", ext: "ply", name: "Open Hemisphere Scan", category: "Open Surface", default_res: 48, default_open: 2, default_tile: 0,
+      desc: "Incomplete open scan missing its top cap. Auto-Open (--auto-open) automatically detects and excises the closing cap." },
+    { id: "urban_als_rgb", ext: "las", name: "Urban ALS Block (.las RGB)", category: "LAS + Tiled", real: true, default_res: 32, default_open: 1, default_tile: 2,
+      desc: "Native ASPRS .las 1.2 (16-bit RGB) 100m urban block. Reconstructed via 2x2x1 SI=0 Spatial Tiling + true-color RGB vertex transfer." },
+    { id: "lidar_road_32ch", ext: "bin", name: "Rotating LiDAR (.bin 32-ch)", category: "Auto-LiDAR", real: true, default_res: 32, default_open: 0, default_tile: 0,
+      desc: "Zero-calibration 32-ring rotating LiDAR .bin street scan. Auto-dispatched SensorLattice extracts occlusion-gated SI=0 surface in ms." },
   ];
 
   const canvas = document.getElementById("glCanvas");
@@ -358,7 +388,7 @@
     return o;
   }
 
-  // ---- Shaders ----
+  // ---- Shaders (with Phase 18 True-Color Vertex RGB Support) ----
   function compile(type, src) {
     const sh = gl.createShader(type);
     gl.shaderSource(sh, src);
@@ -379,21 +409,25 @@
     `#version 300 es
     layout(location=0) in vec3 aPos;
     layout(location=1) in vec3 aNrm;
+    layout(location=2) in vec3 aCol;
     uniform mat4 uMVP;
-    uniform vec3 uCamPos;
     out vec3 vNrm;
     out vec3 vPos;
+    out vec3 vCol;
     void main() {
       vPos = aPos;
       vNrm = aNrm;
+      vCol = aCol;
       gl_Position = uMVP * vec4(aPos, 1.0);
     }`,
     `#version 300 es
     precision highp float;
     in vec3 vNrm;
     in vec3 vPos;
+    in vec3 vCol;
     uniform vec3 uCamPos;
     uniform int uShadeMode;
+    uniform int uHasCol;
     out vec4 outColor;
     void main() {
       vec3 N = normalize(vNrm);
@@ -410,36 +444,52 @@
       float d2 = max(dot(N, L2), 0.0) * 0.42;
       float d3 = max(dot(N, L3), 0.0) * 0.28;
       vec3 H = normalize(L1 + V);
-      float spec = pow(max(dot(N, H), 0.0), 42.0) * 0.34;
-      float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.22;
-      vec3 base = vec3(0.42, 0.72, 0.94);
-      vec3 col = base * (0.24 + 0.80 * d1 + d2) + vec3(0.25, 0.40, 0.65) * d3
-               + vec3(0.85, 0.94, 1.0) * spec + vec3(0.22, 0.68, 0.96) * rim;
-      outColor = vec4(col, 1.0);
+      bool useRgb = (uHasCol == 1 && uShadeMode != 3);
+      if (useRgb) {
+        float lit = 0.46 + 0.52 * d1 + 0.26 * d2 + 0.14 * d3;
+        float spec = pow(max(dot(N, H), 0.0), 32.0) * 0.08;
+        outColor = vec4(clamp(vCol * lit + vec3(spec), 0.0, 1.0), 1.0);
+      } else {
+        float spec = pow(max(dot(N, H), 0.0), 42.0) * 0.34;
+        float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.22;
+        vec3 base = vec3(0.42, 0.72, 0.94);
+        vec3 col = base * (0.24 + 0.80 * d1 + d2) + vec3(0.25, 0.40, 0.65) * d3
+                 + vec3(0.85, 0.94, 1.0) * spec + vec3(0.22, 0.68, 0.96) * rim;
+        outColor = vec4(col, 1.0);
+      }
     }`
   );
 
   const progPts = link(
     `#version 300 es
     layout(location=0) in vec3 aPos;
+    layout(location=1) in vec3 aCol;
     uniform mat4 uMVP;
     uniform float uPtSize;
     out float vY;
+    out vec3 vCol;
     void main() {
       vY = aPos.y;
+      vCol = aCol;
       gl_Position = uMVP * vec4(aPos, 1.0);
       gl_PointSize = uPtSize;
     }`,
     `#version 300 es
     precision highp float;
     in float vY;
+    in vec3 vCol;
+    uniform int uHasCol;
     out vec4 outColor;
     void main() {
       vec2 c = gl_PointCoord - 0.5;
       if (dot(c, c) > 0.25) discard;
-      float t = clamp(vY * 0.7 + 0.5, 0.0, 1.0);
-      vec3 col = mix(vec3(0.20, 0.65, 0.98), vec3(0.65, 0.92, 1.0), t);
-      outColor = vec4(col, 0.92);
+      if (uHasCol == 1) {
+        outColor = vec4(vCol, 0.95);
+      } else {
+        float t = clamp(vY * 0.7 + 0.5, 0.0, 1.0);
+        vec3 col = mix(vec3(0.20, 0.65, 0.98), vec3(0.65, 0.92, 1.0), t);
+        outColor = vec4(col, 0.92);
+      }
     }`
   );
 
@@ -460,14 +510,15 @@
 
   // ---- Scene Buffers ----
   const scene = {
-    ptBuf: gl.createBuffer(), ptCount: 0,
-    meshFlatPos: gl.createBuffer(), meshFlatNrm: gl.createBuffer(),
-    meshSmoothPos: gl.createBuffer(), meshSmoothNrm: gl.createBuffer(), meshIdx: gl.createBuffer(),
-    meshVertCountFlat: 0, meshIdxCount: 0,
+    ptBuf: gl.createBuffer(), ptColBuf: gl.createBuffer(), ptCount: 0, ptHasCol: false,
+    meshFlatPos: gl.createBuffer(), meshFlatNrm: gl.createBuffer(), meshFlatCol: gl.createBuffer(),
+    meshSmoothPos: gl.createBuffer(), meshSmoothNrm: gl.createBuffer(), meshSmoothCol: gl.createBuffer(),
+    meshIdx: gl.createBuffer(),
+    meshVertCountFlat: 0, meshIdxCount: 0, meshHasCol: false,
     wireBuf: gl.createBuffer(), wireVertCount: 0,
     creaseBuf: gl.createBuffer(), creaseVertCount: 0,
     center: [0, 0, 0], scale: 1.0,
-    lastObjBytes: null, lastObjName: "reconstructed_p2m.obj",
+    lastObjBytes: null, lastPlyBytes: null, lastBaseName: "reconstructed_p2m",
   };
 
   function normalizeCoords(arr, center, scale) {
@@ -480,7 +531,7 @@
     return out;
   }
 
-  function uploadScene(ptsRaw, vertsRaw, trisRaw, creasesRaw) {
+  function uploadScene(ptsRaw, ptColsRaw, vertsRaw, vColsRaw, trisRaw, creasesRaw) {
     let minX=1e30, minY=1e30, minZ=1e30, maxX=-1e30, maxY=-1e30, maxZ=-1e30;
     for (let i = 0; i < ptsRaw.length; i += 3) {
       const x = ptsRaw[i], y = ptsRaw[i+1], z = ptsRaw[i+2];
@@ -498,12 +549,17 @@
     gl.bindBuffer(gl.ARRAY_BUFFER, scene.ptBuf);
     gl.bufferData(gl.ARRAY_BUFFER, pts, gl.STATIC_DRAW);
     scene.ptCount = pts.length / 3;
+    scene.ptHasCol = (ptColsRaw && ptColsRaw.length === ptsRaw.length && ptColsRaw.length > 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, scene.ptColBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, scene.ptHasCol ? ptColsRaw : new Float32Array(ptsRaw.length), gl.STATIC_DRAW);
 
     const verts = normalizeCoords(vertsRaw, scene.center, sc);
     const nTris = trisRaw.length / 3;
+    scene.meshHasCol = (vColsRaw && vColsRaw.length === vertsRaw.length && vColsRaw.length > 0);
 
     const flatPos = new Float32Array(nTris * 9);
     const flatNrm = new Float32Array(nTris * 9);
+    const flatCol = new Float32Array(nTris * 9);
     const smoothNrm = new Float32Array(verts.length);
     const wireVerts = new Float32Array(nTris * 18);
 
@@ -524,6 +580,11 @@
       flatPos[o+6]=cxp; flatPos[o+7]=cyp; flatPos[o+8]=czp;
       for (let k = 0; k < 3; k++) {
         flatNrm[o+k*3]=unx; flatNrm[o+k*3+1]=uny; flatNrm[o+k*3+2]=unz;
+      }
+      if (scene.meshHasCol) {
+        flatCol[o]=vColsRaw[i0*3]; flatCol[o+1]=vColsRaw[i0*3+1]; flatCol[o+2]=vColsRaw[i0*3+2];
+        flatCol[o+3]=vColsRaw[i1*3]; flatCol[o+4]=vColsRaw[i1*3+1]; flatCol[o+5]=vColsRaw[i1*3+2];
+        flatCol[o+6]=vColsRaw[i2*3]; flatCol[o+7]=vColsRaw[i2*3+1]; flatCol[o+8]=vColsRaw[i2*3+2];
       }
       smoothNrm[i0*3]+=nx; smoothNrm[i0*3+1]+=ny; smoothNrm[i0*3+2]+=nz;
       smoothNrm[i1*3]+=nx; smoothNrm[i1*3+1]+=ny; smoothNrm[i1*3+2]+=nz;
@@ -546,12 +607,16 @@
     gl.bufferData(gl.ARRAY_BUFFER, flatPos, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, scene.meshFlatNrm);
     gl.bufferData(gl.ARRAY_BUFFER, flatNrm, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, scene.meshFlatCol);
+    gl.bufferData(gl.ARRAY_BUFFER, flatCol, gl.STATIC_DRAW);
     scene.meshVertCountFlat = nTris * 3;
 
     gl.bindBuffer(gl.ARRAY_BUFFER, scene.meshSmoothPos);
     gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, scene.meshSmoothNrm);
     gl.bufferData(gl.ARRAY_BUFFER, smoothNrm, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, scene.meshSmoothCol);
+    gl.bufferData(gl.ARRAY_BUFFER, scene.meshHasCol ? vColsRaw : new Float32Array(verts.length), gl.STATIC_DRAW);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, scene.meshIdx);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, trisRaw, gl.STATIC_DRAW);
     scene.meshIdxCount = trisRaw.length;
@@ -572,7 +637,7 @@
     viewMode: "split", shadeMode: "flat",
     showWire: true, showCrease: true, autoRotate: false,
     dragging: false, panMode: false, lx: 0, ly: 0,
-    activePreset: "rotated_cube", customFile: null, customBuf: null, busy: false,
+    activePreset: "rotated_cube", activeExt: "ply", customFile: null, customBuf: null, busy: false,
   };
 
   function updatePaneLabels() {
@@ -597,11 +662,15 @@
     if (scene.ptCount === 0) return;
     gl.useProgram(progPts);
     gl.uniformMatrix4fv(gl.getUniformLocation(progPts, "uMVP"), false, mvp);
-    gl.uniform1f(gl.getUniformLocation(progPts, "uPtSize"), Math.max(1.8, Math.min(3.5, 7.0 / state.dist)));
+    gl.uniform1f(gl.getUniformLocation(progPts, "uPtSize"), Math.max(1.8, Math.min(3.8, 7.2 / state.dist)));
+    gl.uniform1i(gl.getUniformLocation(progPts, "uHasCol"), scene.ptHasCol ? 1 : 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, scene.ptBuf);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-    gl.disableVertexAttribArray(1);
+    gl.bindBuffer(gl.ARRAY_BUFFER, scene.ptColBuf);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+    gl.disableVertexAttribArray(2);
     gl.drawArrays(gl.POINTS, 0, scene.ptCount);
   }
 
@@ -610,16 +679,20 @@
     gl.useProgram(progMesh);
     gl.uniformMatrix4fv(gl.getUniformLocation(progMesh, "uMVP"), false, mvp);
     gl.uniform3fv(gl.getUniformLocation(progMesh, "uCamPos"), camPos);
-    const sm = state.shadeMode === "normal" ? 2 : (state.shadeMode === "smooth" ? 1 : 0);
+    const sm = state.shadeMode === "normal" ? 2 : (state.shadeMode === "clay" ? 3 : (state.shadeMode === "smooth" ? 1 : 0));
     gl.uniform1i(gl.getUniformLocation(progMesh, "uShadeMode"), sm);
+    gl.uniform1i(gl.getUniformLocation(progMesh, "uHasCol"), scene.meshHasCol ? 1 : 0);
 
-    if (state.shadeMode === "flat") {
+    if (state.shadeMode === "flat" || state.shadeMode === "clay") {
       gl.bindBuffer(gl.ARRAY_BUFFER, scene.meshFlatPos);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, scene.meshFlatNrm);
       gl.enableVertexAttribArray(1);
       gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, scene.meshFlatCol);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 0, 0);
       gl.drawArrays(gl.TRIANGLES, 0, scene.meshVertCountFlat);
     } else {
       gl.bindBuffer(gl.ARRAY_BUFFER, scene.meshSmoothPos);
@@ -628,6 +701,9 @@
       gl.bindBuffer(gl.ARRAY_BUFFER, scene.meshSmoothNrm);
       gl.enableVertexAttribArray(1);
       gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, scene.meshSmoothCol);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 0, 0);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, scene.meshIdx);
       gl.drawElements(gl.TRIANGLES, scene.meshIdxCount, gl.UNSIGNED_INT, 0);
     }
@@ -635,12 +711,13 @@
     if (state.showWire && scene.wireVertCount > 0) {
       gl.useProgram(progLines);
       gl.uniformMatrix4fv(gl.getUniformLocation(progLines, "uMVP"), false, mvp);
-      const alpha = scene.wireVertCount > 120000 ? 0.14 : (scene.wireVertCount > 24000 ? 0.22 : 0.42);
+      const alpha = scene.wireVertCount > 120000 ? 0.12 : (scene.wireVertCount > 24000 ? 0.20 : 0.42);
       gl.uniform4f(gl.getUniformLocation(progLines, "uColor"), 0.04, 0.09, 0.16, alpha);
       gl.bindBuffer(gl.ARRAY_BUFFER, scene.wireBuf);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
       gl.disableVertexAttribArray(1);
+      gl.disableVertexAttribArray(2);
       gl.drawArrays(gl.LINES, 0, scene.wireVertCount);
     }
     if (state.showCrease && scene.creaseVertCount > 0) {
@@ -651,6 +728,7 @@
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
       gl.disableVertexAttribArray(1);
+      gl.disableVertexAttribArray(2);
       gl.drawArrays(gl.LINES, 0, scene.creaseVertCount);
     }
   }
@@ -779,7 +857,7 @@
     document.getElementById("noiseVal").textContent = parseFloat(noiseRange.value).toFixed(1) + "%";
   });
 
-  // Drag & Drop Custom Upload
+  // Drag & Drop Custom Upload (.ply / .las / .bin / .xyz / .obj)
   const dz = document.getElementById("dropzone");
   const fi = document.getElementById("fileInput");
   dz.addEventListener("click", () => fi.click());
@@ -796,7 +874,11 @@
     state.customBuf = await file.arrayBuffer();
     state.activePreset = null;
     document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
-    document.getElementById("presetDesc").textContent = `Custom File: ${file.name} (${(file.size/1024).toFixed(1)} KB)`;
+    document.getElementById("presetDesc").textContent =
+      `Custom File: ${file.name} (${(file.size/1024).toFixed(1)} KB) — Auto-SOR & Auto-Open active`;
+    document.getElementById("openSel").value = "2";
+    document.getElementById("sorSel").value = "1";
+    document.getElementById("tileSel").value = "0";
     runReconstruct();
   }
 
@@ -807,13 +889,18 @@
     document.getElementById("hudPipe").textContent = r.method || "Done";
 
     const primParts = [];
+    if (r.input_fmt) primParts.push(`Fmt: .${r.input_fmt}`);
+    if (r.has_rgb) primParts.push("RGB Color");
+    if (r.lidar_mode) primParts.push(`${r.lidar_rings}-Ring LiDAR`);
+    if (r.tiles_run > 1) primParts.push(`Tiles: ${r.tiles_run}/${r.tiles_total}`);
+    if (r.sor_removed > 0) primParts.push(`SOR -${r.sor_removed}`);
     if (r.a_planes || r.dom_planes) primParts.push(`Planes: ${r.a_planes || r.dom_planes}`);
     if (r.a_cyls) primParts.push(`Cyls: ${r.a_cyls}`);
     if (r.a_sphs) primParts.push(`Spheres: ${r.a_sphs}`);
-    if (r.plane_cov > 0.05) primParts.push(`PlanarCov: ${(r.plane_cov*100).toFixed(0)}%`);
     if (r.used_qbjp) primParts.push("QBJP");
     if (r.used_jet_subdiv) primParts.push("JetSubdiv-OD");
-    if (r.open_trimmed > 0) primParts.push(`Trimmed: ${r.open_trimmed.toLocaleString()} tris`);
+    if (r.auto_open_trig) primParts.push("Auto-Open");
+    if (r.open_trimmed > 0) primParts.push(`Trimmed: ${r.open_trimmed.toLocaleString()}`);
     document.getElementById("hudPrims").textContent = primParts.length ? primParts.join(" · ") : "Smooth Manifold (OD-GWN)";
 
     const tms = Math.max(r.total_ms || 1, 1);
@@ -831,9 +918,9 @@
     document.getElementById("hudTris").innerHTML =
       `${nTris.toLocaleString()} tris <span style="font-size:11.5px;color:var(--muted);font-weight:600">(${ratio} pts/tri)</span>`;
     document.getElementById("hudPts").textContent =
-      `Input: ${data.num_pts.toLocaleString()} unoriented pts · Exact Audit: ${data.audit_ms.toFixed(1)} ms`;
+      `Input: ${data.num_pts.toLocaleString()} pts · Exact Audit: ${data.audit_ms.toFixed(1)} ms`;
 
-    const isOpen = document.getElementById("openToggle").checked;
+    const isOpen = (r.lidar_mode || r.tiles_run > 1 || r.auto_open_trig || parseInt(document.getElementById("openSel").value, 10) === 1);
     const pills = [
       { k: `SI = ${a.si}`, cls: a.si === 0 ? "ok" : "bad" },
       { k: `BndE = ${a.bnd_e}`, cls: a.bnd_e === 0 ? "ok" : (isOpen ? "warn" : "bad") },
@@ -846,7 +933,7 @@
   }
 
   // ---- WebAssembly Worker Bridge ----
-  const worker = new Worker("./worker.js?v=p16");
+  const worker = new Worker("./worker.js?v=p18");
   let workerReady = false;
 
   worker.onmessage = (ev) => {
@@ -865,10 +952,12 @@
       return;
     }
     if (msg.type === "done") {
-      uploadScene(msg.pts, msg.verts, msg.tris, msg.creases);
+      uploadScene(msg.pts, msg.ptCols, msg.verts, msg.vcols, msg.tris, msg.creases);
       scene.lastObjBytes = msg.objBytes;
-      scene.lastObjName = `${String(msg.source || "mesh").replace(/[^a-zA-Z0-9._-]/g, "_")}_p2m.obj`;
-      document.getElementById("dlBtn").disabled = !(msg.objBytes && msg.objBytes.length > 0);
+      scene.lastPlyBytes = msg.plyBytes;
+      scene.lastBaseName = `${String(msg.source || "mesh").replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9._-]/g, "_")}_p2m`;
+      document.getElementById("dlObjBtn").disabled = !(msg.objBytes && msg.objBytes.length > 0);
+      document.getElementById("dlPlyBtn").disabled = !(msg.plyBytes && msg.plyBytes.length > 0);
       updateHUD(msg);
     }
   };
@@ -884,16 +973,19 @@
     state.busy = true;
     document.getElementById("runBtn").disabled = true;
     document.getElementById("spinMsg").textContent =
-      "Running C++20 WebAssembly reconstruction + FixedInt orient3d_exact audit...";
+      "Running C++20 Phase 18 WebAssembly reconstruction + FixedInt orient3d_exact audit...";
     document.getElementById("spinner").classList.add("show");
 
     const payload = {
       type: "reconstruct",
       presetId: state.customFile ? null : state.activePreset,
+      presetExt: state.activeExt,
       resolution: parseInt(document.getElementById("resSel").value, 10),
       noisePct: parseFloat(document.getElementById("noiseRange").value),
-      openMode: document.getElementById("openToggle").checked,
+      openMode: parseInt(document.getElementById("openSel").value, 10),
       openMult: 3.0,
+      sorMode: parseInt(document.getElementById("sorSel").value, 10),
+      tileGrid: parseInt(document.getElementById("tileSel").value, 10),
       smoothOnly: document.getElementById("smoothOnlyToggle").checked,
     };
     if (state.customFile && state.customBuf) {
@@ -906,18 +998,25 @@
     }
   }
 
-  document.getElementById("runBtn").addEventListener("click", runReconstruct);
-  document.getElementById("dlBtn").addEventListener("click", () => {
-    if (!scene.lastObjBytes) return;
-    const blob = new Blob([scene.lastObjBytes], { type: "text/plain;charset=utf-8" });
+  function downloadBlob(bytes, mime, fname) {
+    if (!bytes) return;
+    const blob = new Blob([bytes], { type: mime });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = scene.lastObjName;
+    a.download = fname;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  document.getElementById("runBtn").addEventListener("click", runReconstruct);
+  document.getElementById("dlObjBtn").addEventListener("click", () => {
+    downloadBlob(scene.lastObjBytes, "text/plain;charset=utf-8", scene.lastBaseName + ".obj");
+  });
+  document.getElementById("dlPlyBtn").addEventListener("click", () => {
+    downloadBlob(scene.lastPlyBytes, "application/octet-stream", scene.lastBaseName + ".ply");
   });
 
   // ---- Init ----
@@ -926,19 +1025,28 @@
   for (const p of PRESETS) {
     const b = document.createElement("button");
     b.className = "preset-btn" + (p.id === state.activePreset ? " active" : "");
-    b.innerHTML = `<span class="preset-name">${p.name}</span><span class="preset-cat">${p.category}</span>`;
+    b.innerHTML = `<span class="preset-name">${p.name}</span><span class="preset-cat${p.real ? ' real' : ''}">${p.category}</span>`;
     b.addEventListener("click", () => {
       if (state.busy) return;
       state.activePreset = p.id;
+      state.activeExt = p.ext || "ply";
       state.customFile = null;
       state.customBuf = null;
       document.querySelectorAll(".preset-btn").forEach(x => x.classList.remove("active"));
       b.classList.add("active");
       document.getElementById("presetDesc").textContent = p.desc;
       document.getElementById("resSel").value = String(p.default_res);
-      document.getElementById("openToggle").checked = !!p.default_open;
+      document.getElementById("openSel").value = String(p.default_open);
+      document.getElementById("tileSel").value = String(p.default_tile || 0);
+      document.getElementById("sorSel").value = "1";
       document.getElementById("noiseRange").value = "0.0";
       document.getElementById("noiseVal").textContent = "0.0%";
+      // Hide wireframe automatically on dense colored LAS/LiDAR meshes for cleaner view
+      const wireOn = !p.real;
+      document.getElementById("wireChk").checked = wireOn;
+      state.showWire = wireOn;
+      document.getElementById("creaseChk").checked = !p.real;
+      state.showCrease = !p.real;
       runReconstruct();
     });
     list.appendChild(b);

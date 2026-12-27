@@ -101,8 +101,10 @@ int main(int argc, char** argv) {
     bool auto_noise_adapt = true;
     bool allow_cad_lock = true;
     bool use_vho = true;        // Exact Local CSG Voronoi Halfspace Oracle
-    bool use_peel = true;       // Phase 7 Idea 3: Residual-Subtraction Plane Peeling (PeelPlanes)!
-    bool use_brep = true;       // Phase 7 Idea 2: Exact Coplanar B-Rep Face Collapse!
+    bool use_peel = true;       // Residual-Subtraction Plane Peeling (PeelPlanes)
+    bool use_brep = true;       // Phase 8 Exp 1: Exact Coplanar Half-Edge Collapse (12-tri cube / 36-tri L-bracket!)
+    bool use_jet = false;       // Phase 8 Exp 3: 2nd-Order Area-Weighted Osculating Quadric Jet Normals (--jet)
+    bool use_hybrid = false;    // Phase 8 Exp 2: Experimental Hybrid CAD+Organic OctBSP (--hybrid)
     bool use_gpu_pca = true;    // Unified GPU k-NN + Area/Eps + PCA kernel
     bool force_sparse = false;
     for (int i = 1; i < argc; ++i) {
@@ -123,6 +125,10 @@ int main(int argc, char** argv) {
         else if (a == "--no-vho") use_vho = false;
         else if (a == "--no-peel") use_peel = false;
         else if (a == "--no-brep") use_brep = false;
+        else if (a == "--jet") use_jet = true;
+        else if (a == "--no-jet") use_jet = false;
+        else if (a == "--hybrid") use_hybrid = true;
+        else if (a == "--no-hybrid") use_hybrid = false;
         else if (a == "--no-gpu-pca") use_gpu_pca = false;
         else if (a == "--sparse") force_sparse = true;
     }
@@ -247,6 +253,9 @@ int main(int argc, char** argv) {
         p2m::snap_unpatched_normals(tree, patches, nrm, 14, 16);
         if (noise_adapted) {
             p2m::bilateral_filter_normals(tree, nrm, 2, 16, 18.0);
+        } else if (use_jet && !cad_mode) {
+            // Phase 8 Exp 3: 2nd-order area-weighted osculating quadric jet normal refinement!
+            p2m::refine_normals_quadric_jet(tree, nrm, 20);
         }
     } else {
 #ifdef P2M_HAS_CUDA
@@ -310,8 +319,12 @@ int main(int argc, char** argv) {
     auto dom_det = use_peel
         ? p2m::detect_dominant_planes_peeling(tree, nrm, cell_h, &plane_cov, 0.012, 0.12)
         : p2m::detect_dominant_planes_detailed(tree, nrm, cell_h, &plane_cov, 0.012, 0.12);
-    const bool is_polyhedral_cad = cad_mode || (dom_det.size() >= 3);
-    const bool use_sparse = (!is_polyhedral_cad) && (force_sparse || grid_N >= 192);
+    const bool is_polyhedral_cad = cad_mode || (dom_det.size() >= 3 && plane_cov >= 0.78);
+    // Phase 8 Exp 2: Hybrid CAD+Organic mode (e.g. cylinder with 2 flat caps + curved barrel,
+    // or drilled box with 6 flat walls + curved bore -> plane_cov in [0.15, 0.78)!)
+    const bool is_hybrid_cad_organic = (!is_polyhedral_cad) && use_hybrid &&
+                                       (!dom_det.empty()) && (plane_cov >= 0.15);
+    const bool use_sparse = (!is_polyhedral_cad && !is_hybrid_cad_organic) && (force_sparse || grid_N >= 192);
 
     p2m::TriMesh mesh;
     p2m::OctBSPStats st{};
@@ -565,6 +578,19 @@ int main(int argc, char** argv) {
                 }
                 bo.locked_cell_planes = &locked_cells;
             }
+        } else if (is_hybrid_cad_organic) {
+            // Phase 8 Exp 2: Hybrid CAD+Organic OctBSP!
+            // Flat planar faces & 90-deg circular rims use exact preseeded SharpBSP planes,
+            // while curved cylindrical/organic surfaces seamlessly use smooth Kuhn-MT!
+            bo.preseeded_planes = dom_pl;
+            bo.flat_cos_thresh = 0.992;
+            bo.flat_err_frac = 0.04;
+            bo.sharp_cos_thresh = 0.70;
+            bo.sharp_err_ratio = 0.35;
+            bo.pool_cos_thresh = 0.975;
+            bo.pool_dist_frac = 0.18;
+            bo.allow_unconditional_opposite = false;
+            bo.probe_thin_cells = false;
         } else {
             bo.flat_cos_thresh = 2.0;
             bo.sharp_cos_thresh = -2.0;
@@ -574,16 +600,17 @@ int main(int argc, char** argv) {
 
         mesh = p2m::extract_octbsp_contouring(gf, bo, &st);
 
-        // Phase 7 Idea 2: Exact Coplanar B-Rep Face Collapse (verified by exact FixedInt auditor!)
-        if (used_cad_lock && use_brep && !dom_pl.empty()) {
-            if (auto collapsed = p2m::collapse_coplanar_brep_mesh(mesh, dom_pl, cell_h)) {
-                auto caud = p2m::audit_mesh_exact(*collapsed);
-                if (caud.self_intersections == 0 && caud.boundary_edges == 0 &&
-                    caud.non_manifold_edges == 0 && caud.degenerate_tris == 0 &&
-                    caud.num_tris > 0 && caud.num_tris < mesh.tris.size()) {
-                    mesh = std::move(*collapsed);
-                    used_brep = true;
-                }
+        // Phase 8 Exp 1: Topology-Preserving Exact Coplanar Half-Edge Collapse!
+        // Collapses 5,000+ grid-chopped CAD tris down to minimal B-Rep polyhedra (12-tri cube /
+        // 20-tri L-bracket / 12-tri thin plate / 8-tri acute wedge), verified by exact FixedInt auditor!
+        if (used_cad_lock && use_brep) {
+            p2m::TriMesh collapsed = p2m::collapse_coplanar_halfedge_mesh(mesh, 1e-4, 4e-3);
+            auto caud = p2m::audit_mesh_exact(collapsed);
+            if (caud.self_intersections == 0 && caud.boundary_edges == 0 &&
+                caud.non_manifold_edges == 0 && caud.degenerate_tris == 0 &&
+                caud.num_tris > 0 && caud.num_tris < mesh.tris.size()) {
+                mesh = std::move(collapsed);
+                used_brep = true;
             }
         }
     }

@@ -990,7 +990,7 @@ inline void fix_parallel_slab_patches(const MortonTreecode& tree,
     for (size_t a = 0; a < large.size(); ++a) {
         for (size_t b = a + 1; b < large.size(); ++b) {
             double nd = dot(large[a].mean_n, large[b].mean_n);
-            if (nd > 0.985) {  // Strict parallel slab (< 10 deg; never triggers on 20-deg acute wedges!)
+            if (nd > 0.96) {  // Parallel slab (< 16 deg; safely rejects 20-deg acute wedges where cos=0.940!)
                 // Parallel large planar faces pointing the SAME direction -> flip into outward pair!
                 Vec3d ref_n = normalize(large[a].mean_n + large[b].mean_n);
                 double sep = dot(large[a].cen - large[b].cen, ref_n);
@@ -1009,6 +1009,86 @@ inline void fix_parallel_slab_patches(const MortonTreecode& tree,
             }
         }
     }
+}
+
+// ============================================================================
+// Phase 8 Experiment 3: 2nd-Order Area-Weighted Osculating Quadric Jet Normal Refinement
+// Fits z(u,v) = c0 + c1*u + c2*v + c3*u^2 + c4*u*v + c5*v^2 weighted by Voronoi area
+// a_j * exp(-d^2 / (2*sigma^2)) -> eliminates asymmetric sampling tilt on sparse curved tubes!
+// ============================================================================
+inline void refine_normals_quadric_jet(const MortonTreecode& tree,
+                                       std::vector<Vec3d>& normals,
+                                       int k_nbr = 20) {
+    const int32_t N = static_cast<int32_t>(tree.points.size());
+    if (N < 32) return;
+    std::vector<Vec3d> out = normals;
+    std::vector<std::pair<double, int32_t>> nbrs;
+
+    for (int32_t i = 0; i < N; ++i) {
+        const Vec3d& pi = tree.points[i];
+        const Vec3d& n0 = normals[i];
+        tree.knn_query(pi, k_nbr, nbrs);
+        if (nbrs.size() < 8) continue;
+
+        Vec3d ref = (std::abs(n0.x) < 0.8) ? Vec3d{1, 0, 0} : Vec3d{0, 1, 0};
+        Vec3d e1 = normalize(cross(ref, n0));
+        Vec3d e2 = cross(n0, e1);
+
+        double sigma2 = std::max(nbrs.back().first * 0.5, 1e-10);
+        double inv_2s2 = 0.5 / sigma2;
+        double scale = std::sqrt(std::max(nbrs.back().first, 1e-10));
+        double inv_sc = 1.0 / scale;
+
+        double A[6][7] = {{0}};
+        int valid = 0;
+        for (const auto& [d2, j] : nbrs) {
+            if (dot(normals[j], n0) < 0.55) continue;  // never fit across sharp creases
+            Vec3d d = (tree.points[j] - pi) * inv_sc;
+            double u = dot(d, e1), v = dot(d, e2), z = dot(d, n0);
+            double w = tree.areas[j] * std::exp(-d2 * inv_2s2);
+            double phi[6] = {1.0, u, v, u * u, u * v, v * v};
+            for (int r = 0; r < 6; ++r) {
+                for (int c = 0; c < 6; ++c) A[r][c] += w * phi[r] * phi[c];
+                A[r][6] += w * phi[r] * z;
+            }
+            ++valid;
+        }
+        if (valid < 8) continue;
+        // Tiny Tikhonov damping on quadratic terms only (stability on planar/degenerate neighborhoods)
+        for (int r = 0; r < 6; ++r) A[r][r] += (r < 3 ? 1e-10 : 1e-6);
+
+        // 6x6 Gaussian elimination with partial pivoting
+        bool ok = true;
+        for (int col = 0; col < 6; ++col) {
+            int piv = col;
+            double best = std::abs(A[col][col]);
+            for (int r = col + 1; r < 6; ++r) {
+                if (std::abs(A[r][col]) > best) { best = std::abs(A[r][col]); piv = r; }
+            }
+            if (best < 1e-12) { ok = false; break; }
+            if (piv != col) {
+                for (int c = col; c < 7; ++c) std::swap(A[col][c], A[piv][c]);
+            }
+            double inv_p = 1.0 / A[col][col];
+            for (int r = col + 1; r < 6; ++r) {
+                double f = A[r][col] * inv_p;
+                for (int c = col; c < 7; ++c) A[r][c] -= f * A[col][c];
+            }
+        }
+        if (!ok) continue;
+        double coef[6] = {0};
+        for (int r = 5; r >= 0; --r) {
+            double s = A[r][6];
+            for (int c = r + 1; c < 6; ++c) s -= A[r][c] * coef[c];
+            coef[r] = s / A[r][r];
+        }
+        double c1 = coef[1], c2 = coef[2];
+        if (std::isfinite(c1) && std::isfinite(c2) && (c1 * c1 + c2 * c2) < 0.35) {
+            Vec3d nj = normalize(n0 - e1 * c1 - e2 * c2);
+            if (dot(nj, n0) > 0.80) out[i] = nj;
+        }
+    }
+    normals.swap(out);
 }
 
 // ============================================================================

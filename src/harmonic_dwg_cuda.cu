@@ -29,6 +29,32 @@ namespace {
 struct DevVec3d { double x, y, z; };
 struct DevVec3f { float x, y, z; };
 
+// Zero-leak RAII device buffer wrapper for CUDA allocations
+template <typename T>
+struct CudaBuf {
+    T* ptr = nullptr;
+    size_t count = 0;
+    CudaBuf() = default;
+    explicit CudaBuf(size_t n) { alloc(n); }
+    ~CudaBuf() { reset(); }
+    CudaBuf(const CudaBuf&) = delete;
+    CudaBuf& operator=(const CudaBuf&) = delete;
+    void alloc(size_t n) {
+        reset();
+        if (n > 0) {
+            CUDA_CHECK(cudaMalloc(&ptr, n * sizeof(T)));
+            count = n;
+        }
+    }
+    void zero() {
+        if (ptr && count > 0) CUDA_CHECK(cudaMemset(ptr, 0, count * sizeof(T)));
+    }
+    void reset() {
+        if (ptr) { cudaFree(ptr); ptr = nullptr; count = 0; }
+    }
+    T* get() const noexcept { return ptr; }
+};
+
 // Compact FP32 octree node (128 bytes: includes AABB center+half for fast GPU narrow-band MLS!)
 struct OctNodeF {
     int32_t child[8];
@@ -146,7 +172,7 @@ __device__ inline void eval_treecode_fp32(
     stack[top++] = 0;
 
     while (top > 0) {
-        const OctNodeF nd = nodes[stack[--top]];
+        const OctNodeF& nd = nodes[stack[--top]];
         float dx = nd.px - qx, dy = nd.py - qy, dz = nd.pz - qz;
         float d2 = dx * dx + dy * dy + dz * dz;
 
@@ -189,7 +215,7 @@ __device__ inline void eval_treecode_fp32(
             }
         } else {
             for (int oct = 0; oct < 8; ++oct) {
-                if (nd.child[oct] >= 0) stack[top++] = nd.child[oct];
+                if (nd.child[oct] >= 0 && top < 96) stack[top++] = nd.child[oct];
             }
         }
     }
@@ -459,7 +485,8 @@ void eval_gwn_grid_cuda(const MortonTreecode& tree,
     const int32_t P = static_cast<int32_t>(tree.points.size());
     const int32_t N1 = N + 1;
     const int64_t total = static_cast<int64_t>(N1) * N1 * N1;
-    out_vals.resize(static_cast<size_t>(total));
+    out_vals.assign(static_cast<size_t>(total), 0.0);
+    if (P == 0 || tree.nodes.empty() || N <= 0) { if (out_ms) *out_ms = 0.0; return; }
     const int block = 128;
     const int grid = static_cast<int>((total + block - 1) / block);
     const double h = (2.0 * B) / N;
@@ -1075,7 +1102,8 @@ void eval_gwn_points_cuda(const MortonTreecode& tree,
 // ============================================================================
 namespace {
 
-__device__ inline float eval_treecode_od_fp32(
+template <bool HasCurv>
+__device__ inline float eval_treecode_od_fp32_t(
     float qx, float qy, float qz,
     const OctNodeF* __restrict__ nodes,
     const DevVec3f* __restrict__ points,
@@ -1092,7 +1120,7 @@ __device__ inline float eval_treecode_od_fp32(
     stack[top++] = 0;
 
     while (top > 0) {
-        const OctNodeF nd = nodes[stack[--top]];
+        const OctNodeF& nd = nodes[stack[--top]];
         float dx = nd.px - qx, dy = nd.py - qy, dz = nd.pz - qz;
         float d2 = dx * dx + dy * dy + dz * dz;
 
@@ -1124,11 +1152,8 @@ __device__ inline float eval_treecode_od_fp32(
                 } else {
                     float rho2 = fmaxf(0.0f, r2 - dn * dn);
                     float inv_R = 1.0f / fmaxf(R, 1e-6f);
-                    // Phase 7 Idea 1: Curvature-Conforming Quadric Oblate Disk (QOD-GWN)!
-                    // Bends oblate depth z along the exact local osculating paraboloid -0.5*H*rho^2
-                    // with smooth 1/(1+(r/R)^4) decay -> zero flat-shingle bias, exact far-field dipole!
                     float dn_eff = dn;
-                    if (mean_curv) {
+                    if constexpr (HasCurv) {
                         float H = mean_curv[i];
                         if (H != 0.0f) {
                             float tau2 = r2 * inv_R * inv_R;
@@ -1160,11 +1185,27 @@ __device__ inline float eval_treecode_od_fp32(
             }
         } else {
             for (int oct = 0; oct < 8; ++oct) {
-                if (nd.child[oct] >= 0) stack[top++] = nd.child[oct];
+                if (nd.child[oct] >= 0 && top < 96) stack[top++] = nd.child[oct];
             }
         }
     }
     return w * INV_4PI;
+}
+
+__device__ inline float eval_treecode_od_fp32(
+    float qx, float qy, float qz,
+    const OctNodeF* __restrict__ nodes,
+    const DevVec3f* __restrict__ points,
+    const DevVec3f* __restrict__ normals,
+    const float* __restrict__ areas,
+    const float* __restrict__ disk_r,
+    const float* __restrict__ mean_curv,
+    float theta2)
+{
+    if (mean_curv) {
+        return eval_treecode_od_fp32_t<true>(qx, qy, qz, nodes, points, normals, areas, disk_r, mean_curv, theta2);
+    }
+    return eval_treecode_od_fp32_t<false>(qx, qy, qz, nodes, points, normals, areas, disk_r, nullptr, theta2);
 }
 
 __global__ void kernel_eval_od_gwn_grid_fp32(
@@ -1304,8 +1345,8 @@ __global__ void kernel_knn_pca_area_fp32(
     int32_t* row = out_knn_idx + static_cast<int64_t>(idx) * K;
     for (int m = 0; m < K; ++m) row[m] = (m < cnt) ? best_id[m] : -1;
 
-    // 1. Area & eps (matches MortonTreecode::estimate_areas_and_eps(k=8, eps_mult)!)
-    int ka = (cnt < 8) ? cnt : 8;
+    // 1. Area & eps (matches MortonTreecode::estimate_areas_and_eps(k=8, eps_mult) = 8 non-self nbrs!)
+    int ka = (cnt < 9) ? cnt : 9;
     float r2_k = (ka > 1) ? best_d2[ka - 1] : 1e-6f;
     float d_k = sqrtf(fmaxf(r2_k, 1e-12f));
     constexpr float PI_F = 3.14159265f;
@@ -1381,63 +1422,10 @@ void eval_od_gwn_grid_cuda(const MortonTreecode& tree,
                            std::vector<double>& out_vals,
                            double* out_ms,
                            const std::vector<double>* mean_curv) {
-    const int32_t P = static_cast<int32_t>(tree.points.size());
-    const int32_t N1 = N + 1;
-    const int64_t total = static_cast<int64_t>(N1) * N1 * N1;
-    out_vals.resize(static_cast<size_t>(total));
-
-    std::vector<OctNodeF> h_nodes;
-    pack_nodes_fp32(tree.nodes, h_nodes);
-    std::vector<DevVec3f> h_pts(P), h_nrm(P);
-    std::vector<float> h_areas(P), h_diskr(P), h_out(static_cast<size_t>(total));
-    const bool has_H = (mean_curv && static_cast<int32_t>(mean_curv->size()) == P);
-    std::vector<float> h_curv(has_H ? P : 0);
-    constexpr double INV_PI = 0.3183098861837907;
-    for (int32_t i = 0; i < P; ++i) {
-        h_pts[i] = {static_cast<float>(tree.points[i].x), static_cast<float>(tree.points[i].y), static_cast<float>(tree.points[i].z)};
-        h_nrm[i] = {static_cast<float>(normals[i].x), static_cast<float>(normals[i].y), static_cast<float>(normals[i].z)};
-        h_areas[i] = static_cast<float>(tree.areas[i]);
-        h_diskr[i] = static_cast<float>(std::max(disk_alpha * std::sqrt(tree.areas[i] * INV_PI), 1e-4));
-        if (has_H) h_curv[i] = static_cast<float>((*mean_curv)[i]);
-    }
-
-    OctNodeF* d_nodes = nullptr;
-    DevVec3f *d_pts = nullptr, *d_nrm = nullptr;
-    float *d_areas = nullptr, *d_diskr = nullptr, *d_curv = nullptr, *d_out = nullptr;
-    CUDA_CHECK(cudaMalloc(&d_nodes, h_nodes.size() * sizeof(OctNodeF)));
-    CUDA_CHECK(cudaMalloc(&d_pts, P * sizeof(DevVec3f)));
-    CUDA_CHECK(cudaMalloc(&d_nrm, P * sizeof(DevVec3f)));
-    CUDA_CHECK(cudaMalloc(&d_areas, P * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&d_diskr, P * sizeof(float)));
-    if (has_H) {
-        CUDA_CHECK(cudaMalloc(&d_curv, P * sizeof(float)));
-        CUDA_CHECK(cudaMemcpy(d_curv, h_curv.data(), P * sizeof(float), cudaMemcpyHostToDevice));
-    }
-    CUDA_CHECK(cudaMalloc(&d_out, total * sizeof(float)));
-    CUDA_CHECK(cudaMemcpy(d_nodes, h_nodes.data(), h_nodes.size() * sizeof(OctNodeF), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_pts, h_pts.data(), P * sizeof(DevVec3f), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_nrm, h_nrm.data(), P * sizeof(DevVec3f), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_areas, h_areas.data(), P * sizeof(float), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_diskr, h_diskr.data(), P * sizeof(float), cudaMemcpyHostToDevice));
-
-    const int block = 128;
-    const int grid = static_cast<int>((total + block - 1) / block);
-    const float h = static_cast<float>((2.0 * B) / N);
-    auto t0 = std::chrono::steady_clock::now();
-    kernel_eval_od_gwn_grid_fp32<<<grid, block>>>(
-        N1, static_cast<float>(B), h, static_cast<float>(w_iso), static_cast<float>(theta * theta),
-        d_nodes, d_pts, d_nrm, d_areas, d_diskr, d_curv, d_out);
-    CUDA_CHECK(cudaDeviceSynchronize());
-    auto t1 = std::chrono::steady_clock::now();
-    if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-
-    CUDA_CHECK(cudaMemcpy(h_out.data(), d_out, total * sizeof(float), cudaMemcpyDeviceToHost));
-    for (size_t i = 0; i < static_cast<size_t>(total); ++i) out_vals[i] = static_cast<double>(h_out[i]);
-
-    CUDA_CHECK(cudaFree(d_nodes)); CUDA_CHECK(cudaFree(d_pts)); CUDA_CHECK(cudaFree(d_nrm));
-    CUDA_CHECK(cudaFree(d_areas)); CUDA_CHECK(cudaFree(d_diskr));
-    if (d_curv) CUDA_CHECK(cudaFree(d_curv));
-    CUDA_CHECK(cudaFree(d_out));
+    CudaTreecodeContext ctx;
+    ctx.upload_geometry(tree);
+    ctx.sync_normals_and_moments(tree, normals, disk_alpha, mean_curv);
+    ctx.eval_od_gwn_grid(N, B, w_iso, theta, out_vals, out_ms);
 }
 
 void eval_od_gwn_points_cuda(const MortonTreecode& tree,
@@ -1448,67 +1436,10 @@ void eval_od_gwn_points_cuda(const MortonTreecode& tree,
                              std::vector<double>& out_vals,
                              double* out_ms,
                              const std::vector<double>* mean_curv) {
-    const int32_t Q = static_cast<int32_t>(query_pts.size());
-    out_vals.resize(static_cast<size_t>(Q));
-    if (Q == 0) { if (out_ms) *out_ms = 0.0; return; }
-    const int32_t P = static_cast<int32_t>(tree.points.size());
-
-    std::vector<OctNodeF> h_nodes;
-    pack_nodes_fp32(tree.nodes, h_nodes);
-    std::vector<DevVec3f> h_pts(P), h_nrm(P), h_q(Q);
-    std::vector<float> h_areas(P), h_diskr(P), h_out(Q);
-    const bool has_H = (mean_curv && static_cast<int32_t>(mean_curv->size()) == P);
-    std::vector<float> h_curv(has_H ? P : 0);
-    constexpr double INV_PI = 0.3183098861837907;
-    for (int32_t i = 0; i < P; ++i) {
-        h_pts[i] = {static_cast<float>(tree.points[i].x), static_cast<float>(tree.points[i].y), static_cast<float>(tree.points[i].z)};
-        h_nrm[i] = {static_cast<float>(normals[i].x), static_cast<float>(normals[i].y), static_cast<float>(normals[i].z)};
-        h_areas[i] = static_cast<float>(tree.areas[i]);
-        h_diskr[i] = static_cast<float>(std::max(disk_alpha * std::sqrt(tree.areas[i] * INV_PI), 1e-4));
-        if (has_H) h_curv[i] = static_cast<float>((*mean_curv)[i]);
-    }
-    for (int32_t i = 0; i < Q; ++i) {
-        h_q[i] = {static_cast<float>(query_pts[i].x), static_cast<float>(query_pts[i].y), static_cast<float>(query_pts[i].z)};
-    }
-
-    OctNodeF* d_nodes = nullptr;
-    DevVec3f *d_pts = nullptr, *d_nrm = nullptr, *d_q = nullptr;
-    float *d_areas = nullptr, *d_diskr = nullptr, *d_curv = nullptr, *d_out = nullptr;
-    CUDA_CHECK(cudaMalloc(&d_nodes, h_nodes.size() * sizeof(OctNodeF)));
-    CUDA_CHECK(cudaMalloc(&d_pts, P * sizeof(DevVec3f)));
-    CUDA_CHECK(cudaMalloc(&d_nrm, P * sizeof(DevVec3f)));
-    CUDA_CHECK(cudaMalloc(&d_areas, P * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&d_diskr, P * sizeof(float)));
-    if (has_H) {
-        CUDA_CHECK(cudaMalloc(&d_curv, P * sizeof(float)));
-        CUDA_CHECK(cudaMemcpy(d_curv, h_curv.data(), P * sizeof(float), cudaMemcpyHostToDevice));
-    }
-    CUDA_CHECK(cudaMalloc(&d_q, Q * sizeof(DevVec3f)));
-    CUDA_CHECK(cudaMalloc(&d_out, Q * sizeof(float)));
-    CUDA_CHECK(cudaMemcpy(d_nodes, h_nodes.data(), h_nodes.size() * sizeof(OctNodeF), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_pts, h_pts.data(), P * sizeof(DevVec3f), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_nrm, h_nrm.data(), P * sizeof(DevVec3f), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_areas, h_areas.data(), P * sizeof(float), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_diskr, h_diskr.data(), P * sizeof(float), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_q, h_q.data(), Q * sizeof(DevVec3f), cudaMemcpyHostToDevice));
-
-    const int block = 128;
-    const int grid = (Q + block - 1) / block;
-    auto t0 = std::chrono::steady_clock::now();
-    kernel_eval_od_gwn_points_fp32<<<grid, block>>>(
-        Q, static_cast<float>(w_iso), static_cast<float>(theta * theta),
-        d_nodes, d_pts, d_nrm, d_areas, d_diskr, d_curv, d_q, d_out);
-    CUDA_CHECK(cudaDeviceSynchronize());
-    auto t1 = std::chrono::steady_clock::now();
-    if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-
-    CUDA_CHECK(cudaMemcpy(h_out.data(), d_out, Q * sizeof(float), cudaMemcpyDeviceToHost));
-    for (int32_t i = 0; i < Q; ++i) out_vals[i] = static_cast<double>(h_out[i]);
-
-    CUDA_CHECK(cudaFree(d_nodes)); CUDA_CHECK(cudaFree(d_pts)); CUDA_CHECK(cudaFree(d_nrm));
-    CUDA_CHECK(cudaFree(d_areas)); CUDA_CHECK(cudaFree(d_diskr));
-    if (d_curv) CUDA_CHECK(cudaFree(d_curv));
-    CUDA_CHECK(cudaFree(d_q)); CUDA_CHECK(cudaFree(d_out));
+    CudaTreecodeContext ctx;
+    ctx.upload_geometry(tree);
+    ctx.sync_normals_and_moments(tree, normals, disk_alpha, mean_curv);
+    ctx.eval_od_gwn_points(query_pts, w_iso, theta, out_vals, out_ms);
 }
 
 void bisect_od_gwn_edges_cuda(const MortonTreecode& tree,
@@ -1521,73 +1452,10 @@ void bisect_od_gwn_edges_cuda(const MortonTreecode& tree,
                               std::vector<double>& out_t,
                               double* out_ms,
                               const std::vector<double>* mean_curv) {
-    const int32_t E = static_cast<int32_t>(edge_a.size());
-    out_t.resize(static_cast<size_t>(E));
-    if (E == 0) { if (out_ms) *out_ms = 0.0; return; }
-    const int32_t P = static_cast<int32_t>(tree.points.size());
-
-    std::vector<OctNodeF> h_nodes;
-    pack_nodes_fp32(tree.nodes, h_nodes);
-    std::vector<DevVec3f> h_pts(P), h_nrm(P), h_ea(E), h_eb(E);
-    std::vector<float> h_areas(P), h_diskr(P), h_efa(E), h_out(E);
-    const bool has_H = (mean_curv && static_cast<int32_t>(mean_curv->size()) == P);
-    std::vector<float> h_curv(has_H ? P : 0);
-    constexpr double INV_PI = 0.3183098861837907;
-    for (int32_t i = 0; i < P; ++i) {
-        h_pts[i] = {static_cast<float>(tree.points[i].x), static_cast<float>(tree.points[i].y), static_cast<float>(tree.points[i].z)};
-        h_nrm[i] = {static_cast<float>(normals[i].x), static_cast<float>(normals[i].y), static_cast<float>(normals[i].z)};
-        h_areas[i] = static_cast<float>(tree.areas[i]);
-        h_diskr[i] = static_cast<float>(std::max(disk_alpha * std::sqrt(tree.areas[i] * INV_PI), 1e-4));
-        if (has_H) h_curv[i] = static_cast<float>((*mean_curv)[i]);
-    }
-    for (int32_t i = 0; i < E; ++i) {
-        h_ea[i] = {static_cast<float>(edge_a[i].x), static_cast<float>(edge_a[i].y), static_cast<float>(edge_a[i].z)};
-        h_eb[i] = {static_cast<float>(edge_b[i].x), static_cast<float>(edge_b[i].y), static_cast<float>(edge_b[i].z)};
-        h_efa[i] = static_cast<float>(edge_fa[i]);
-    }
-
-    OctNodeF* d_nodes = nullptr;
-    DevVec3f *d_pts = nullptr, *d_nrm = nullptr, *d_ea = nullptr, *d_eb = nullptr;
-    float *d_areas = nullptr, *d_diskr = nullptr, *d_curv = nullptr, *d_efa = nullptr, *d_out = nullptr;
-    CUDA_CHECK(cudaMalloc(&d_nodes, h_nodes.size() * sizeof(OctNodeF)));
-    CUDA_CHECK(cudaMalloc(&d_pts, P * sizeof(DevVec3f)));
-    CUDA_CHECK(cudaMalloc(&d_nrm, P * sizeof(DevVec3f)));
-    CUDA_CHECK(cudaMalloc(&d_areas, P * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&d_diskr, P * sizeof(float)));
-    if (has_H) {
-        CUDA_CHECK(cudaMalloc(&d_curv, P * sizeof(float)));
-        CUDA_CHECK(cudaMemcpy(d_curv, h_curv.data(), P * sizeof(float), cudaMemcpyHostToDevice));
-    }
-    CUDA_CHECK(cudaMalloc(&d_ea, E * sizeof(DevVec3f)));
-    CUDA_CHECK(cudaMalloc(&d_eb, E * sizeof(DevVec3f)));
-    CUDA_CHECK(cudaMalloc(&d_efa, E * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&d_out, E * sizeof(float)));
-    CUDA_CHECK(cudaMemcpy(d_nodes, h_nodes.data(), h_nodes.size() * sizeof(OctNodeF), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_pts, h_pts.data(), P * sizeof(DevVec3f), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_nrm, h_nrm.data(), P * sizeof(DevVec3f), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_areas, h_areas.data(), P * sizeof(float), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_diskr, h_diskr.data(), P * sizeof(float), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_ea, h_ea.data(), E * sizeof(DevVec3f), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_eb, h_eb.data(), E * sizeof(DevVec3f), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_efa, h_efa.data(), E * sizeof(float), cudaMemcpyHostToDevice));
-
-    const int block = 128;
-    const int grid = (E + block - 1) / block;
-    auto t0 = std::chrono::steady_clock::now();
-    kernel_bisect_od_edges_fp32<<<grid, block>>>(
-        E, static_cast<float>(w_iso), static_cast<float>(theta * theta),
-        d_nodes, d_pts, d_nrm, d_areas, d_diskr, d_curv, d_ea, d_eb, d_efa, d_out);
-    CUDA_CHECK(cudaDeviceSynchronize());
-    auto t1 = std::chrono::steady_clock::now();
-    if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-
-    CUDA_CHECK(cudaMemcpy(h_out.data(), d_out, E * sizeof(float), cudaMemcpyDeviceToHost));
-    for (int32_t i = 0; i < E; ++i) out_t[i] = static_cast<double>(h_out[i]);
-
-    CUDA_CHECK(cudaFree(d_nodes)); CUDA_CHECK(cudaFree(d_pts)); CUDA_CHECK(cudaFree(d_nrm));
-    CUDA_CHECK(cudaFree(d_areas)); CUDA_CHECK(cudaFree(d_diskr));
-    if (d_curv) CUDA_CHECK(cudaFree(d_curv));
-    CUDA_CHECK(cudaFree(d_ea)); CUDA_CHECK(cudaFree(d_eb)); CUDA_CHECK(cudaFree(d_efa)); CUDA_CHECK(cudaFree(d_out));
+    CudaTreecodeContext ctx;
+    ctx.upload_geometry(tree);
+    ctx.sync_normals_and_moments(tree, normals, disk_alpha, mean_curv);
+    ctx.bisect_od_gwn_edges(w_iso, theta, edge_a, edge_b, edge_fa, out_t, out_ms);
 }
 
 void compute_knn_pca_area_cuda(const MortonTreecode& tree,
@@ -1693,7 +1561,8 @@ __device__ inline int32_t lookup_brick_corner(
 {
     int cx = gx >> 2, cy = gy >> 2, cz = gz >> 2;
     if (cx < 0 || cx >= Nc || cy < 0 || cy >= Nc || cz < 0 || cz >= Nc) return -1;
-    int32_t bid = brick_table[(cz * Nc + cy) * Nc + cx];
+    int64_t bidx = (static_cast<int64_t>(cz) * Nc + cy) * Nc + cx;
+    int32_t bid = brick_table[bidx];
     if (bid < 0) return -1;
     int local = ((gz & 3) << 4) | ((gy & 3) << 2) | (gx & 3);
     return (bid << 6) | local;
@@ -1811,7 +1680,9 @@ __global__ void kernel_detect_brick_edges(
 
     // Warp-aggregated compaction keeps all active edges of the same brick contiguous in memory,
     // giving ~3x higher SIMD warp coherence in kernel_solve_brick_edges_od_fp32!
-    const unsigned mask = __activemask();
+    // Block size is 128 (multiple of 32), so explicit __syncwarp(0xffffffffu) is safe under SM 7.5 ITS!
+    constexpr unsigned mask = 0xffffffffu;
+    __syncwarp(mask);
     const int lane = threadIdx.x & 31;
     for (int dir = 0; dir < 7; ++dir) {
         float fv = 0.0f;
@@ -1907,6 +1778,7 @@ __global__ void kernel_solve_brick_edges_od_fp32(
     }
     float denom = flo - fhi;
     float tf = (fabsf(denom) > 1e-12f) ? (lo + (hi - lo) * (flo / denom)) : (0.5f * (lo + hi));
+    tf = fminf(fmaxf(tf, 0.0f), 1.0f);
     int q = __float2int_rn(tf * 1024.0f);
     if (q < 1) q = 1;
     if (q > 1023) q = 1023;
@@ -2204,8 +2076,9 @@ double CudaTreecodeContext::run_dwg_jacobi(MortonTreecode& tree,
                                            int iters, double theta, double damping,
                                            double* out_kernel_ms) {
     const int32_t N = impl->P;
-    if (N == 0) return 0.5;
+    if (N == 0 || iters <= 0) return 0.5;
     if (!impl->has_areas) {
+        if (static_cast<int32_t>(tree.areas.size()) < N || static_cast<int32_t>(tree.eps.size()) < N) return 0.5;
         std::vector<float> h_a(N), h_e(N);
         for (int32_t i = 0; i < N; ++i) {
             h_a[i] = static_cast<float>(tree.areas[i]);
@@ -2259,6 +2132,15 @@ double CudaTreecodeContext::run_dwg_jacobi(MortonTreecode& tree,
     if (out_kernel_ms) *out_kernel_ms = k_ms;
 
     CUDA_CHECK(cudaMemcpy(h_w.data(), impl->d_w, N * sizeof(float), cudaMemcpyDeviceToHost));
+    double w_sum = 0.0;
+    for (int32_t i = 0; i < N; ++i) w_sum += static_cast<double>(h_w[i]);
+    if (w_sum < 0.0) {
+        for (int32_t i = 0; i < N; ++i) {
+            normals[i] = -normals[i];
+            h_w[i] = -h_w[i];
+        }
+    }
+    tree.update_moments(normals);
     std::nth_element(h_w.begin(), h_w.begin() + static_cast<std::ptrdiff_t>(N / 2), h_w.end());
     return static_cast<double>(h_w[N / 2]);
 }
@@ -2311,40 +2193,94 @@ void CudaTreecodeContext::sync_normals_and_moments(const MortonTreecode& tree,
     CUDA_CHECK(cudaDeviceSynchronize());
 }
 
+void CudaTreecodeContext::eval_od_gwn_grid(int N, double B, double w_iso, double theta,
+                                           std::vector<double>& out_vals,
+                                           double* out_ms) {
+    const int32_t N1 = N + 1;
+    const int64_t total = static_cast<int64_t>(N1) * N1 * N1;
+    out_vals.assign(static_cast<size_t>(total), 0.0);
+    if (impl->P == 0 || N <= 0) { if (out_ms) *out_ms = 0.0; return; }
+    CudaBuf<float> d_out(static_cast<size_t>(total));
+    const int block = 128;
+    const int grid = static_cast<int>((total + block - 1) / block);
+    const float h = static_cast<float>((2.0 * B) / N);
+    auto t0 = std::chrono::steady_clock::now();
+    kernel_eval_od_gwn_grid_fp32<<<grid, block>>>(
+        N1, static_cast<float>(B), h, static_cast<float>(w_iso), static_cast<float>(theta * theta),
+        impl->d_nodes, impl->d_pts, impl->d_nrm, impl->d_areas, impl->d_diskr,
+        impl->has_curv ? impl->d_curv : nullptr, d_out.get());
+    CUDA_CHECK(cudaDeviceSynchronize());
+    auto t1 = std::chrono::steady_clock::now();
+    if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    std::vector<float> h_out(static_cast<size_t>(total));
+    CUDA_CHECK(cudaMemcpy(h_out.data(), d_out.get(), static_cast<size_t>(total) * sizeof(float), cudaMemcpyDeviceToHost));
+    for (size_t i = 0; i < static_cast<size_t>(total); ++i) out_vals[i] = static_cast<double>(h_out[i]);
+}
+
+void CudaTreecodeContext::bisect_od_gwn_edges(double w_iso, double theta,
+                                              const std::vector<Vec3d>& edge_a,
+                                              const std::vector<Vec3d>& edge_b,
+                                              const std::vector<double>& edge_fa,
+                                              std::vector<double>& out_t,
+                                              double* out_ms) {
+    const int32_t E = static_cast<int32_t>(edge_a.size());
+    out_t.assign(static_cast<size_t>(E), 0.5);
+    if (E == 0 || impl->P == 0) { if (out_ms) *out_ms = 0.0; return; }
+    std::vector<DevVec3f> h_ea(E), h_eb(E);
+    std::vector<float> h_efa(E), h_out(E);
+    for (int32_t i = 0; i < E; ++i) {
+        h_ea[i] = {static_cast<float>(edge_a[i].x), static_cast<float>(edge_a[i].y), static_cast<float>(edge_a[i].z)};
+        h_eb[i] = {static_cast<float>(edge_b[i].x), static_cast<float>(edge_b[i].y), static_cast<float>(edge_b[i].z)};
+        h_efa[i] = static_cast<float>(edge_fa[i]);
+    }
+    CudaBuf<DevVec3f> d_ea(E), d_eb(E);
+    CudaBuf<float> d_efa(E), d_out(E);
+    CUDA_CHECK(cudaMemcpy(d_ea.get(), h_ea.data(), E * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_eb.get(), h_eb.data(), E * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(d_efa.get(), h_efa.data(), E * sizeof(float), cudaMemcpyHostToDevice));
+    const int block = 128, grid = (E + block - 1) / block;
+    auto t0 = std::chrono::steady_clock::now();
+    kernel_bisect_od_edges_fp32<<<grid, block>>>(
+        E, static_cast<float>(w_iso), static_cast<float>(theta * theta),
+        impl->d_nodes, impl->d_pts, impl->d_nrm, impl->d_areas, impl->d_diskr,
+        impl->has_curv ? impl->d_curv : nullptr, d_ea.get(), d_eb.get(), d_efa.get(), d_out.get());
+    CUDA_CHECK(cudaDeviceSynchronize());
+    auto t1 = std::chrono::steady_clock::now();
+    if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    CUDA_CHECK(cudaMemcpy(h_out.data(), d_out.get(), E * sizeof(float), cudaMemcpyDeviceToHost));
+    for (int32_t i = 0; i < E; ++i) out_t[i] = static_cast<double>(h_out[i]);
+}
+
 void CudaTreecodeContext::eval_od_gwn_points(const std::vector<Vec3d>& query_pts,
                                              double w_iso, double theta,
                                              std::vector<double>& out_vals,
                                              double* out_ms) {
     const int32_t Q = static_cast<int32_t>(query_pts.size());
-    out_vals.resize(Q);
-    if (Q == 0) { if (out_ms) *out_ms = 0.0; return; }
+    out_vals.assign(Q, 0.0);
+    if (Q == 0 || impl->P == 0) { if (out_ms) *out_ms = 0.0; return; }
     std::vector<DevVec3f> h_q(Q);
     for (int32_t i = 0; i < Q; ++i) {
         h_q[i] = {static_cast<float>(query_pts[i].x),
                   static_cast<float>(query_pts[i].y),
                   static_cast<float>(query_pts[i].z)};
     }
-    DevVec3f* d_q = nullptr;
-    float* d_out = nullptr;
-    CUDA_CHECK(cudaMalloc(&d_q, Q * sizeof(DevVec3f)));
-    CUDA_CHECK(cudaMalloc(&d_out, Q * sizeof(float)));
-    CUDA_CHECK(cudaMemcpy(d_q, h_q.data(), Q * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+    CudaBuf<DevVec3f> d_q(Q);
+    CudaBuf<float> d_out(Q);
+    CUDA_CHECK(cudaMemcpy(d_q.get(), h_q.data(), Q * sizeof(DevVec3f), cudaMemcpyHostToDevice));
 
     const int block = 128, grid = (Q + block - 1) / block;
     auto t0 = std::chrono::steady_clock::now();
     kernel_eval_od_gwn_points_fp32<<<grid, block>>>(
         Q, static_cast<float>(w_iso), static_cast<float>(theta * theta),
         impl->d_nodes, impl->d_pts, impl->d_nrm, impl->d_areas, impl->d_diskr,
-        impl->has_curv ? impl->d_curv : nullptr, d_q, d_out);
+        impl->has_curv ? impl->d_curv : nullptr, d_q.get(), d_out.get());
     CUDA_CHECK(cudaDeviceSynchronize());
     auto t1 = std::chrono::steady_clock::now();
     if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
     std::vector<float> h_out(Q);
-    CUDA_CHECK(cudaMemcpy(h_out.data(), d_out, Q * sizeof(float), cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(h_out.data(), d_out.get(), Q * sizeof(float), cudaMemcpyDeviceToHost));
     for (int32_t i = 0; i < Q; ++i) out_vals[i] = static_cast<double>(h_out[i]);
-    CUDA_CHECK(cudaFree(d_q));
-    CUDA_CHECK(cudaFree(d_out));
 }
 
 void CudaTreecodeContext::extract_sparse_od_gwn_kuhn(int N_eff, double B,
@@ -2353,8 +2289,12 @@ void CudaTreecodeContext::extract_sparse_od_gwn_kuhn(int N_eff, double B,
                                                      CudaSparseKuhnStats* stats) {
     out_mesh.clear();
     CudaSparseKuhnStats st{};
+    if (impl->P == 0 || N_eff <= 0 || !(B > 0.0)) {
+        if (stats) *stats = st;
+        return;
+    }
     const int sub = 4;
-    const int Nc = std::max(16, N_eff / sub);
+    const int Nc = std::max(16, (N_eff + sub - 1) / sub);
     const int eff_N = Nc * sub;
     const int Nc1 = Nc + 1;
     const int64_t coarse_pts = static_cast<int64_t>(Nc1) * Nc1 * Nc1;
@@ -2366,43 +2306,36 @@ void CudaTreecodeContext::extract_sparse_od_gwn_kuhn(int N_eff, double B,
     const float th2 = static_cast<float>(theta * theta);
     const float* d_curv = impl->has_curv ? impl->d_curv : nullptr;
 
-    // Pass 1: Coarse OD-GWN Grid + Brick Page Table on GPU
-    float* d_coarse = nullptr;
-    uint8_t* d_active = nullptr;
-    int32_t* d_brick_table = nullptr;
-    BrickCoord* d_brick_coords = nullptr;
-    int32_t* d_num_bricks = nullptr;
-    CUDA_CHECK(cudaMalloc(&d_coarse, coarse_pts * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&d_active, coarse_cells * sizeof(uint8_t)));
-    CUDA_CHECK(cudaMalloc(&d_brick_table, coarse_cells * sizeof(int32_t)));
-    CUDA_CHECK(cudaMalloc(&d_brick_coords, coarse_cells * sizeof(BrickCoord)));
-    CUDA_CHECK(cudaMalloc(&d_num_bricks, sizeof(int32_t)));
-    CUDA_CHECK(cudaMemset(d_active, 0, coarse_cells * sizeof(uint8_t)));
-    CUDA_CHECK(cudaMemset(d_num_bricks, 0, sizeof(int32_t)));
+    // Pass 1: Coarse OD-GWN Grid + Brick Page Table on GPU (RAII zero-leak buffers!)
+    CudaBuf<float> d_coarse(static_cast<size_t>(coarse_pts));
+    CudaBuf<uint8_t> d_active(static_cast<size_t>(coarse_cells));
+    CudaBuf<int32_t> d_brick_table(static_cast<size_t>(coarse_cells));
+    CudaBuf<BrickCoord> d_brick_coords(static_cast<size_t>(coarse_cells));
+    CudaBuf<int32_t> d_num_bricks(1);
+    d_active.zero();
+    d_num_bricks.zero();
 
     const int block = 128;
     auto t0 = std::chrono::steady_clock::now();
     kernel_eval_od_gwn_grid_fp32<<<static_cast<int>((coarse_pts + block - 1) / block), block>>>(
         Nc1, Bf, ch, w_f, th2,
-        impl->d_nodes, impl->d_pts, impl->d_nrm, impl->d_areas, impl->d_diskr, d_curv, d_coarse);
+        impl->d_nodes, impl->d_pts, impl->d_nrm, impl->d_areas, impl->d_diskr, d_curv, d_coarse.get());
     kernel_mark_active_bricks<<<static_cast<int>((coarse_cells + block - 1) / block), block>>>(
-        Nc, d_coarse, d_active);
+        Nc, d_coarse.get(), d_active.get());
     kernel_compact_bricks<<<static_cast<int>((coarse_cells + block - 1) / block), block>>>(
-        Nc, d_active, d_brick_table, d_brick_coords, d_num_bricks);
+        Nc, d_active.get(), d_brick_table.get(), d_brick_coords.get(), d_num_bricks.get());
     CUDA_CHECK(cudaDeviceSynchronize());
     auto t1 = std::chrono::steady_clock::now();
     st.coarse_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
     int32_t num_bricks = 0;
-    CUDA_CHECK(cudaMemcpy(&num_bricks, d_num_bricks, sizeof(int32_t), cudaMemcpyDeviceToHost));
-    CUDA_CHECK(cudaFree(d_coarse));
-    CUDA_CHECK(cudaFree(d_active));
-    CUDA_CHECK(cudaFree(d_num_bricks));
+    CUDA_CHECK(cudaMemcpy(&num_bricks, d_num_bricks.get(), sizeof(int32_t), cudaMemcpyDeviceToHost));
+    d_coarse.reset();
+    d_active.reset();
+    d_num_bricks.reset();
 
     st.active_bricks = static_cast<size_t>(num_bricks);
     if (num_bricks <= 0) {
-        CUDA_CHECK(cudaFree(d_brick_table));
-        CUDA_CHECK(cudaFree(d_brick_coords));
         if (stats) *stats = st;
         return;
     }
@@ -2410,84 +2343,82 @@ void CudaTreecodeContext::extract_sparse_od_gwn_kuhn(int N_eff, double B,
     // Pass 2: Evaluate Fine Corners (64 unique corners per active brick, ZERO duplicates!)
     const int64_t num_fine = static_cast<int64_t>(num_bricks) << 6;
     st.fine_corners = static_cast<size_t>(num_fine);
-    float* d_fine_vals = nullptr;
-    CUDA_CHECK(cudaMalloc(&d_fine_vals, num_fine * sizeof(float)));
+    CudaBuf<float> d_fine_vals(static_cast<size_t>(num_fine));
 
     auto t2 = std::chrono::steady_clock::now();
     kernel_eval_brick_corners_od_fp32<<<static_cast<int>((num_fine + block - 1) / block), block>>>(
-        num_bricks, Bf, fh, w_f, th2, d_brick_coords,
-        impl->d_nodes, impl->d_pts, impl->d_nrm, impl->d_areas, impl->d_diskr, d_curv, d_fine_vals);
+        num_bricks, Bf, fh, w_f, th2, d_brick_coords.get(),
+        impl->d_nodes, impl->d_pts, impl->d_nrm, impl->d_areas, impl->d_diskr, d_curv, d_fine_vals.get());
     CUDA_CHECK(cudaDeviceSynchronize());
     auto t3 = std::chrono::steady_clock::now();
     st.fine_eval_ms = std::chrono::duration<double, std::milli>(t3 - t2).count();
 
-    // Pass 3: Canonical 7-Direction Sign-Change Edge Detection + 4-Step Safeguarded Secant+Bisection
-    int32_t* d_edge_vid = nullptr;
+    // Pass 3: Canonical 7-Direction Sign-Change Edge Detection + 3-Step Safeguarded Secant+Bisection
     const int32_t max_edges = static_cast<int32_t>(std::min<int64_t>(num_fine * 2, 16000000LL));
-    ActiveBrickEdge* d_active_edges = nullptr;
-    int32_t* d_num_edges = nullptr;
-    CUDA_CHECK(cudaMalloc(&d_edge_vid, num_fine * 7 * sizeof(int32_t)));
-    CUDA_CHECK(cudaMalloc(&d_active_edges, max_edges * sizeof(ActiveBrickEdge)));
-    CUDA_CHECK(cudaMalloc(&d_num_edges, sizeof(int32_t)));
-    CUDA_CHECK(cudaMemset(d_num_edges, 0, sizeof(int32_t)));
+    CudaBuf<int32_t> d_edge_vid(static_cast<size_t>(num_fine) * 7);
+    CudaBuf<ActiveBrickEdge> d_active_edges(static_cast<size_t>(max_edges));
+    CudaBuf<int32_t> d_num_edges(1);
+    d_num_edges.zero();
 
     auto t4 = std::chrono::steady_clock::now();
     kernel_detect_brick_edges<<<static_cast<int>((num_fine + block - 1) / block), block>>>(
-        num_bricks, Nc, d_brick_coords, d_brick_table, d_fine_vals,
-        d_edge_vid, d_active_edges, d_num_edges, max_edges);
+        num_bricks, Nc, d_brick_coords.get(), d_brick_table.get(), d_fine_vals.get(),
+        d_edge_vid.get(), d_active_edges.get(), d_num_edges.get(), max_edges);
     CUDA_CHECK(cudaDeviceSynchronize());
 
     int32_t num_edges = 0;
-    CUDA_CHECK(cudaMemcpy(&num_edges, d_num_edges, sizeof(int32_t), cudaMemcpyDeviceToHost));
-    CUDA_CHECK(cudaFree(d_num_edges));
-    if (num_edges > max_edges) num_edges = max_edges;
+    CUDA_CHECK(cudaMemcpy(&num_edges, d_num_edges.get(), sizeof(int32_t), cudaMemcpyDeviceToHost));
+    d_num_edges.reset();
+    if (num_edges > max_edges) {
+        std::fprintf(stderr, "Warning: GpuBrickKuhn active edges (%d) exceeded cap (%d); clamping.\n",
+                     num_edges, max_edges);
+        num_edges = max_edges;
+    }
     st.active_edges = static_cast<size_t>(num_edges);
-
     if (num_edges <= 0) {
-        CUDA_CHECK(cudaFree(d_brick_table)); CUDA_CHECK(cudaFree(d_brick_coords));
-        CUDA_CHECK(cudaFree(d_fine_vals)); CUDA_CHECK(cudaFree(d_edge_vid));
-        CUDA_CHECK(cudaFree(d_active_edges));
         if (stats) *stats = st;
         return;
     }
 
-    DevVec3f* d_verts = nullptr;
-    CUDA_CHECK(cudaMalloc(&d_verts, num_edges * sizeof(DevVec3f)));
+    CudaBuf<DevVec3f> d_verts(static_cast<size_t>(num_edges));
     kernel_solve_brick_edges_od_fp32<<<(num_edges + block - 1) / block, block>>>(
-        num_edges, Bf, fh, w_f, th2, d_active_edges,
-        impl->d_nodes, impl->d_pts, impl->d_nrm, impl->d_areas, impl->d_diskr, d_curv, d_verts);
+        num_edges, Bf, fh, w_f, th2, d_active_edges.get(),
+        impl->d_nodes, impl->d_pts, impl->d_nrm, impl->d_areas, impl->d_diskr, d_curv, d_verts.get());
     CUDA_CHECK(cudaDeviceSynchronize());
     auto t5 = std::chrono::steady_clock::now();
     st.edge_root_ms = std::chrono::duration<double, std::milli>(t5 - t4).count();
-    CUDA_CHECK(cudaFree(d_active_edges));
+    d_active_edges.reset();
 
     // Pass 4: Exact Canonical 7-Direction Kuhn-6 Triangle Emission on GPU!
-    const int32_t max_tris = std::max(num_edges * 3 + 4096, 65536);
-    DevTri3* d_tris = nullptr;
-    int32_t* d_num_tris = nullptr;
-    CUDA_CHECK(cudaMalloc(&d_tris, static_cast<size_t>(max_tris) * sizeof(DevTri3)));
-    CUDA_CHECK(cudaMalloc(&d_num_tris, sizeof(int32_t)));
-    CUDA_CHECK(cudaMemset(d_num_tris, 0, sizeof(int32_t)));
+    const int64_t max_tris_64 = std::min<int64_t>(std::max<int64_t>(static_cast<int64_t>(num_edges) * 3 + 4096, 65536), 48000000LL);
+    const int32_t max_tris = static_cast<int32_t>(max_tris_64);
+    CudaBuf<DevTri3> d_tris(static_cast<size_t>(max_tris));
+    CudaBuf<int32_t> d_num_tris(1);
+    d_num_tris.zero();
 
     auto t6 = std::chrono::steady_clock::now();
     kernel_emit_brick_kuhn_tris_fp32<<<static_cast<int>((num_fine + block - 1) / block), block>>>(
-        num_bricks, Nc, Bf, fh, d_brick_coords, d_brick_table,
-        d_fine_vals, d_edge_vid, d_verts, d_tris, d_num_tris, max_tris);
+        num_bricks, Nc, Bf, fh, d_brick_coords.get(), d_brick_table.get(),
+        d_fine_vals.get(), d_edge_vid.get(), d_verts.get(), d_tris.get(), d_num_tris.get(), max_tris);
     CUDA_CHECK(cudaDeviceSynchronize());
     auto t7 = std::chrono::steady_clock::now();
     st.tri_emit_ms = std::chrono::duration<double, std::milli>(t7 - t6).count();
 
     int32_t num_tris = 0;
-    CUDA_CHECK(cudaMemcpy(&num_tris, d_num_tris, sizeof(int32_t), cudaMemcpyDeviceToHost));
-    if (num_tris > max_tris) num_tris = max_tris;
+    CUDA_CHECK(cudaMemcpy(&num_tris, d_num_tris.get(), sizeof(int32_t), cudaMemcpyDeviceToHost));
+    if (num_tris > max_tris) {
+        std::fprintf(stderr, "Warning: GpuBrickKuhn emitted tris (%d) exceeded cap (%d); clamping.\n",
+                     num_tris, max_tris);
+        num_tris = max_tris;
+    }
 
     // Pass 5: Single Compact D2H Transfer + Zero-Unreferenced-Vertex Compaction
     auto t8 = std::chrono::steady_clock::now();
     std::vector<DevVec3f> h_verts(num_edges);
     std::vector<DevTri3> h_tris(num_tris);
-    CUDA_CHECK(cudaMemcpy(h_verts.data(), d_verts, num_edges * sizeof(DevVec3f), cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(h_verts.data(), d_verts.get(), num_edges * sizeof(DevVec3f), cudaMemcpyDeviceToHost));
     if (num_tris > 0) {
-        CUDA_CHECK(cudaMemcpy(h_tris.data(), d_tris, static_cast<size_t>(num_tris) * sizeof(DevTri3), cudaMemcpyDeviceToHost));
+        CUDA_CHECK(cudaMemcpy(h_tris.data(), d_tris.get(), static_cast<size_t>(num_tris) * sizeof(DevTri3), cudaMemcpyDeviceToHost));
     }
     std::vector<uint32_t> remap(num_edges, UINT32_MAX);
     out_mesh.verts.reserve(num_edges);
@@ -2508,10 +2439,6 @@ void CudaTreecodeContext::extract_sparse_od_gwn_kuhn(int N_eff, double B,
     }
     auto t9 = std::chrono::steady_clock::now();
     st.d2h_ms = std::chrono::duration<double, std::milli>(t9 - t8).count();
-
-    CUDA_CHECK(cudaFree(d_brick_table)); CUDA_CHECK(cudaFree(d_brick_coords));
-    CUDA_CHECK(cudaFree(d_fine_vals)); CUDA_CHECK(cudaFree(d_edge_vid));
-    CUDA_CHECK(cudaFree(d_verts)); CUDA_CHECK(cudaFree(d_tris)); CUDA_CHECK(cudaFree(d_num_tris));
 
     if (stats) *stats = st;
 }

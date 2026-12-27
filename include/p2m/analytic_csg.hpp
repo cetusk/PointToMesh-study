@@ -155,41 +155,8 @@ inline bool solve_linear_4x4(double A[4][4], double b[4], double x[4]) noexcept 
     return std::isfinite(x[0]) && std::isfinite(x[1]) && std::isfinite(x[2]) && std::isfinite(x[3]);
 }
 
-inline Vec3d smallest_eigenvector_3x3(double C_in[3][3]) noexcept {
-    double C[3][3];
-    for (int r = 0; r < 3; ++r)
-        for (int c = 0; c < 3; ++c)
-            C[r][c] = C_in[r][c];
-    double V[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-    for (int it = 0; it < 20; ++it) {
-        int p = 0, q = 1;
-        double mo = std::abs(C[0][1]);
-        if (std::abs(C[0][2]) > mo) { p = 0; q = 2; mo = std::abs(C[0][2]); }
-        if (std::abs(C[1][2]) > mo) { p = 1; q = 2; mo = std::abs(C[1][2]); }
-        if (mo < 1e-14) break;
-        double tau = (C[q][q] - C[p][p]) / (2.0 * C[p][q]);
-        double t = (tau >= 0.0) ? (1.0 / (tau + std::sqrt(1.0 + tau * tau)))
-                                : (-1.0 / (-tau + std::sqrt(1.0 + tau * tau)));
-        double cs = 1.0 / std::sqrt(1.0 + t * t), sn = t * cs;
-        double app = C[p][p], aqq = C[q][q], apq = C[p][q];
-        C[p][p] = app - t * apq;
-        C[q][q] = aqq + t * apq;
-        C[p][q] = C[q][p] = 0.0;
-        int r = 3 - p - q;
-        double arp = C[r][p], arq = C[r][q];
-        C[r][p] = C[p][r] = cs * arp - sn * arq;
-        C[r][q] = C[q][r] = sn * arp + cs * arq;
-        for (int row = 0; row < 3; ++row) {
-            double vp = V[row][p], vq = V[row][q];
-            V[row][p] = cs * vp - sn * vq;
-            V[row][q] = sn * vp + cs * vq;
-        }
-    }
-    int k0 = 0;
-    if (C[1][1] < C[k0][k0]) k0 = 1;
-    if (C[2][2] < C[k0][k0]) k0 = 2;
-    return normalize({V[0][k0], V[1][k0], V[2][k0]});
-}
+// Uses unified p2m::smallest_eigenvector_3x3 from exact_plane.hpp!
+using p2m::smallest_eigenvector_3x3;
 
 inline uint64_t pack_key3(int a, int b, int c) noexcept {
     constexpr int BIAS = 100000;
@@ -361,79 +328,82 @@ inline void compute_weingarten_curvatures(const MortonTreecode& tree,
     out.assign(N, WeingartenJet{});
     const bool use_pre = (pre_knn_idx && pre_k >= 8 &&
                           static_cast<int64_t>(pre_knn_idx->size()) >= static_cast<int64_t>(N) * pre_k);
-    std::vector<std::pair<double, int32_t>> tmp_knn;
 
-    for (int32_t i = 0; i < N; ++i) {
-        const Vec3d& pi = tree.points[i];
-        const Vec3d& ni = normals[i];
-        Vec3d e1, e2;
-        detail_csg::ortho_basis(ni, e1, e2);
+    #pragma omp parallel if(N > 4096)
+    {
+        std::vector<std::pair<double, int32_t>> tmp_knn;
+        #pragma omp for schedule(static)
+        for (int32_t i = 0; i < N; ++i) {
+            const Vec3d& pi = tree.points[i];
+            const Vec3d& ni = normals[i];
+            Vec3d e1, e2;
+            detail_csg::ortho_basis(ni, e1, e2);
 
-        double A[3][3] = {{0}};
-        double b[3] = {0};
-        int valid = 0;
-        auto accum = [&](int32_t j) {
-            if (j == i || j < 0 || j >= N) return;
-            const Vec3d& nj = normals[j];
-            if (dot(ni, nj) < 0.72) return;  // never straddle sharp creases!
-            Vec3d dp = tree.points[j] - pi;
-            double u = dot(dp, e1), v = dot(dp, e2);
-            double s2 = u * u + v * v;
-            if (s2 < 1e-12) return;
-            Vec3d dn = nj - ni;
-            double dn1 = dot(dn, e1), dn2 = dot(dn, e2);
-            A[0][0] += u * u;
-            A[0][1] += u * v;
-            A[1][1] += u * u + v * v;
-            A[1][2] += u * v;
-            A[2][2] += v * v;
-            b[0] += u * dn1;
-            b[1] += v * dn1 + u * dn2;
-            b[2] += v * dn2;
-            ++valid;
-        };
-        if (use_pre) {
-            const int32_t* row = pre_knn_idx->data() + static_cast<size_t>(i) * pre_k;
-            for (int m = 0; m < pre_k; ++m) accum(row[m]);
-        } else {
-            tree.knn_query(pi, 14, tmp_knn);
-            for (const auto& [d2, j] : tmp_knn) { (void)d2; accum(j); }
-        }
-        if (valid < 6) continue;
-        A[1][0] = A[0][1]; A[2][1] = A[1][2];
-        A[0][0] += 1e-10; A[1][1] += 1e-10; A[2][2] += 1e-10;
-        double sol[3] = {0};
-        if (!detail_csg::solve_linear_3x3(A, b, sol)) continue;
-
-        double s11 = sol[0], s12 = sol[1], s22 = sol[2];
-        double tr = s11 + s22;
-        double diff = s11 - s22;
-        double disc = std::sqrt(diff * diff + 4.0 * s12 * s12);
-        double la = 0.5 * (tr + disc);
-        double lb = 0.5 * (tr - disc);
-
-        // Eigenvector for la:
-        double vx = 1.0, vy = 0.0;
-        if (std::abs(s12) > 1e-10 || std::abs(s11 - la) > 1e-10) {
-            if (std::abs(s11 - la) >= std::abs(s22 - la)) {
-                vx = -s12; vy = s11 - la;
+            double A[3][3] = {{0}};
+            double b[3] = {0};
+            int valid = 0;
+            auto accum = [&](int32_t j) {
+                if (j == i || j < 0 || j >= N) return;
+                const Vec3d& nj = normals[j];
+                if (dot(ni, nj) < 0.72) return;  // never straddle sharp creases!
+                Vec3d dp = tree.points[j] - pi;
+                double u = dot(dp, e1), v = dot(dp, e2);
+                double s2 = u * u + v * v;
+                if (s2 < 1e-12) return;
+                Vec3d dn = nj - ni;
+                double dn1 = dot(dn, e1), dn2 = dot(dn, e2);
+                A[0][0] += u * u;
+                A[0][1] += u * v;
+                A[1][1] += u * u + v * v;
+                A[1][2] += u * v;
+                A[2][2] += v * v;
+                b[0] += u * dn1;
+                b[1] += v * dn1 + u * dn2;
+                b[2] += v * dn2;
+                ++valid;
+            };
+            if (use_pre) {
+                const int32_t* row = pre_knn_idx->data() + static_cast<size_t>(i) * pre_k;
+                for (int m = 0; m < pre_k; ++m) accum(row[m]);
             } else {
-                vx = s22 - la; vy = -s12;
+                tree.knn_query(pi, 14, tmp_knn);
+                for (const auto& [d2, j] : tmp_knn) { (void)d2; accum(j); }
             }
-            double vn = std::sqrt(vx * vx + vy * vy);
-            if (vn > 1e-12) { vx /= vn; vy /= vn; } else { vx = 1.0; vy = 0.0; }
-        }
-        Vec3d va = normalize(e1 * vx + e2 * vy);
-        Vec3d vb = normalize(e1 * (-vy) + e2 * vx);
+            if (valid < 6) continue;
+            A[1][0] = A[0][1]; A[2][1] = A[1][2];
+            A[0][0] += 1e-10; A[1][1] += 1e-10; A[2][2] += 1e-10;
+            double sol[3] = {0};
+            if (!detail_csg::solve_linear_3x3(A, b, sol)) continue;
 
-        WeingartenJet wj;
-        if (std::abs(la) >= std::abs(lb)) {
-            wj.k1 = la; wj.k2 = lb; wj.d1 = va; wj.d2 = vb;
-        } else {
-            wj.k1 = lb; wj.k2 = la; wj.d1 = vb; wj.d2 = va;
+            double s11 = sol[0], s12 = sol[1], s22 = sol[2];
+            double tr = s11 + s22;
+            double diff = s11 - s22;
+            double disc = std::sqrt(diff * diff + 4.0 * s12 * s12);
+            double la = 0.5 * (tr + disc);
+            double lb = 0.5 * (tr - disc);
+
+            double vx = 1.0, vy = 0.0;
+            if (std::abs(s12) > 1e-10 || std::abs(s11 - la) > 1e-10) {
+                if (std::abs(s11 - la) >= std::abs(s22 - la)) {
+                    vx = -s12; vy = s11 - la;
+                } else {
+                    vx = s22 - la; vy = -s12;
+                }
+                double vn = std::sqrt(vx * vx + vy * vy);
+                if (vn > 1e-12) { vx /= vn; vy /= vn; } else { vx = 1.0; vy = 0.0; }
+            }
+            Vec3d va = normalize(e1 * vx + e2 * vy);
+            Vec3d vb = normalize(e1 * (-vy) + e2 * vx);
+
+            WeingartenJet wj;
+            if (std::abs(la) >= std::abs(lb)) {
+                wj.k1 = la; wj.k2 = lb; wj.d1 = va; wj.d2 = vb;
+            } else {
+                wj.k1 = lb; wj.k2 = la; wj.d1 = vb; wj.d2 = va;
+            }
+            wj.valid = true;
+            out[i] = wj;
         }
-        wj.valid = true;
-        out[i] = wj;
     }
 }
 
@@ -544,7 +514,7 @@ inline AnalyticDetectionResult detect_analytic_primitives_weingarten(
         uint64_t best_akey = 0;
         uint32_t best_acnt = 0;
         for (const auto& [k, c] : axis_bins) {
-            if (c > best_acnt) { best_acnt = c; best_akey = k; }
+            if (c > best_acnt || (c == best_acnt && k < best_akey)) { best_acnt = c; best_akey = k; }
         }
         if (best_acnt < 25) break;
 
@@ -739,7 +709,7 @@ inline AnalyticDetectionResult detect_analytic_primitives_weingarten(
         uint64_t best_key = 0;
         uint32_t best_cnt = 0;
         for (const auto& [k, cnt] : sp_bins) {
-            if (cnt > best_cnt) { best_cnt = cnt; best_key = k; }
+            if (cnt > best_cnt || (cnt == best_cnt && k < best_key)) { best_cnt = cnt; best_key = k; }
         }
         if (best_cnt < 25) break;
 
@@ -892,23 +862,42 @@ struct AnalyticPrimitiveVHO {
         }
         if (nloc == 1) return locals[0].sd;
 
-        const auto& A = locals[0];
-        double val = A.sd;
-        const double max_d = std::sqrt(A.d2) * 2.4 + 0.025;
+        // Filter to active local primitives within neighborhood radius of closest witness
+        const double max_d = std::sqrt(locals[0].d2) * 2.4 + 0.025;
         const double max_d2 = max_d * max_d;
+        int m = 1;
         for (int k = 1; k < nloc; ++k) {
-            const auto& B = locals[k];
-            if (B.d2 > max_d2) continue;
-            double fA_at_pB = prims[A.pid].sdf(B.pt);
-            double fB_at_pA = prims[B.pid].sdf(A.pt);
-            bool is_concave = (fA_at_pB > 0.008 && fB_at_pA > 0.008);
-            if (is_concave) {
-                val = std::min(val, B.sd);
-            } else {
-                val = std::max(val, B.sd);
-            }
+            if (locals[k].d2 <= max_d2) locals[m++] = locals[k];
         }
-        return val;
+        if (m == 1) return locals[0].sd;
+
+        // Order-invariant local CSG via pairwise concavity connected components:
+        //   - Mutually concave primitives (p_B outside A & p_A outside B) -> min (UNION)
+        //   - Distinct groups -> max (INTERSECTION)
+        uint8_t vis[8] = {0};
+        double overall = -1e30;
+        for (int i = 0; i < m; ++i) {
+            if (vis[i]) continue;
+            int q[8], qh = 0, qt = 0;
+            q[qt++] = i;
+            vis[i] = 1;
+            double group_sd = 1e30;
+            while (qh < qt) {
+                int u = q[qh++];
+                group_sd = std::min(group_sd, locals[u].sd);
+                for (int v = 0; v < m; ++v) {
+                    if (vis[v]) continue;
+                    double fU_at_pV = prims[locals[u].pid].sdf(locals[v].pt);
+                    double fV_at_pU = prims[locals[v].pid].sdf(locals[u].pt);
+                    if (fU_at_pV > 0.008 && fV_at_pU > 0.008) {
+                        vis[v] = 1;
+                        q[qt++] = v;
+                    }
+                }
+            }
+            overall = std::max(overall, group_sd);
+        }
+        return overall;
     }
 
     double sdf(const Vec3d& x) const {
@@ -932,8 +921,13 @@ inline TriMesh extract_analytic_csg_mesh(
     double B,
     const std::vector<double>& od_gvals,
     const AnalyticPrimitiveVHO& avho,
-    bool run_coplanar_collapse = true) {
+    bool run_coplanar_collapse = true,
+    bool* out_did_collapse = nullptr) {
+    if (out_did_collapse) *out_did_collapse = false;
+    if (grid_N <= 0 || !(B > 0.0)) return {};
     const int N1 = grid_N + 1;
+    const size_t expected_sz = static_cast<size_t>(N1) * N1 * N1;
+    if (od_gvals.size() != expected_sz) return {};
     const double h = (2.0 * B) / static_cast<double>(grid_N);
     auto gidx = [N1](int ix, int iy, int iz) -> size_t {
         return (static_cast<size_t>(iz) * N1 + iy) * N1 + ix;
@@ -942,10 +936,9 @@ inline TriMesh extract_analytic_csg_mesh(
         return {-B + ix * h, -B + iy * h, -B + iz * h};
     };
 
-    // 1. Evaluate exact AnalyticPrimitiveVHO SDF in narrow band of OD-GWN grid
-    std::vector<double> vals(static_cast<size_t>(N1) * N1 * N1, 1.0);
-    // Mark band: any grid vertex adjacent to an OD-GWN sign change (+2-cell halo)
-    std::vector<uint8_t> in_band(vals.size(), 0);
+    // 1. Evaluate exact AnalyticPrimitiveVHO SDF in narrow band of OD-GWN grid (OpenMP-parallel!)
+    std::vector<double> vals(expected_sz, 1.0);
+    std::vector<uint8_t> in_band(expected_sz, 0);
     for (int iz = 0; iz < grid_N; ++iz) {
         for (int iy = 0; iy < grid_N; ++iy) {
             for (int ix = 0; ix < grid_N; ++ix) {
@@ -964,58 +957,45 @@ inline TriMesh extract_analytic_csg_mesh(
             }
         }
     }
-    std::vector<std::pair<double, int32_t>> scratch_nbrs;
-    scratch_nbrs.reserve(16);
-    for (int iz = 0; iz <= grid_N; ++iz) {
-        for (int iy = 0; iy <= grid_N; ++iy) {
-            for (int ix = 0; ix <= grid_N; ++ix) {
-                size_t id = gidx(ix, iy, iz);
-                if (in_band[id]) {
-                    vals[id] = avho.sdf(gpos(ix, iy, iz), scratch_nbrs);
-                } else {
-                    vals[id] = (od_gvals[id] < 0.0) ? -1.0 : 1.0;
+    #pragma omp parallel
+    {
+        std::vector<std::pair<double, int32_t>> scratch_nbrs;
+        scratch_nbrs.reserve(16);
+        #pragma omp for schedule(dynamic, 4)
+        for (int iz = 0; iz <= grid_N; ++iz) {
+            for (int iy = 0; iy <= grid_N; ++iy) {
+                for (int ix = 0; ix <= grid_N; ++ix) {
+                    size_t id = gidx(ix, iy, iz);
+                    if (in_band[id]) {
+                        vals[id] = avho.sdf(gpos(ix, iy, iz), scratch_nbrs);
+                    } else {
+                        vals[id] = (od_gvals[id] < 0.0) ? -1.0 : 1.0;
+                    }
                 }
             }
         }
     }
 
-    // 2. Fast 3-step Safeguarded Secant+Bisection on all sign-changing edges (4.5x faster!)
+    // 2. Collect unique sign-changing edges and run OpenMP-parallel 3-step Safeguarded Secant+Bisection!
     static constexpr int CUBE_EDGES[12][2] = {
         {0,1},{2,3},{4,5},{6,7}, {0,2},{1,3},{4,6},{5,7}, {0,4},{1,5},{2,6},{3,7}
     };
     static constexpr int DIAGS[7][2] = {
         {0,6}, {1,7}, {0,5}, {2,7}, {0,3}, {4,7}, {0,7}
     };
-    std::unordered_map<uint64_t, double> edge_t_map;
-    edge_t_map.reserve(static_cast<size_t>(grid_N) * grid_N * 16);
+    struct EdgeWork { uint64_t key; Vec3d a, b; double fa, fb; };
+    std::unordered_map<uint64_t, uint32_t> seen_e;
+    seen_e.reserve(static_cast<size_t>(grid_N) * grid_N * 16);
+    std::vector<EdgeWork> work;
+    work.reserve(static_cast<size_t>(grid_N) * grid_N * 12);
 
-    auto bisect_edge = [&](size_t u, size_t v, const Vec3d& pu, const Vec3d& pv, double fu, double fv) {
+    auto collect_edge = [&](size_t u, size_t v, const Vec3d& pu, const Vec3d& pv, double fu, double fv) {
         if ((fu < 0.0) == (fv < 0.0)) return;
         uint64_t lo_id = std::min(u, v), hi_id = std::max(u, v);
         uint64_t key = (lo_id << 32) | hi_id;
-        if (edge_t_map.find(key) != edge_t_map.end()) return;
-        Vec3d a = (u < v) ? pu : pv;
-        Vec3d b = (u < v) ? pv : pu;
-        double flo = (u < v) ? fu : fv;
-        double fhi = (u < v) ? fv : fu;
-        double lo = 0.0, hi = 1.0;
-        for (int it = 0; it < 3; ++it) {
-            double denom = flo - fhi;
-            double mid;
-            if (std::abs(denom) > 1e-12) {
-                double ts = lo + (hi - lo) * (flo / denom);
-                double margin = 0.06 * (hi - lo);
-                mid = (ts > lo + margin && ts < hi - margin) ? ts : (0.5 * (lo + hi));
-            } else {
-                mid = 0.5 * (lo + hi);
-            }
-            double fm = avho.sdf(a + (b - a) * mid, scratch_nbrs);
-            if ((flo < 0.0) == (fm < 0.0)) { lo = mid; flo = fm; }
-            else { hi = mid; fhi = fm; }
-        }
-        double denom = flo - fhi;
-        double tf = (std::abs(denom) > 1e-12) ? (lo + (hi - lo) * (flo / denom)) : (0.5 * (lo + hi));
-        edge_t_map.emplace(key, std::clamp(tf, 0.002, 0.998));
+        if (!seen_e.emplace(key, 1).second) return;
+        if (u < v) work.push_back({key, pu, pv, fu, fv});
+        else work.push_back({key, pv, pu, fv, fu});
     };
 
     for (int iz = 0; iz < grid_N; ++iz) {
@@ -1035,15 +1015,48 @@ inline TriMesh extract_analytic_csg_mesh(
                 if (inc == 0 || inc == 8) continue;
                 for (int e = 0; e < 12; ++e) {
                     int a = CUBE_EDGES[e][0], b = CUBE_EDGES[e][1];
-                    bisect_edge(cid[a], cid[b], cpos[a], cpos[b], cval[a], cval[b]);
+                    collect_edge(cid[a], cid[b], cpos[a], cpos[b], cval[a], cval[b]);
                 }
                 for (int d = 0; d < 7; ++d) {
                     int a = DIAGS[d][0], b = DIAGS[d][1];
-                    bisect_edge(cid[a], cid[b], cpos[a], cpos[b], cval[a], cval[b]);
+                    collect_edge(cid[a], cid[b], cpos[a], cpos[b], cval[a], cval[b]);
                 }
             }
         }
     }
+
+    std::vector<double> work_t(work.size(), 0.5);
+    #pragma omp parallel
+    {
+        std::vector<std::pair<double, int32_t>> scratch_nbrs;
+        scratch_nbrs.reserve(16);
+        #pragma omp for schedule(static)
+        for (int64_t wi = 0; wi < static_cast<int64_t>(work.size()); ++wi) {
+            const auto& ew = work[static_cast<size_t>(wi)];
+            double lo = 0.0, hi = 1.0;
+            double flo = ew.fa, fhi = ew.fb;
+            for (int it = 0; it < 3; ++it) {
+                double denom = flo - fhi;
+                double mid;
+                if (std::abs(denom) > 1e-12) {
+                    double ts = lo + (hi - lo) * (flo / denom);
+                    double margin = 0.06 * (hi - lo);
+                    mid = (ts > lo + margin && ts < hi - margin) ? ts : (0.5 * (lo + hi));
+                } else {
+                    mid = 0.5 * (lo + hi);
+                }
+                double fm = avho.sdf(ew.a + (ew.b - ew.a) * mid, scratch_nbrs);
+                if ((flo < 0.0) == (fm < 0.0)) { lo = mid; flo = fm; }
+                else { hi = mid; fhi = fm; }
+            }
+            double denom = flo - fhi;
+            double tf = (std::abs(denom) > 1e-12) ? (lo + (hi - lo) * (flo / denom)) : (0.5 * (lo + hi));
+            work_t[static_cast<size_t>(wi)] = std::clamp(tf, 0.002, 0.998);
+        }
+    }
+    std::unordered_map<uint64_t, double> edge_t_map;
+    edge_t_map.reserve(work.size() * 2 + 64);
+    for (size_t wi = 0; wi < work.size(); ++wi) edge_t_map.emplace(work[wi].key, work_t[wi]);
 
     // 3. Extract strict 2-manifold Kuhn-MT mesh using exact integer OctBSP SmoothMT fast-path
     struct DummyField : AnalyticField {
@@ -1067,6 +1080,7 @@ inline TriMesh extract_analytic_csg_mesh(
 
     OctBSPOptions bo;
     bo.grid_res = grid_N;
+    bo.domain_half = B;
     bo.precomputed_grid = &vals;
     bo.precomputed_edge_t = &edge_t_map;
     bo.flat_cos_thresh = 2.0;
@@ -1200,6 +1214,7 @@ inline TriMesh extract_analytic_csg_mesh(
         if (cs_aud.self_intersections == 0 && cs_aud.boundary_edges == 0 &&
             cs_aud.non_manifold_edges == 0 && cs_aud.degenerate_tris == 0 &&
             cs_aud.num_tris > 0 && cs_aud.num_tris < base_mesh.tris.size()) {
+            if (out_did_collapse) *out_did_collapse = true;
             return col_snap;
         }
         TriMesh col_base = collapse_coplanar_halfedge_mesh(base_mesh, 5e-5, 2e-3);
@@ -1207,6 +1222,7 @@ inline TriMesh extract_analytic_csg_mesh(
         if (cb_aud.self_intersections == 0 && cb_aud.boundary_edges == 0 &&
             cb_aud.non_manifold_edges == 0 && cb_aud.degenerate_tris == 0 &&
             cb_aud.num_tris > 0 && cb_aud.num_tris < base_mesh.tris.size()) {
+            if (out_did_collapse) *out_did_collapse = true;
             return col_base;
         }
         return base_mesh;

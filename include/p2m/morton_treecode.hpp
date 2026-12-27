@@ -62,50 +62,76 @@ struct MortonTreecode {
     int max_depth = 12;
 
     void build(const std::vector<Vec3d>& raw_pts, int leaf_cap = 16, int depth_cap = 12) {
-        max_leaf_size = leaf_cap;
-        max_depth = depth_cap;
+        max_leaf_size = std::max(leaf_cap, 1);
+        // Clamp depth_cap <= 13 so shift = 3*(20-depth) >= 0 and worst-case DFS stack 7*D+1 <= 92 < 96!
+        max_depth = std::clamp(depth_cap, 1, 13);
         const size_t N = raw_pts.size();
         points.clear();
         orig_indices.clear();
         nodes.clear();
         if (N == 0) return;
 
-        Vec3d mn = raw_pts[0], mx = raw_pts[0];
+        Vec3d mn{1e30, 1e30, 1e30}, mx{-1e30, -1e30, -1e30};
         for (const auto& p : raw_pts) {
+            if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
             mn.x = std::min(mn.x, p.x); mn.y = std::min(mn.y, p.y); mn.z = std::min(mn.z, p.z);
             mx.x = std::max(mx.x, p.x); mx.y = std::max(mx.y, p.y); mx.z = std::max(mx.z, p.z);
         }
+        if (mn.x > mx.x) return;  // all points non-finite
         Vec3d ext = mx - mn;
         double side = std::max({ext.x, ext.y, ext.z, 1e-6}) * 1.02;
         Vec3d center = (mn + mx) * 0.5;
         bbox_min = {center.x - 0.5 * side, center.y - 0.5 * side, center.z - 0.5 * side};
         bbox_size = side;
 
-        // Compute 21-bit Morton codes and deterministically sort
+        // Compute 21-bit Morton codes (OpenMP-parallel) and deterministically sort
         struct MortonItem {
             uint64_t code;
             uint32_t idx;
         };
         std::vector<MortonItem> items(N);
         const double scale = static_cast<double>((1u << 21) - 1u) / bbox_size;
-        for (size_t i = 0; i < N; ++i) {
-            uint32_t qx = static_cast<uint32_t>(std::clamp((raw_pts[i].x - bbox_min.x) * scale, 0.0, 2097151.0));
-            uint32_t qy = static_cast<uint32_t>(std::clamp((raw_pts[i].y - bbox_min.y) * scale, 0.0, 2097151.0));
-            uint32_t qz = static_cast<uint32_t>(std::clamp((raw_pts[i].z - bbox_min.z) * scale, 0.0, 2097151.0));
-            items[i] = {morton3d_21(qx, qy, qz), static_cast<uint32_t>(i)};
+        #pragma omp parallel for schedule(static) if(N > 32768)
+        for (int64_t i = 0; i < static_cast<int64_t>(N); ++i) {
+            const Vec3d& p = raw_pts[static_cast<size_t>(i)];
+            double px = std::isfinite(p.x) ? p.x : center.x;
+            double py = std::isfinite(p.y) ? p.y : center.y;
+            double pz = std::isfinite(p.z) ? p.z : center.z;
+            uint32_t qx = static_cast<uint32_t>(std::clamp((px - bbox_min.x) * scale, 0.0, 2097151.0));
+            uint32_t qy = static_cast<uint32_t>(std::clamp((py - bbox_min.y) * scale, 0.0, 2097151.0));
+            uint32_t qz = static_cast<uint32_t>(std::clamp((pz - bbox_min.z) * scale, 0.0, 2097151.0));
+            items[static_cast<size_t>(i)] = {morton3d_21(qx, qy, qz), static_cast<uint32_t>(i)};
         }
-        std::sort(items.begin(), items.end(), [](const MortonItem& a, const MortonItem& b) {
-            if (a.code != b.code) return a.code < b.code;
-            return a.idx < b.idx;
-        });
+        // Stable O(N) 8-bit LSD radix sort on 63-bit Morton code for large clouds (preserves idx tie order!)
+        if (N > 65536) {
+            std::vector<MortonItem> tmp(N);
+            for (int shift = 0; shift < 64; shift += 8) {
+                size_t cnt[256] = {0};
+                for (size_t i = 0; i < N; ++i) ++cnt[(items[i].code >> shift) & 0xffu];
+                size_t off[256];
+                size_t acc = 0;
+                for (int b = 0; b < 256; ++b) { off[b] = acc; acc += cnt[b]; }
+                for (size_t i = 0; i < N; ++i) {
+                    tmp[off[(items[i].code >> shift) & 0xffu]++] = items[i];
+                }
+                items.swap(tmp);
+            }
+        } else {
+            std::sort(items.begin(), items.end(), [](const MortonItem& a, const MortonItem& b) {
+                if (a.code != b.code) return a.code < b.code;
+                return a.idx < b.idx;
+            });
+        }
 
         points.resize(N);
         orig_indices.resize(N);
         std::vector<uint64_t> codes(N);
-        for (size_t i = 0; i < N; ++i) {
-            points[i] = raw_pts[items[i].idx];
-            orig_indices[i] = items[i].idx;
-            codes[i] = items[i].code;
+        #pragma omp parallel for schedule(static) if(N > 32768)
+        for (int64_t i = 0; i < static_cast<int64_t>(N); ++i) {
+            size_t ui = static_cast<size_t>(i);
+            points[ui] = raw_pts[items[ui].idx];
+            orig_indices[ui] = items[ui].idx;
+            codes[ui] = items[ui].code;
         }
 
         // Build flat octree recursively using Morton code bit-splits

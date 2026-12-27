@@ -48,7 +48,7 @@ inline TriMesh reconstruct_lidar_sensor_lattice(const std::vector<Vec3d>& scan_p
     SensorLatticeMeshStats st;
     st.input_points = scan_pts.size();
     TriMesh mesh;
-    if (scan_pts.size() < 64) {
+    if (scan_pts.size() < 64 || opt.azim_bins <= 0 || opt.max_rings <= 0) {
         if (out_stats) *out_stats = st;
         return mesh;
     }
@@ -76,7 +76,7 @@ inline TriMesh reconstruct_lidar_sensor_lattice(const std::vector<Vec3d>& scan_p
             // KITTI sweeps decreasing azimuth (positive -> negative), jumping +pi -> -pi across -x,
             // and starts each ring near +x (a ~= 0 or +-pi). Detect big backward jump > pi!
             double da = a - prev_a;
-            if (pts_in_ring > 200 && da > PI) {
+            if (pts_in_ring > 200 && std::abs(da) > PI) {
                 ++cur_ring;
                 pts_in_ring = 0;
             }
@@ -209,6 +209,24 @@ inline TriMesh reconstruct_lidar_sensor_lattice(const std::vector<Vec3d>& scan_p
         }
     }
 
+    // Compact out unreferenced lattice vertices (keeps Euler Chi & vertex counts exact!)
+    {
+        std::vector<int32_t> remap(mesh.verts.size(), -1);
+        std::vector<Vec3d> compact_v;
+        compact_v.reserve(mesh.verts.size());
+        for (auto& t : mesh.tris) {
+            for (int k = 0; k < 3; ++k) {
+                uint32_t ov = t[k];
+                if (remap[ov] < 0) {
+                    remap[ov] = static_cast<int32_t>(compact_v.size());
+                    compact_v.push_back(mesh.verts[ov]);
+                }
+                t[k] = static_cast<uint32_t>(remap[ov]);
+            }
+        }
+        mesh.verts.swap(compact_v);
+    }
+
     // Optionally compute area-weighted vertex outward normals from emitted triangles
     if (out_normals) {
         out_normals->assign(mesh.verts.size(), {0, 0, 0});
@@ -243,7 +261,10 @@ inline TriMesh trim_open_surface_balloons(const TriMesh& closed_mesh,
                                           size_t* out_trimmed_tris = nullptr) {
     TriMesh out;
     out.has_exact = closed_mesh.has_exact;
-    if (closed_mesh.tris.empty() || tree.points.empty()) return out;
+    if (closed_mesh.tris.empty() || tree.points.empty()) {
+        if (out_trimmed_tris) *out_trimmed_tris = 0;
+        return out;
+    }
 
     const double max_d2 = max_support_dist * max_support_dist;
     std::vector<int32_t> remap(closed_mesh.verts.size(), -1);

@@ -29,6 +29,7 @@ inline constexpr std::array<std::array<int, 4>, 6> KUHN_TETS = {{
 // Guaranteed watertight & self-intersection-free (with exact quantized edge crossings),
 // but rounds off sharp edges/corners.
 inline TriMesh extract_marching_tetrahedra(const AnalyticField& field, int N, double B = 1.0) {
+    if (N <= 0 || !(B > 0.0)) return {};
     const int N1 = N + 1;
     const double h = (2.0 * B) / N;
     auto gidx = [N1](int ix, int iy, int iz) -> size_t {
@@ -117,15 +118,22 @@ inline TriMesh extract_marching_tetrahedra(const AnalyticField& field, int N, do
                         Vec3d out_dir = cpos[o0] - (cpos[ins[0]] + cpos[ins[1]] + cpos[ins[2]]) / 3.0;
                         emit_oriented(v0, v1, v2, out_dir);
                     } else {
-                        // ni == 2, no == 2: quad (i0-o0, i0-o1, i1-o1, i1-o0)
+                        // ni == 2, no == 2: quad (i0-o0, i0-o1, i1-o1, i1-o0); tie t1 winding to t0!
                         uint32_t e00 = ev(ins[0], outs[0]);
                         uint32_t e01 = ev(ins[0], outs[1]);
                         uint32_t e11 = ev(ins[1], outs[1]);
                         uint32_t e10 = ev(ins[1], outs[0]);
                         Vec3d out_dir = (cpos[outs[0]] + cpos[outs[1]]) * 0.5
                                       - (cpos[ins[0]] + cpos[ins[1]]) * 0.5;
-                        emit_oriented(e00, e01, e11, out_dir);
-                        emit_oriented(e00, e11, e10, out_dir);
+                        Vec3d n0 = cross(mesh.verts[e01] - mesh.verts[e00],
+                                         mesh.verts[e11] - mesh.verts[e00]);
+                        if (dot(n0, out_dir) >= 0.0) {
+                            mesh.tris.push_back({e00, e01, e11});
+                            mesh.tris.push_back({e00, e11, e10});
+                        } else {
+                            mesh.tris.push_back({e00, e11, e01});
+                            mesh.tris.push_back({e00, e10, e11});
+                        }
                     }
                 }
             }

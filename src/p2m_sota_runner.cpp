@@ -114,38 +114,55 @@ int main(int argc, char** argv) {
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
-        if (a == "--ply" && i + 1 < argc) ply_path = argv[++i];
-        else if (a == "--out" && i + 1 < argc) out_obj = argv[++i];
-        else if (a == "--res" && i + 1 < argc) grid_N = std::stoi(argv[++i]);
-        else if (a == "--cad") cad_mode = true;
-        else if (a == "--mls") { use_mls = true; use_od = false; }
-        else if (a == "--od-gwn") { use_od = true; use_mls = false; }
-        else if (a == "--flat-od") { use_od = true; use_qod = false; use_mls = false; }
-        else if (a == "--qod") { use_od = true; use_qod = true; use_mls = false; }
-        else if (a == "--iso-gwn") { use_od = false; use_qod = false; use_mls = false; }
-        else if (a == "--disk-alpha" && i + 1 < argc) disk_alpha = std::stod(argv[++i]);
-        else if (a == "--no-patch") use_patch = false;
-        else if (a == "--no-adapt") auto_noise_adapt = false;
-        else if (a == "--no-cad-lock") allow_cad_lock = false;
-        else if (a == "--no-vho") use_vho = false;
-        else if (a == "--no-peel") use_peel = false;
-        else if (a == "--no-brep") use_brep = false;
-        else if (a == "--jet") use_jet = true;
-        else if (a == "--no-jet") use_jet = false;
-        else if (a == "--hybrid") use_hybrid = true;
-        else if (a == "--no-hybrid") use_hybrid = false;
-        else if (a == "--analytic-csg") use_analytic_csg = true;
-        else if (a == "--no-analytic-csg") use_analytic_csg = false;
-        else if (a == "--gpu-sparse") use_gpu_sparse = true;
-        else if (a == "--no-gpu-sparse") use_gpu_sparse = false;
-        else if (a == "--no-gpu-pca") use_gpu_pca = false;
-        else if (a == "--sparse") force_sparse = true;
-        else if (a == "--skip-audit") skip_audit = true;
+        try {
+            if (a == "--ply" && i + 1 < argc) ply_path = argv[++i];
+            else if (a == "--out" && i + 1 < argc) out_obj = argv[++i];
+            else if (a == "--res" && i + 1 < argc) grid_N = std::stoi(argv[++i]);
+            else if (a == "--cad") cad_mode = true;
+            else if (a == "--mls") { use_mls = true; use_od = false; }
+            else if (a == "--od-gwn") { use_od = true; use_mls = false; }
+            else if (a == "--flat-od") { use_od = true; use_qod = false; use_mls = false; }
+            else if (a == "--qod") { use_od = true; use_qod = true; use_mls = false; }
+            else if (a == "--iso-gwn") { use_od = false; use_qod = false; use_mls = false; }
+            else if (a == "--disk-alpha" && i + 1 < argc) disk_alpha = std::stod(argv[++i]);
+            else if (a == "--no-patch") use_patch = false;
+            else if (a == "--no-adapt") auto_noise_adapt = false;
+            else if (a == "--no-cad-lock") allow_cad_lock = false;
+            else if (a == "--no-vho") use_vho = false;
+            else if (a == "--no-peel") use_peel = false;
+            else if (a == "--no-brep") use_brep = false;
+            else if (a == "--jet") use_jet = true;
+            else if (a == "--no-jet") use_jet = false;
+            else if (a == "--hybrid") use_hybrid = true;
+            else if (a == "--no-hybrid") use_hybrid = false;
+            else if (a == "--analytic-csg") use_analytic_csg = true;
+            else if (a == "--no-analytic-csg") use_analytic_csg = false;
+            else if (a == "--gpu-sparse") use_gpu_sparse = true;
+            else if (a == "--no-gpu-sparse") use_gpu_sparse = false;
+            else if (a == "--no-gpu-pca") use_gpu_pca = false;
+            else if (a == "--sparse") force_sparse = true;
+            else if (a == "--skip-audit") skip_audit = true;
+            else {
+                std::cerr << "Unknown or incomplete argument: " << a << "\n";
+                return 1;
+            }
+        } catch (const std::exception& e) {
+            std::cerr << "Invalid argument for " << a << ": " << e.what() << "\n";
+            return 1;
+        }
+    }
+    if (ply_path.empty() || out_obj.empty()) {
+        std::cerr << "Usage: p2m_sota_runner --ply <in.ply> --out <out.obj> [--res N ...]\n";
+        return 1;
+    }
+    if (grid_N < 8 || grid_N > 1024 || !(disk_alpha > 0.0)) {
+        std::cerr << "Invalid parameters: --res must be in [8, 1024] and --disk-alpha > 0.\n";
+        return 1;
     }
 
     p2m::PointCloud pc;
-    if (!p2m::load_ply_points(ply_path, pc)) {
-        std::cerr << "Failed to load PLY: " << ply_path << "\n";
+    if (!p2m::load_ply_points(ply_path, pc) || pc.points.size() < 4) {
+        std::cerr << "Failed to load valid PLY (>= 4 finite points): " << ply_path << "\n";
         return 1;
     }
     std::vector<p2m::Vec3d> pts = pc.points;
@@ -226,7 +243,18 @@ int main(int argc, char** argv) {
     }
 
     std::vector<p2m::Vec3d> nrm(pts.size());
-    for (size_t i = 0; i < pts.size(); ++i) nrm[i] = prev_sn[prev_f2s[i]];
+    if (!prev_sn.empty() && prev_f2s.size() == pts.size()) {
+        for (size_t i = 0; i < pts.size(); ++i) nrm[i] = prev_sn[prev_f2s[i]];
+    } else {
+        // Safe radial fallback for tiny (< 12 pt) or ultra-low-occupancy clouds!
+        p2m::Vec3d gcen{0, 0, 0};
+        for (const auto& p : tree.points) gcen = gcen + p;
+        gcen = gcen / static_cast<double>(pts.size());
+        for (size_t i = 0; i < pts.size(); ++i) {
+            p2m::Vec3d r = p2m::normalize(tree.points[i] - gcen);
+            nrm[i] = (p2m::norm(r) > 0.5) ? r : p2m::Vec3d{1, 0, 0};
+        }
+    }
 
     double w_iso = 0.5, gpu_diff_ms = 0.0, gpu_grid_ms = 0.0, gpu_edge_ms = 0.0;
     size_t n_large_patches = 0;
@@ -370,7 +398,7 @@ int main(int argc, char** argv) {
 #endif
         p2m::bilateral_filter_normals(tree, nrm, 2, 12, 14.0);
     }
-    double patch_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_patch0).count() - gpu_diff_ms;
+    double patch_ms = std::max(0.0, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_patch0).count() - gpu_diff_ms);
 
     // Optional osculating paraboloid curvature H_i for QOD-GWN
     std::vector<double> mean_curv;
@@ -624,7 +652,11 @@ int main(int argc, char** argv) {
         used_analytic_csg = true;
         std::vector<double> gvals;
 #ifdef P2M_HAS_CUDA
-        p2m::eval_od_gwn_grid_cuda(tree, nrm, grid_N, 1.0, w_iso, 0.5, disk_alpha, gvals, &gpu_grid_ms, curv_ptr);
+        if (use_ctx) {
+            gpu_ctx.eval_od_gwn_grid(grid_N, 1.0, w_iso, 0.5, gvals, &gpu_grid_ms);
+        } else {
+            p2m::eval_od_gwn_grid_cuda(tree, nrm, grid_N, 1.0, w_iso, 0.5, disk_alpha, gvals, &gpu_grid_ms, curv_ptr);
+        }
 #else
         const int N1 = grid_N + 1;
         const double h = 2.0 / grid_N;
@@ -637,8 +669,7 @@ int main(int argc, char** argv) {
 #endif
         p2m::AnalyticPrimitiveVHO avho;
         avho.build(tree, adet.prims);
-        mesh = p2m::extract_analytic_csg_mesh(grid_N, 1.0, gvals, avho, use_brep);
-        used_brep = use_brep;
+        mesh = p2m::extract_analytic_csg_mesh(grid_N, 1.0, gvals, avho, use_brep, &used_brep);
     } else {
         std::vector<double> gvals;
         std::unordered_map<uint64_t, double> edge_t_map;
@@ -665,12 +696,20 @@ int main(int argc, char** argv) {
                 edge_n_map.emplace(ekeys[i], en[i]);
             }
         } else if (use_od) {
-            p2m::eval_od_gwn_grid_cuda(tree, nrm, grid_N, 1.0, w_iso, 0.5, disk_alpha, gvals, &gpu_grid_ms, curv_ptr);
+            if (use_ctx) {
+                gpu_ctx.eval_od_gwn_grid(grid_N, 1.0, w_iso, 0.5, gvals, &gpu_grid_ms);
+            } else {
+                p2m::eval_od_gwn_grid_cuda(tree, nrm, grid_N, 1.0, w_iso, 0.5, disk_alpha, gvals, &gpu_grid_ms, curv_ptr);
+            }
             std::vector<uint64_t> ekeys;
             std::vector<p2m::Vec3d> ea, eb;
             std::vector<double> efa, et;
             collect_sign_change_edges(grid_N, 1.0, gvals, ekeys, ea, eb, efa);
-            p2m::bisect_od_gwn_edges_cuda(tree, nrm, w_iso, 0.5, disk_alpha, ea, eb, efa, et, &gpu_edge_ms, curv_ptr);
+            if (use_ctx) {
+                gpu_ctx.bisect_od_gwn_edges(w_iso, 0.5, ea, eb, efa, et, &gpu_edge_ms);
+            } else {
+                p2m::bisect_od_gwn_edges_cuda(tree, nrm, w_iso, 0.5, disk_alpha, ea, eb, efa, et, &gpu_edge_ms, curv_ptr);
+            }
             edge_t_map.reserve(ekeys.size() * 2);
             for (size_t i = 0; i < ekeys.size(); ++i) edge_t_map.emplace(ekeys[i], et[i]);
         } else {
@@ -797,17 +836,25 @@ int main(int argc, char** argv) {
         aud.num_tris = mesh.tris.size();
     }
     p2m::unnormalize_mesh(mesh, tf);
-    mesh.write_obj(out_obj);
+    if (!mesh.write_obj(out_obj)) {
+        std::cerr << "Failed to write output OBJ: " << out_obj << "\n";
+        return 1;
+    }
 
+    const int reported_N = use_direct_gpu_sparse ? (std::max(16, (grid_N + 3) / 4) * 4) : grid_N;
     std::string mode_tag = use_direct_gpu_sparse ? "GpuBrickKuhn+"
         : (use_legacy_sparse ? "LegacySparse+"
         : (used_analytic_csg ? "WeingartenCSG+"
         : (used_brep ? "BRepCAD+"
         : (used_cad_lock ? (use_vho ? "VHO-LockCAD+" : "LockCAD+")
+#ifdef P2M_HAS_CUDA
         : (curv_ptr ? "QOD-GWN+" : (use_od ? "OD-GWN+" : (use_mls ? "MLS+" : "IsoGWN+")))))));
+#else
+        : "IsoGWN-CPU+"))));
+#endif
 
     std::cout << "{\"method\":\"" << (use_patch ? "PatchDWG+" : "DWG+") << mode_tag
-              << "N" << grid_N
+              << "N" << reported_N
               << "\",\"total_ms\":" << std::fixed << std::setprecision(1) << total_ms
               << ",\"tree_ms\":" << tree_ms
               << ",\"gpu_pca_ms\":" << gpu_pca_ms
@@ -831,6 +878,8 @@ int main(int argc, char** argv) {
               << ",\"a_cyls\":" << adet.num_cylinders
               << ",\"a_sphs\":" << adet.num_spheres
               << ",\"a_cov\":" << adet.total_coverage
+              << ",\"large_patches\":" << n_large_patches
+              << ",\"med_plan\":" << med_planarity
               << ",\"analytic_csg\":" << (used_analytic_csg ? "true" : "false")
               << ",\"cad_lock\":" << (used_cad_lock ? "true" : "false")
               << ",\"brep\":" << (used_brep ? "true" : "false")

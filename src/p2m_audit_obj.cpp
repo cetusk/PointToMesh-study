@@ -25,12 +25,24 @@ static bool load_obj(const std::string& path, p2m::TriMesh& mesh) {
             std::istringstream ss(line.substr(2));
             std::vector<uint32_t> idx;
             std::string tok;
+            bool ok_face = true;
             while (ss >> tok) {
                 size_t sl = tok.find('/');
-                int v = std::stoi(sl == std::string::npos ? tok : tok.substr(0, sl));
+                int v = 0;
+                try {
+                    v = std::stoi(sl == std::string::npos ? tok : tok.substr(0, sl));
+                } catch (...) {
+                    ok_face = false;
+                    break;
+                }
                 if (v < 0) v = static_cast<int>(mesh.verts.size()) + v + 1;
+                if (v <= 0 || static_cast<size_t>(v) > mesh.verts.size()) {
+                    ok_face = false;
+                    break;
+                }
                 idx.push_back(static_cast<uint32_t>(v - 1));
             }
+            if (!ok_face) continue;
             for (size_t k = 1; k + 1 < idx.size(); ++k) {
                 mesh.tris.push_back({idx[0], idx[k], idx[k + 1]});
             }

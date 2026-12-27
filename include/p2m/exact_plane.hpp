@@ -89,27 +89,60 @@ struct PlaneD {
     }
 };
 
-inline PlaneD plane_from_triangle(const IPoint& p0, const IPoint& p1, const IPoint& p2) noexcept {
-    i128 ux = static_cast<i128>(p1.x) - p0.x;
-    i128 uy = static_cast<i128>(p1.y) - p0.y;
-    i128 uz = static_cast<i128>(p1.z) - p0.z;
-    i128 vx = static_cast<i128>(p2.x) - p0.x;
-    i128 vy = static_cast<i128>(p2.y) - p0.y;
-    i128 vz = static_cast<i128>(p2.z) - p0.z;
-    i128 nx = uy * vz - uz * vy;
-    i128 ny = uz * vx - ux * vz;
-    i128 nz = ux * vy - uy * vx;
-    u128 g = gcd_u128(gcd_u128(abs_i128(nx), abs_i128(ny)), abs_i128(nz));
-    if (g > 1) {
-        nx /= static_cast<i128>(g);
-        ny /= static_cast<i128>(g);
-        nz /= static_cast<i128>(g);
+// Unified 3x3 symmetric eigendecomposition via cyclic Jacobi rotations: A = V * diag(eval) * V^T
+// Note: operates on a local copy of A so caller's matrix is never clobbered.
+inline void jacobi_sym_3x3(const double A_in[3][3], double eval[3], double V[3][3]) noexcept {
+    double A[3][3];
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            A[i][j] = A_in[i][j];
+            V[i][j] = (i == j) ? 1.0 : 0.0;
+        }
     }
-    i128 d = -(nx * p0.x + ny * p0.y + nz * p0.z);
-    PlaneD pl{static_cast<int64_t>(nx), static_cast<int64_t>(ny),
-              static_cast<int64_t>(nz), static_cast<int64_t>(d)};
-    pl.reduce();
-    return pl;
+    for (int iter = 0; iter < 32; ++iter) {
+        int p = 0, q = 1;
+        double max_off = std::abs(A[0][1]);
+        if (std::abs(A[0][2]) > max_off) { p = 0; q = 2; max_off = std::abs(A[0][2]); }
+        if (std::abs(A[1][2]) > max_off) { p = 1; q = 2; max_off = std::abs(A[1][2]); }
+        if (max_off < 1e-14) break;
+        double app = A[p][p], aqq = A[q][q], apq = A[p][q];
+        double tau = (aqq - app) / (2.0 * apq);
+        double t = (tau >= 0.0) ? (1.0 / (tau + std::sqrt(1.0 + tau * tau)))
+                                : (-1.0 / (-tau + std::sqrt(1.0 + tau * tau)));
+        double c = 1.0 / std::sqrt(1.0 + t * t);
+        double s = t * c;
+        A[p][p] = app - t * apq;
+        A[q][q] = aqq + t * apq;
+        A[p][q] = A[q][p] = 0.0;
+        int r = 3 - p - q;
+        double arp = A[r][p], arq = A[r][q];
+        A[r][p] = A[p][r] = c * arp - s * arq;
+        A[r][q] = A[q][r] = s * arp + c * arq;
+        for (int i = 0; i < 3; ++i) {
+            double vip = V[i][p], viq = V[i][q];
+            V[i][p] = c * vip - s * viq;
+            V[i][q] = s * vip + c * viq;
+        }
+    }
+    eval[0] = A[0][0]; eval[1] = A[1][1]; eval[2] = A[2][2];
+}
+
+// Convenience helper: returns unit eigenvector for smallest eigenvalue of symmetric 3x3 matrix,
+// plus optional planarity sqrt(ev0 / max(ev1, 1e-18)).
+inline Vec3d smallest_eigenvector_3x3(const double C[3][3], double* out_planarity = nullptr) noexcept {
+    double eval[3], V[3][3];
+    jacobi_sym_3x3(C, eval, V);
+    int ord[3] = {0, 1, 2};
+    if (eval[ord[1]] < eval[ord[0]]) std::swap(ord[0], ord[1]);
+    if (eval[ord[2]] < eval[ord[1]]) std::swap(ord[1], ord[2]);
+    if (eval[ord[1]] < eval[ord[0]]) std::swap(ord[0], ord[1]);
+    int k0 = ord[0], k1 = ord[1];
+    if (out_planarity) {
+        double ev0 = std::max(0.0, eval[k0]);
+        double ev1 = std::max(1e-18, eval[k1]);
+        *out_planarity = std::sqrt(ev0 / ev1);
+    }
+    return normalize({V[0][k0], V[1][k0], V[2][k0]});
 }
 
 // Exact homogeneous constructed point (x/w, y/w, z/w) with canonical w > 0 and gcd(x,y,z,w) = 1.
@@ -434,6 +467,7 @@ split_convex_poly(const ExactConvexPoly& poly, const std::vector<PlaneD>& planes
                     // Exiting neg -> pos along edge (A, B)
                     if (sa < 0) {
                         auto ipt = intersect3(P, Qf, planes[nb_pl]);
+                        if (!ipt) continue;
                         HPointD X = *ipt;
                         nf.edge_nb_pl.push_back(nb_pl);
                         nf.edge_nb_fl.push_back(nb_fl);
@@ -470,6 +504,7 @@ split_convex_poly(const ExactConvexPoly& poly, const std::vector<PlaneD>& planes
                 } else {
                     // Exiting pos -> neg along edge (A, B)
                     auto ipt = intersect3(P, Qf, planes[nb_pl]);
+                    if (!ipt) continue;
                     HPointD X = *ipt;
                     pf.edge_nb_pl.push_back(nb_pl);
                     pf.edge_nb_fl.push_back(nb_fl);
@@ -548,9 +583,9 @@ split_convex_poly(const ExactConvexPoly& poly, const std::vector<PlaneD>& planes
                     break;
                 }
             }
-            if (!found) break;
+            if (!found) return std::nullopt;
         }
-        if (cap.verts.size() < 3) return std::nullopt;
+        if (cap.verts.size() < 3 || !(cur == segs[0].a)) return std::nullopt;
         return cap;
     };
 

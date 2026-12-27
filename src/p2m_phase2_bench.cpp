@@ -449,7 +449,11 @@ int main(int argc, char** argv) {
                 prev_f2s = std::move(f2s);
             }
             std::vector<p2m::Vec3d> nrm(pts.size());
-            for (size_t i = 0; i < pts.size(); ++i) nrm[i] = prev_sn[prev_f2s[i]];
+            if (!prev_sn.empty() && prev_f2s.size() == pts.size()) {
+                for (size_t i = 0; i < pts.size(); ++i) nrm[i] = prev_sn[prev_f2s[i]];
+            } else {
+                for (size_t i = 0; i < pts.size(); ++i) nrm[i] = p2m::normalize(tree.points[i]);
+            }
 
             p2m::CudaDwgTiming gt{};
             double w_iso = p2m::run_dwg_jacobi_cuda(tree, nrm, 10, 0.5, 0.25, false, 0.0, &gt, /*use_fp32=*/true);

@@ -110,6 +110,7 @@ inline double run_dwg_jacobi_cpu(MortonTreecode& tree,
     }
 
     // Re-evaluate final median iso-value w_iso
+    if (N == 0) return 0.5;
     tree.update_moments(normals);
     double w_sum = 0.0;
     for (size_t i = 0; i < N; ++i) {
@@ -322,33 +323,7 @@ inline HarmonicDwgResult solve_harmonic_dwg_cpu(MortonTreecode& tree,
                 for (int r = 0; r < 3; ++r)
                     for (int c = 0; c < 3; ++c) C[r][c] += v[r] * v[c];
             }
-            double V[3][3] = {{1,0,0},{0,1,0},{0,0,1}};
-            for (int it = 0; it < 20; ++it) {
-                int p = 0, q = 1;
-                double mo = std::abs(C[0][1]);
-                if (std::abs(C[0][2]) > mo) { p = 0; q = 2; mo = std::abs(C[0][2]); }
-                if (std::abs(C[1][2]) > mo) { p = 1; q = 2; mo = std::abs(C[1][2]); }
-                if (mo < 1e-14) break;
-                double tau = (C[q][q] - C[p][p]) / (2.0 * C[p][q]);
-                double t = (tau >= 0.0) ? (1.0 / (tau + std::sqrt(1.0 + tau * tau)))
-                                        : (-1.0 / (-tau + std::sqrt(1.0 + tau * tau)));
-                double cs = 1.0 / std::sqrt(1.0 + t * t), sn = t * cs;
-                double app = C[p][p], aqq = C[q][q], apq = C[p][q];
-                C[p][p] = app - t * apq; C[q][q] = aqq + t * apq; C[p][q] = C[q][p] = 0.0;
-                int r = 3 - p - q;
-                double arp = C[r][p], arq = C[r][q];
-                C[r][p] = C[p][r] = cs * arp - sn * arq;
-                C[r][q] = C[q][r] = sn * arp + cs * arq;
-                for (int row = 0; row < 3; ++row) {
-                    double vp = V[row][p], vq = V[row][q];
-                    V[row][p] = cs * vp - sn * vq;
-                    V[row][q] = sn * vp + cs * vq;
-                }
-            }
-            int mk = 0;
-            if (C[1][1] < C[mk][mk]) mk = 1;
-            if (C[2][2] < C[mk][mk]) mk = 2;
-            Vec3d u = normalize({V[0][mk], V[1][mk], V[2][mk]});
+            Vec3d u = smallest_eigenvector_3x3(C);
             // Initialize sign from DWG-RG normal
             if (dot(u, normals[i]) < 0.0) u = -u;
             pca_n[i] = u;
@@ -470,7 +445,7 @@ inline HarmonicDwgResult solve_harmonic_dwg_cpu(MortonTreecode& tree,
     }
 
     // Edge-preserving bilateral normal filter (sharp CAD faces stay crisp, intra-face noise suppressed!)
-    if (opt.bilateral_passes > 0) {
+    if (opt.bilateral_passes > 0 && N > 0) {
         bilateral_filter_normals(tree, normals, opt.bilateral_passes, opt.bilateral_k, opt.bilateral_deg);
         tree.update_moments(normals);
         // Refresh w_iso after filtering
@@ -519,35 +494,37 @@ inline std::vector<DominantPlane> detect_dominant_planes_detailed(
     };
     std::unordered_map<uint64_t, Bucket> nbins;
     for (uint32_t i = 0; i < N; ++i) {
-        int bx = static_cast<int>(std::floor(normals[i].x * 8.0));
-        int by = static_cast<int>(std::floor(normals[i].y * 8.0));
-        int bz = static_cast<int>(std::floor(normals[i].z * 8.0));
-        uint64_t k = (static_cast<uint64_t>(bx + 16) << 16)
-                   | (static_cast<uint64_t>(by + 16) << 8)
-                   |  static_cast<uint64_t>(bz + 16);
+        uint32_t bx = static_cast<uint32_t>(std::clamp(static_cast<int>(std::floor(normals[i].x * 8.0)) + 16, 0, 63));
+        uint32_t by = static_cast<uint32_t>(std::clamp(static_cast<int>(std::floor(normals[i].y * 8.0)) + 16, 0, 63));
+        uint32_t bz = static_cast<uint32_t>(std::clamp(static_cast<int>(std::floor(normals[i].z * 8.0)) + 16, 0, 63));
+        uint64_t k = (static_cast<uint64_t>(bx) << 16)
+                   | (static_cast<uint64_t>(by) << 8)
+                   |  static_cast<uint64_t>(bz);
         auto& b = nbins[k];
         b.idxs.push_back(i);
         b.nsum = b.nsum + normals[i];
     }
 
-    std::vector<std::pair<size_t, Vec3d>> cand_dirs;
+    struct CandDir { size_t cnt; uint64_t key; Vec3d dir; };
+    std::vector<CandDir> cand_dirs;
     for (const auto& [k, b] : nbins) {
         if (b.idxs.size() >= min_pts / 2) {
-            cand_dirs.push_back({b.idxs.size(), normalize(b.nsum)});
+            cand_dirs.push_back({b.idxs.size(), k, normalize(b.nsum)});
         }
     }
-    std::sort(cand_dirs.begin(), cand_dirs.end(), [](const auto& a, const auto& b) {
-        return a.first > b.first;
+    std::sort(cand_dirs.begin(), cand_dirs.end(), [](const CandDir& a, const CandDir& b) {
+        if (a.cnt != b.cnt) return a.cnt > b.cnt;
+        return a.key < b.key;  // deterministic tie-break
     });
 
     std::vector<Vec3d> unique_dirs;
     const double merge_cos = std::cos(12.0 * 3.14159265358979323846 / 180.0);
-    for (const auto& [cnt, dir] : cand_dirs) {
+    for (const auto& cd : cand_dirs) {
         bool dup = false;
         for (const auto& u : unique_dirs) {
-            if (dot(u, dir) > merge_cos) { dup = true; break; }
+            if (dot(u, cd.dir) > merge_cos) { dup = true; break; }
         }
-        if (!dup) unique_dirs.push_back(dir);
+        if (!dup) unique_dirs.push_back(cd.dir);
         if (unique_dirs.size() >= 32) break;
     }
 
@@ -594,37 +571,16 @@ inline std::vector<DominantPlane> detect_dominant_planes_detailed(
                             for (int c = 0; c < 3; ++c)
                                 C[r][c] += v[r] * v[c];
                     }
-                    double V[3][3] = {{1,0,0},{0,1,0},{0,0,1}};
-                    for (int it = 0; it < 24; ++it) {
-                        int p = 0, q = 1;
-                        double mo = std::abs(C[0][1]);
-                        if (std::abs(C[0][2]) > mo) { p = 0; q = 2; mo = std::abs(C[0][2]); }
-                        if (std::abs(C[1][2]) > mo) { p = 1; q = 2; mo = std::abs(C[1][2]); }
-                        if (mo < 1e-14) break;
-                        double tau = (C[q][q] - C[p][p]) / (2.0 * C[p][q]);
-                        double t = (tau >= 0.0) ? (1.0 / (tau + std::sqrt(1.0 + tau * tau)))
-                                                : (-1.0 / (-tau + std::sqrt(1.0 + tau * tau)));
-                        double cs = 1.0 / std::sqrt(1.0 + t * t), sn = t * cs;
-                        double app = C[p][p], aqq = C[q][q], apq = C[p][q];
-                        C[p][p] = app - t * apq; C[q][q] = aqq + t * apq; C[p][q] = C[q][p] = 0.0;
-                        int r = 3 - p - q;
-                        double arp = C[r][p], arq = C[r][q];
-                        C[r][p] = C[p][r] = cs * arp - sn * arq;
-                        C[r][q] = C[q][r] = sn * arp + cs * arq;
-                        for (int row = 0; row < 3; ++row) {
-                            double vp = V[row][p], vq = V[row][q];
-                            V[row][p] = cs * vp - sn * vq;
-                            V[row][q] = sn * vp + cs * vq;
-                        }
-                    }
+                    double eval[3], V[3][3];
+                    jacobi_sym_3x3(C, eval, V);
                     int min_k = 0;
-                    if (C[1][1] < C[min_k][min_k]) min_k = 1;
-                    if (C[2][2] < C[min_k][min_k]) min_k = 2;
+                    if (eval[1] < eval[min_k]) min_k = 1;
+                    if (eval[2] < eval[min_k]) min_k = 2;
                     Vec3d pca_n = normalize({V[0][min_k], V[1][min_k], V[2][min_k]});
                     if (dot(pca_n, nmean) < 0.0) pca_n = -pca_n;
-                    double rms = std::sqrt(std::max(0.0, C[min_k][min_k]) / static_cast<double>(inliers.size()));
-                    double max_ev = std::max({C[0][0], C[1][1], C[2][2], 1e-12});
-                    double planarity_ratio = std::sqrt(std::max(0.0, C[min_k][min_k]) / max_ev);
+                    double rms = std::sqrt(std::max(0.0, eval[min_k]) / static_cast<double>(inliers.size()));
+                    double max_ev = std::max({eval[0], eval[1], eval[2], 1e-12});
+                    double planarity_ratio = std::sqrt(std::max(0.0, eval[min_k]) / max_ev);
                     if (rms <= max_inlier_rms_frac * cell_h && planarity_ratio < 0.04) {
                         for (uint32_t id : inliers) covered[id] = 1;
                         result.push_back({pca_n, pmean, bmn, bmx, std::move(inliers)});
@@ -710,38 +666,7 @@ inline TangentPatchDecomp build_tangent_patches(const MortonTreecode& tree,
                     for (int c = 0; c < 3; ++c)
                         C[r][c] += v[r] * v[c];
             }
-            double V[3][3] = {{1,0,0},{0,1,0},{0,0,1}};
-            for (int it = 0; it < 18; ++it) {
-                int p = 0, q = 1;
-                double mo = std::abs(C[0][1]);
-                if (std::abs(C[0][2]) > mo) { p = 0; q = 2; mo = std::abs(C[0][2]); }
-                if (std::abs(C[1][2]) > mo) { p = 1; q = 2; mo = std::abs(C[1][2]); }
-                if (mo < 1e-13) break;
-                double tau = (C[q][q] - C[p][p]) / (2.0 * C[p][q]);
-                double t = (tau >= 0.0) ? (1.0 / (tau + std::sqrt(1.0 + tau * tau)))
-                                        : (-1.0 / (-tau + std::sqrt(1.0 + tau * tau)));
-                double cs = 1.0 / std::sqrt(1.0 + t * t), sn = t * cs;
-                double app = C[p][p], aqq = C[q][q], apq = C[p][q];
-                C[p][p] = app - t * apq; C[q][q] = aqq + t * apq; C[p][q] = C[q][p] = 0.0;
-                int r = 3 - p - q;
-                double arp = C[r][p], arq = C[r][q];
-                C[r][p] = C[p][r] = cs * arp - sn * arq;
-                C[r][q] = C[q][r] = sn * arp + cs * arq;
-                for (int row = 0; row < 3; ++row) {
-                    double vp = V[row][p], vq = V[row][q];
-                    V[row][p] = cs * vp - sn * vq;
-                    V[row][q] = sn * vp + cs * vq;
-                }
-            }
-            int ord[3] = {0, 1, 2};
-            if (C[ord[1]][ord[1]] < C[ord[0]][ord[0]]) std::swap(ord[0], ord[1]);
-            if (C[ord[2]][ord[2]] < C[ord[1]][ord[1]]) std::swap(ord[1], ord[2]);
-            if (C[ord[1]][ord[1]] < C[ord[0]][ord[0]]) std::swap(ord[0], ord[1]);
-            int k0 = ord[0], k1 = ord[1];
-            pca_n[i] = normalize({V[0][k0], V[1][k0], V[2][k0]});
-            double ev0 = std::max(0.0, C[k0][k0]);
-            double ev1 = std::max(1e-18, C[k1][k1]);
-            out.planarity[i] = std::sqrt(ev0 / ev1);
+            pca_n[i] = smallest_eigenvector_3x3(C, &out.planarity[i]);
         }
     };
 
@@ -883,14 +808,17 @@ inline TangentPatchDecomp build_tangent_patches(const MortonTreecode& tree,
         }
     }
 
-    std::unordered_map<int32_t, int32_t> root_to_pid;
-    root_to_pid.reserve(1024);
+    // Flat O(1) root->patch remap (zero unordered_map hashing overhead!)
+    std::vector<int32_t> root_to_pid(N, -1);
     for (int32_t i = 0; i < N; ++i) {
         auto [r, s] = find_root(i);
         out.patch_unit_n[i] = pca_n[i] * static_cast<double>(s);
-        auto [it, ins] = root_to_pid.emplace(r, static_cast<int32_t>(out.patches.size()));
-        if (ins) out.patches.emplace_back();
-        int32_t pid = it->second;
+        int32_t pid = root_to_pid[r];
+        if (pid < 0) {
+            pid = static_cast<int32_t>(out.patches.size());
+            root_to_pid[r] = pid;
+            out.patches.emplace_back();
+        }
         out.patch_id[i] = pid;
         out.patches[pid].push_back(i);
     }
@@ -1251,33 +1179,7 @@ inline std::vector<DominantPlane> detect_dominant_planes_peeling(
                 for (int c = 0; c < 3; ++c)
                     C[r][c] += v[r] * v[c];
         }
-        double V[3][3] = {{1,0,0},{0,1,0},{0,0,1}};
-        for (int it = 0; it < 16; ++it) {
-            int p = 0, q = 1;
-            double mo = std::abs(C[0][1]);
-            if (std::abs(C[0][2]) > mo) { p = 0; q = 2; mo = std::abs(C[0][2]); }
-            if (std::abs(C[1][2]) > mo) { p = 1; q = 2; mo = std::abs(C[1][2]); }
-            if (mo < 1e-13) break;
-            double tau = (C[q][q] - C[p][p]) / (2.0 * C[p][q]);
-            double t = (tau >= 0.0) ? (1.0 / (tau + std::sqrt(1.0 + tau * tau)))
-                                    : (-1.0 / (-tau + std::sqrt(1.0 + tau * tau)));
-            double cs = 1.0 / std::sqrt(1.0 + t * t), sn = t * cs;
-            double app = C[p][p], aqq = C[q][q], apq = C[p][q];
-            C[p][p] = app - t * apq; C[q][q] = aqq + t * apq; C[p][q] = C[q][p] = 0.0;
-            int r = 3 - p - q;
-            double arp = C[r][p], arq = C[r][q];
-            C[r][p] = C[p][r] = cs * arp - sn * arq;
-            C[r][q] = C[q][r] = sn * arp + cs * arq;
-            for (int row = 0; row < 3; ++row) {
-                double vp = V[row][p], vq = V[row][q];
-                V[row][p] = cs * vp - sn * vq;
-                V[row][q] = sn * vp + cs * vq;
-            }
-        }
-        int k0 = 0;
-        if (C[1][1] < C[k0][k0]) k0 = 1;
-        if (C[2][2] < C[k0][k0]) k0 = 2;
-        Vec3d pn = normalize({V[0][k0], V[1][k0], V[2][k0]});
+        Vec3d pn = smallest_eigenvector_3x3(C);
         // Consistently orient residual PCA normal outward from cloud centroid
         if (dot(pn, rtree.points[i] - gcen) < 0.0) pn = -pn;
         rnrm[i] = pn;
@@ -1347,6 +1249,9 @@ struct VoronoiHalfspaceOracle {
         }
     }
 
+    // Order-invariant local CSG via pairwise concavity connected components:
+    //   - Mutually concave faces (local witness p_B outside A & p_A outside B) form UNION (OR) groups
+    //   - Distinct groups intersect via AND (e.g., L-bracket (A || B) && C regardless of face ordering!)
     bool is_inside(const Vec3d& wc) const {
         if (inlier_tree.points.empty()) return false;
         std::vector<std::pair<double, int32_t>> nbrs;
@@ -1356,40 +1261,59 @@ struct VoronoiHalfspaceOracle {
         struct LocalFace {
             int32_t pid;
             double d2;
+            Vec3d pt;
             double sd;
         };
-        std::vector<LocalFace> faces;
+        LocalFace faces[8];
+        int nf = 0;
         for (const auto& [d2, idx] : nbrs) {
             int32_t pid = pt_plane_id[idx];
             bool seen = false;
-            for (const auto& f : faces) if (f.pid == pid) { seen = true; break; }
-            if (!seen) {
+            for (int k = 0; k < nf; ++k) if (faces[k].pid == pid) { seen = true; break; }
+            if (!seen && nf < 8) {
                 const auto& pl = planes[pid];
                 double sd = dot(pl.normal, wc - pl.point);
-                faces.push_back({pid, d2, sd});
+                faces[nf++] = {pid, d2, inlier_tree.points[idx], sd};
             }
         }
-        if (faces.size() == 1) return faces[0].sd < 0.0;
+        if (nf == 1) return faces[0].sd < 0.0;
 
-        const auto& A = faces[0];
-        const auto& plA = planes[A.pid];
-        bool in = (A.sd < 0.0);
-        const double max_d = std::sqrt(A.d2) * 2.5 + 0.03;
+        // Filter to active local faces within neighborhood radius of closest witness
+        const double max_d = std::sqrt(faces[0].d2) * 2.5 + 0.03;
         const double max_d2 = max_d * max_d;
-        for (size_t k = 1; k < faces.size(); ++k) {
-            const auto& B = faces[k];
-            if (B.d2 > max_d2) continue;
-            const auto& plB = planes[B.pid];
-            double s_B_in_A = dot(plA.normal, plB.point - plA.point);
-            double s_A_in_B = dot(plB.normal, plA.point - plB.point);
-            bool is_concave = (s_B_in_A > 0.015 && s_A_in_B > 0.015);
-            if (is_concave) {
-                in = in || (B.sd < 0.0);
-            } else {
-                in = in && (B.sd < 0.0);
-            }
+        int m = 1;
+        for (int k = 1; k < nf; ++k) {
+            if (faces[k].d2 <= max_d2) faces[m++] = faces[k];
         }
-        return in;
+        if (m == 1) return faces[0].sd < 0.0;
+
+        // Pairwise symmetric concavity components (order-independent!)
+        uint8_t vis[8] = {0};
+        for (int i = 0; i < m; ++i) {
+            if (vis[i]) continue;
+            int q[8], qh = 0, qt = 0;
+            q[qt++] = i;
+            vis[i] = 1;
+            bool group_in = false;
+            while (qh < qt) {
+                int u = q[qh++];
+                if (faces[u].sd < 0.0) group_in = true;
+                const auto& plU = planes[faces[u].pid];
+                for (int v = 0; v < m; ++v) {
+                    if (vis[v]) continue;
+                    const auto& plV = planes[faces[v].pid];
+                    // Use face centroids (far from the crease) so near-crease witnesses never under-report concavity!
+                    double s_v_in_u = dot(plU.normal, plV.point - plU.point);
+                    double s_u_in_v = dot(plV.normal, plU.point - plV.point);
+                    if (s_v_in_u > 0.015 && s_u_in_v > 0.015) {
+                        vis[v] = 1;
+                        q[qt++] = v;
+                    }
+                }
+            }
+            if (!group_in) return false;
+        }
+        return true;
     }
 };
 
@@ -1655,6 +1579,15 @@ struct CudaTreecodeContext {
                                   const std::vector<Vec3d>& normals,
                                   double disk_alpha,
                                   const std::vector<double>* mean_curv = nullptr);
+    void eval_od_gwn_grid(int N, double B, double w_iso, double theta,
+                          std::vector<double>& out_vals,
+                          double* out_ms = nullptr);
+    void bisect_od_gwn_edges(double w_iso, double theta,
+                             const std::vector<Vec3d>& edge_a,
+                             const std::vector<Vec3d>& edge_b,
+                             const std::vector<double>& edge_fa,
+                             std::vector<double>& out_t,
+                             double* out_ms = nullptr);
     void eval_od_gwn_points(const std::vector<Vec3d>& query_pts,
                             double w_iso, double theta,
                             std::vector<double>& out_vals,

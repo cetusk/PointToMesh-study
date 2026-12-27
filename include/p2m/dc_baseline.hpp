@@ -15,42 +15,8 @@ namespace p2m {
 
 namespace detail {
 
-// Solve 3x3 symmetric eigendecomposition via cyclic Jacobi rotations: A = V * diag(eval) * V^T
-inline void jacobi_sym_3x3(double A[3][3], double eval[3], double V[3][3]) noexcept {
-    for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j)
-            V[i][j] = (i == j) ? 1.0 : 0.0;
-
-    for (int iter = 0; iter < 32; ++iter) {
-        int p = 0, q = 1;
-        double max_off = std::abs(A[0][1]);
-        if (std::abs(A[0][2]) > max_off) { p = 0; q = 2; max_off = std::abs(A[0][2]); }
-        if (std::abs(A[1][2]) > max_off) { p = 1; q = 2; max_off = std::abs(A[1][2]); }
-        if (max_off < 1e-14) break;
-
-        double app = A[p][p], aqq = A[q][q], apq = A[p][q];
-        double tau = (aqq - app) / (2.0 * apq);
-        double t = (tau >= 0.0) ? (1.0 / (tau + std::sqrt(1.0 + tau * tau)))
-                                : (-1.0 / (-tau + std::sqrt(1.0 + tau * tau)));
-        double c = 1.0 / std::sqrt(1.0 + t * t);
-        double s = t * c;
-
-        A[p][p] = app - t * apq;
-        A[q][q] = aqq + t * apq;
-        A[p][q] = A[q][p] = 0.0;
-        int r = 3 - p - q;
-        double arp = A[r][p], arq = A[r][q];
-        A[r][p] = A[p][r] = c * arp - s * arq;
-        A[r][q] = A[q][r] = s * arp + c * arq;
-
-        for (int i = 0; i < 3; ++i) {
-            double vip = V[i][p], viq = V[i][q];
-            V[i][p] = c * vip - s * viq;
-            V[i][q] = s * vip + c * viq;
-        }
-    }
-    eval[0] = A[0][0]; eval[1] = A[1][1]; eval[2] = A[2][2];
-}
+// Uses unified p2m::jacobi_sym_3x3 from exact_plane.hpp (eliminates duplicate solver!)
+using p2m::jacobi_sym_3x3;
 
 // Classic Dual Contouring QEF minimizer (Ju et al. 2002) using truncated SVD pseudo-inverse
 // centered at mass point to minimize ||A(x - mp) - b||^2.

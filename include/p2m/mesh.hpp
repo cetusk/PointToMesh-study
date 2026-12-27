@@ -38,7 +38,7 @@ struct TriMesh {
         };
         feed(verts.size());
         feed(tris.size());
-        if (has_exact) {
+        if (has_exact && exact_verts.size() == verts.size()) {
             for (const auto& p : exact_verts) {
                 for (i128 c : {p.x, p.y, p.z, p.w}) {
                     u128 uc = static_cast<u128>(c);
@@ -47,10 +47,15 @@ struct TriMesh {
                 }
             }
         } else {
+            auto quant = [](double v) noexcept -> uint64_t {
+                if (!std::isfinite(v)) return 0ULL;
+                double clamped = std::clamp(v * 1e9, -9e18, 9e18);
+                return static_cast<uint64_t>(std::llround(clamped));
+            };
             for (const auto& v : verts) {
-                feed(static_cast<uint64_t>(std::llround(v.x * 1e9)));
-                feed(static_cast<uint64_t>(std::llround(v.y * 1e9)));
-                feed(static_cast<uint64_t>(std::llround(v.z * 1e9)));
+                feed(quant(v.x));
+                feed(quant(v.y));
+                feed(quant(v.z));
             }
         }
         for (const auto& t : tris) {
@@ -108,37 +113,6 @@ struct ExactMeshBuilder {
         uint32_t ic = add_vertex(c);
         if (ia == ib || ib == ic || ic == ia) return;
         mesh.tris.push_back({ia, ib, ic});
-    }
-
-    // Fan-triangulate a convex polygon (with optional collinear-vertex removal)
-    void add_convex_polygon(const std::vector<HPointD>& poly) {
-        if (poly.size() < 3) return;
-        // Remove consecutive duplicate vertices
-        std::vector<HPointD> clean;
-        clean.reserve(poly.size());
-        for (std::size_t i = 0; i < poly.size(); ++i) {
-            if (!(poly[i] == poly[(i + 1) % poly.size()])) {
-                clean.push_back(poly[i]);
-            }
-        }
-        if (clean.size() < 3) return;
-        // Find a non-collinear fan origin
-        std::size_t origin = 0;
-        for (std::size_t k = 0; k < clean.size(); ++k) {
-            const HPointD& prev = clean[(k + clean.size() - 1) % clean.size()];
-            const HPointD& curr = clean[k];
-            const HPointD& next = clean[(k + 1) % clean.size()];
-            if (!is_collinear_exact(prev, curr, next)) {
-                origin = k;
-                break;
-            }
-        }
-        for (std::size_t step = 1; step + 1 < clean.size(); ++step) {
-            const HPointD& v0 = clean[origin];
-            const HPointD& v1 = clean[(origin + step) % clean.size()];
-            const HPointD& v2 = clean[(origin + step + 1) % clean.size()];
-            add_tri(v0, v1, v2);
-        }
     }
 };
 

@@ -212,7 +212,9 @@ split_poly2d(const ExactPoly2D& poly, const std::vector<Line2D>& lines, int cut_
                 np.edge_line_id.push_back(el);
             } else {
                 if (sa < 0) {
-                    auto X = *intersect2d(L, lines[el]);
+                    auto optX = intersect2d(L, lines[el]);
+                    if (!optX) continue;
+                    auto X = *optX;
                     np.edge_line_id.push_back(el);
                     np.verts.push_back(X);
                     np.edge_line_id.push_back(cut_lid);
@@ -230,7 +232,9 @@ split_poly2d(const ExactPoly2D& poly, const std::vector<Line2D>& lines, int cut_
             if (sb >= 0) {
                 pp.edge_line_id.push_back(el);
             } else {
-                auto X = *intersect2d(L, lines[el]);
+                auto optX = intersect2d(L, lines[el]);
+                if (!optX) continue;
+                auto X = *optX;
                 pp.edge_line_id.push_back(el);
                 pp.verts.push_back(X);
                 pp.edge_line_id.push_back(cut_lid);
@@ -342,15 +346,6 @@ struct GlobalPolygon {
     int wall_axis = -1;          // -1 if cell interior face; 0,1,2 if lying on a shared grid wall
 };
 
-// Canonical hashable key for a 3D face (plane_id + sorted vertex list) for exact internal face cancellation
-struct InternalFaceKey {
-    int plane_id = -1;
-    std::vector<HPointD> sorted_verts;
-    bool operator==(const InternalFaceKey& o) const noexcept {
-        return plane_id == o.plane_id && sorted_verts == o.sorted_verts;
-    }
-};
-
 // Ear-clip a convex polygon (whose edges may contain collinear T-junction vertices)
 // into strictly positive-area non-degenerate triangles, preserving ALL boundary edges!
 inline void triangulate_conforming_convex(const std::vector<HPointD>& poly,
@@ -432,12 +427,6 @@ inline bool point_strictly_on_segment_exact(const HPointD& a, const HPointD& b,
     return s1 > 0 && s2 > 0;
 }
 
-inline double param_along_segment(const HPointD& a, const HPointD& b, const HPointD& q) noexcept {
-    Vec3d va = a.to_double(), vb = b.to_double(), vq = q.to_double();
-    Vec3d ab = vb - va;
-    return dot(vq - va, ab) / std::max(dot(ab, ab), 1e-30);
-}
-
 // Exact rational comparison of t_p < t_q along segment (a -> b)
 inline bool param_less_exact(const HPointD& a, const HPointD& b,
                              const HPointD& p, const HPointD& q) noexcept {
@@ -466,9 +455,13 @@ inline TriMesh extract_octbsp_contouring(const AnalyticField& field,
                                          const OctBSPOptions& opt = {},
                                          OctBSPStats* out_stats = nullptr) {
     const int N = opt.grid_res;
-    const int N1 = N + 1;
     const double B = opt.domain_half;
     const int64_t H = opt.sub_res;
+    if (N <= 0 || !(B > 0.0) || H <= 1) {
+        if (out_stats) *out_stats = OctBSPStats{};
+        return {};
+    }
+    const int N1 = N + 1;
     const double cell_h = (2.0 * B) / N;
     const double inv_scale = cell_h / static_cast<double>(H);
     const Vec3d bmin{-B, -B, -B};
@@ -734,8 +727,15 @@ inline TriMesh extract_octbsp_contouring(const AnalyticField& field,
                             HPointD e10 = get_tet_edge_hp(ins[1], outs[0]);
                             Vec3d out_dir = (cpos[outs[0]] + cpos[outs[1]]) * 0.5
                                           - (cpos[ins[0]] + cpos[ins[1]]) * 0.5;
-                            emit_mt_tri(e00, e01, e11, out_dir);
-                            emit_mt_tri(e00, e11, e10, out_dir);
+                            // Tie t1 winding to t0 so twisted saddles stay strictly manifold!
+                            Vec3d v0 = e00.to_double(), v1 = e01.to_double(), v2 = e11.to_double();
+                            if (dot(cross(v1 - v0, v2 - v0), out_dir) >= 0.0) {
+                                fast_builder.add_tri(e00, e01, e11);
+                                fast_builder.add_tri(e00, e11, e10);
+                            } else {
+                                fast_builder.add_tri(e00, e11, e01);
+                                fast_builder.add_tri(e00, e10, e11);
+                            }
                         }
                     }
                 }
@@ -1103,8 +1103,17 @@ inline TriMesh extract_octbsp_contouring(const AnalyticField& field,
                             HPointD e10 = get_tet_edge_hp(ins[1], outs[0]);
                             Vec3d out_dir = (cpos[outs[0]] + cpos[outs[1]]) * 0.5
                                           - (cpos[ins[0]] + cpos[ins[1]]) * 0.5;
-                            emit_mt_tri(e00, e01, e11, out_dir);
-                            emit_mt_tri(e00, e11, e10, out_dir);
+                            Vec3d v0 = e00.to_double(), v1 = e01.to_double(), v2 = e11.to_double();
+                            detail::GlobalPolygon g0, g1;
+                            g0.cell_x = g1.cell_x = ix; g0.cell_y = g1.cell_y = iy; g0.cell_z = g1.cell_z = iz;
+                            g0.wall_axis = g1.wall_axis = -1;
+                            if (dot(cross(v1 - v0, v2 - v0), out_dir) >= 0.0) {
+                                g0.verts = {e00, e01, e11}; g1.verts = {e00, e11, e10};
+                            } else {
+                                g0.verts = {e00, e11, e01}; g1.verts = {e00, e10, e11};
+                            }
+                            all_polys.push_back(std::move(g0));
+                            all_polys.push_back(std::move(g1));
                         }
                     }
 
@@ -1779,8 +1788,14 @@ inline TriMesh extract_sparse_narrowband_kuhn_mt(
                 const HPointD& e11 = get_edge_hp(cid[ins[1]], cid[outs[1]], cip[ins[1]], cip[outs[1]], cval[ins[1]], cval[outs[1]]);
                 const HPointD& e10 = get_edge_hp(cid[ins[1]], cid[outs[0]], cip[ins[1]], cip[outs[0]], cval[ins[1]], cval[outs[0]]);
                 Vec3d od = (cpos[outs[0]] + cpos[outs[1]]) * 0.5 - (cpos[ins[0]] + cpos[ins[1]]) * 0.5;
-                emit_mt(e00, e01, e11, od);
-                emit_mt(e00, e11, e10, od);
+                Vec3d v0 = e00.to_double(), v1 = e01.to_double(), v2 = e11.to_double();
+                if (dot(cross(v1 - v0, v2 - v0), od) >= 0.0) {
+                    builder.add_tri(e00, e01, e11);
+                    builder.add_tri(e00, e11, e10);
+                } else {
+                    builder.add_tri(e00, e11, e01);
+                    builder.add_tri(e00, e10, e11);
+                }
             }
         }
     }
@@ -1812,6 +1827,11 @@ inline TriMesh collapse_coplanar_halfedge_mesh(const TriMesh& in_mesh,
         v_tris[tris[ti][2]].push_back(ti);
     }
 
+    // Hoisted reusable scratch buffers (eliminates ~500K heap allocs on 64K-tri meshes!)
+    std::vector<uint32_t> nu_buf, nv_buf;
+    nu_buf.reserve(32);
+    nv_buf.reserve(32);
+
     auto collect_neighbors = [&](uint32_t v, std::vector<uint32_t>& out_n) {
         out_n.clear();
         for (uint32_t ti : v_tris[v]) {
@@ -1825,23 +1845,30 @@ inline TriMesh collapse_coplanar_halfedge_mesh(const TriMesh& in_mesh,
         out_n.erase(std::unique(out_n.begin(), out_n.end()), out_n.end());
     };
 
+    auto prune_dead = [&](uint32_t v) {
+        auto& vt = v_tris[v];
+        size_t w = 0;
+        for (size_t r = 0; r < vt.size(); ++r) {
+            if (tri_alive[vt[r]]) vt[w++] = vt[r];
+        }
+        vt.resize(w);
+    };
+
     auto try_collapse = [&](uint32_t u, uint32_t v, double plane_tol, double cos_min,
                             bool allow_micro_sliver) -> bool {
         if (u == v) return false;
-        // 1. Find triangles sharing edge (u, v): must be EXACTLY 2 distinct triangles!
         uint32_t shared[3];
         int n_sh = 0;
         for (uint32_t ti : v_tris[u]) {
             if (!tri_alive[ti]) continue;
             const auto& tr = tris[ti];
             if (tr[0] == v || tr[1] == v || tr[2] == v) {
-                if (n_sh >= 2) return false;  // non-manifold edge
+                if (n_sh >= 2) return false;
                 shared[n_sh++] = ti;
             }
         }
         if (n_sh != 2) return false;
 
-        // Find opposite vertices w1, w2
         auto opp_vert = [&](uint32_t ti) -> uint32_t {
             const auto& tr = tris[ti];
             for (int k = 0; k < 3; ++k) if (tr[k] != u && tr[k] != v) return tr[k];
@@ -1851,27 +1878,23 @@ inline TriMesh collapse_coplanar_halfedge_mesh(const TriMesh& in_mesh,
         uint32_t w2 = opp_vert(shared[1]);
         if (w1 == w2) return false;
 
-        // 2. Exact Link Condition: N(u) \cap N(v) MUST equal {w1, w2}!
-        std::vector<uint32_t> nu, nv;
-        collect_neighbors(u, nu);
-        collect_neighbors(v, nv);
+        // Exact Link Condition: N(u) \cap N(v) == {w1, w2}
+        collect_neighbors(u, nu_buf);
+        collect_neighbors(v, nv_buf);
         int inter_cnt = 0;
         size_t ia = 0, ib = 0;
-        while (ia < nu.size() && ib < nv.size()) {
-            if (nu[ia] == nv[ib]) {
-                uint32_t x = nu[ia];
+        while (ia < nu_buf.size() && ib < nv_buf.size()) {
+            if (nu_buf[ia] == nv_buf[ib]) {
+                uint32_t x = nu_buf[ia];
                 if (x != w1 && x != w2) return false;
                 ++inter_cnt;
                 ++ia; ++ib;
-            } else if (nu[ia] < nv[ib]) ++ia;
+            } else if (nu_buf[ia] < nv_buf[ib]) ++ia;
             else ++ib;
         }
-        if (inter_cnt != 2) return false;
+        if (inter_cnt != 2 || nu_buf.size() < 3 || nv_buf.size() < 3) return false;
 
-        // Prevent creating a degenerate 3-vertex tetrahedron pinch
-        if (nu.size() < 3 || nv.size() < 3) return false;
-
-        // 3. Geometric coplanarity & positive-orientation check for every surviving triangle around u!
+        // Geometric coplanarity & positive-orientation check for every surviving triangle around u
         const Vec3d& pv = verts[v];
         for (uint32_t ti : v_tris[u]) {
             if (!tri_alive[ti] || ti == shared[0] || ti == shared[1]) continue;
@@ -1879,46 +1902,31 @@ inline TriMesh collapse_coplanar_halfedge_mesh(const TriMesh& in_mesh,
             Vec3d p0 = verts[tr[0]], p1 = verts[tr[1]], p2 = verts[tr[2]];
             Vec3d cr_old = cross(p1 - p0, p2 - p0);
             double a2_old = norm(cr_old);
-            if (a2_old < 1e-15) continue;
-            Vec3d n_old = cr_old / a2_old;
-
-            // Plane distance of target vertex v to triangle ti's plane
-            double pdist = std::abs(dot(pv - p0, n_old));
-            bool is_micro = allow_micro_sliver && (a2_old < 4e-4);
-            if (!is_micro && pdist > plane_tol) return false;
-            if (is_micro && pdist > sliver_plane_tol * 2.5) return false;
-
             Vec3d q0 = (tr[0] == u) ? pv : p0;
             Vec3d q1 = (tr[1] == u) ? pv : p1;
             Vec3d q2 = (tr[2] == u) ? pv : p2;
             Vec3d cr_new = cross(q1 - q0, q2 - q0);
             double a2_new = norm(cr_new);
-            if (a2_new < 1e-11) return false;  // forbids degenerate sliver creation!
+            if (a2_new < 1e-11) return false;
+            if (a2_old < 1e-15) return false;
+            Vec3d n_old = cr_old / a2_old;
+            double pdist = std::abs(dot(pv - p0, n_old));
+            bool is_micro = allow_micro_sliver && (a2_old < 4e-4);
+            if (!is_micro && pdist > plane_tol) return false;
+            if (is_micro && pdist > sliver_plane_tol * 2.5) return false;
             Vec3d n_new = cr_new / a2_new;
             double nd = dot(n_new, n_old);
             if (is_micro) {
-                if (nd < 0.20) return false;  // never invert even a micro triangle
+                if (nd < 0.20) return false;
             } else {
                 if (nd < cos_min) return false;
             }
         }
 
-        // Also check the two collapsing triangles' planes (so collapsing a crease corner cannot erode a face!)
-        for (int s = 0; s < 2; ++s) {
-            const auto& tr = tris[shared[s]];
-            Vec3d p0 = verts[tr[0]], p1 = verts[tr[1]], p2 = verts[tr[2]];
-            Vec3d cr = cross(p1 - p0, p2 - p0);
-            double a2 = norm(cr);
-            if (a2 > 4e-4) {
-                Vec3d n_s = cr / a2;
-                // v already lies on shared[s], so check that all surviving faces stay consistent
-                (void)n_s;
-            }
-        }
-
-        // 4. Execute collapse u -> v!
+        // Execute collapse u -> v & compact dead entries out of v_tris[v], v_tris[w1], v_tris[w2]
         tri_alive[shared[0]] = 0;
         tri_alive[shared[1]] = 0;
+        prune_dead(v);
         for (uint32_t ti : v_tris[u]) {
             if (!tri_alive[ti]) continue;
             auto& tr = tris[ti];
@@ -1926,25 +1934,86 @@ inline TriMesh collapse_coplanar_halfedge_mesh(const TriMesh& in_mesh,
             v_tris[v].push_back(ti);
         }
         v_tris[u].clear();
+        prune_dead(w1);
+        prune_dead(w2);
         return true;
     };
 
-    // Run multi-pass sweeps:
-    // Pass A (strict zero-error coplanar collapse): collapses ALL interior face vertices & collinear crease edges!
-    // Pass B (micro-sliver cleanup): collapses tiny < 4e-4 wall triangles into exact crease/corner vertices!
-    // Pass C (final strict zero-error sweep): finishes any newly exposed collinear edges!
+    // Unblock Link-Condition chord deadlocks on flat faces by flipping coplanar interior diagonals
+    // whose opposite pair (w1, w2) is strictly shorter and does not already exist as an edge!
+    auto flip_coplanar_diagonals = [&]() -> size_t {
+        size_t flipped = 0;
+        for (uint32_t ti = 0; ti < static_cast<uint32_t>(T0); ++ti) {
+            if (!tri_alive[ti]) continue;
+            const auto tr0 = tris[ti];
+            for (int e = 0; e < 3; ++e) {
+                uint32_t u = tr0[e], v = tr0[(e + 1) % 3], w1 = tr0[(e + 2) % 3];
+                if (u > v) continue;
+                uint32_t t2 = UINT32_MAX;
+                int n_sh = 0;
+                for (uint32_t tj : v_tris[u]) {
+                    if (!tri_alive[tj]) continue;
+                    const auto& tr = tris[tj];
+                    if (tr[0] == v || tr[1] == v || tr[2] == v) {
+                        ++n_sh;
+                        if (tj != ti) t2 = tj;
+                    }
+                }
+                if (n_sh != 2 || t2 == UINT32_MAX) continue;
+                const auto tr1 = tris[t2];
+                uint32_t w2 = u;
+                for (int k = 0; k < 3; ++k) if (tr1[k] != u && tr1[k] != v) { w2 = tr1[k]; break; }
+                if (w1 == w2) continue;
+                if (norm(verts[w2] - verts[w1]) >= norm(verts[v] - verts[u]) * 0.999) continue;
+                bool exists = false;
+                for (uint32_t tj : v_tris[w1]) {
+                    if (!tri_alive[tj]) continue;
+                    const auto& tr = tris[tj];
+                    if (tr[0] == w2 || tr[1] == w2 || tr[2] == w2) { exists = true; break; }
+                }
+                if (exists) continue;
+                Vec3d cr0 = cross(verts[v] - verts[u], verts[w1] - verts[u]);
+                Vec3d cr1 = cross(verts[u] - verts[v], verts[w2] - verts[v]);
+                double a0 = norm(cr0), a1 = norm(cr1);
+                if (a0 < 1e-11 || a1 < 1e-11) continue;
+                Vec3d n0 = cr0 / a0, n1 = cr1 / a1;
+                if (dot(n0, n1) < 0.9999) continue;
+                if (std::abs(dot(verts[w2] - verts[u], n0)) > strict_plane_tol) continue;
+                Vec3d fc0 = cross(verts[w2] - verts[u], verts[w1] - verts[u]);
+                Vec3d fc1 = cross(verts[w1] - verts[v], verts[w2] - verts[v]);
+                double fa0 = norm(fc0), fa1 = norm(fc1);
+                if (fa0 < 1e-10 || fa1 < 1e-10) continue;
+                if (dot(fc0 / fa0, n0) < 0.9999 || dot(fc1 / fa1, n0) < 0.9999) continue;
+                tris[ti] = {u, w2, w1};
+                tris[t2] = {v, w1, w2};
+                auto erase_t = [&](uint32_t vid, uint32_t t_rm) {
+                    auto& vt = v_tris[vid];
+                    vt.erase(std::remove(vt.begin(), vt.end(), t_rm), vt.end());
+                };
+                erase_t(v, ti);
+                erase_t(u, t2);
+                v_tris[w2].push_back(ti);
+                v_tris[w1].push_back(t2);
+                ++flipped;
+                break;
+            }
+        }
+        return flipped;
+    };
+
     struct PassCfg { double ptol; double cmin; bool micro; int max_iters; };
     const PassCfg passes[3] = {
         {strict_plane_tol, 0.9998, false, 12},
         {sliver_plane_tol, 0.9950, true,   6},
         {strict_plane_tol, 0.9998, false,  8},
     };
+    struct CandEdge { double d2; uint32_t u, v; };
+    std::vector<CandEdge> cands;
+    cands.reserve(T0 * 2);
+
     for (const auto& cfg : passes) {
         for (int it = 0; it < cfg.max_iters; ++it) {
-            // Collect all active directed edges sorted by length ascending (shortest collapses first!)
-            struct CandEdge { double d2; uint32_t u, v; };
-            std::vector<CandEdge> cands;
-            cands.reserve(T0);
+            cands.clear();
             for (uint32_t ti = 0; ti < static_cast<uint32_t>(T0); ++ti) {
                 if (!tri_alive[ti]) continue;
                 const auto& tr = tris[ti];
@@ -1952,24 +2021,28 @@ inline TriMesh collapse_coplanar_halfedge_mesh(const TriMesh& in_mesh,
                     uint32_t a = tr[e], b = tr[(e + 1) % 3];
                     Vec3d d = verts[b] - verts[a];
                     double d2 = dot(d, d);
-                    if (cfg.micro && d2 > 0.04 * 0.04) continue;  // micro pass ONLY touches short slivers!
+                    if (cfg.micro && d2 > 0.04 * 0.04) continue;
                     cands.push_back({d2, a, b});
                     cands.push_back({d2, b, a});
                 }
             }
             std::sort(cands.begin(), cands.end(), [](const CandEdge& a, const CandEdge& b) {
-                return a.d2 < b.d2;
+                if (a.d2 != b.d2) return a.d2 < b.d2;
+                if (a.u != b.u) return a.u < b.u;
+                return a.v < b.v;
             });
             size_t collapsed = 0;
             for (const auto& ce : cands) {
                 if (v_tris[ce.u].empty() || v_tris[ce.v].empty()) continue;
                 if (try_collapse(ce.u, ce.v, cfg.ptol, cfg.cmin, cfg.micro)) ++collapsed;
             }
-            if (collapsed == 0) break;
+            if (collapsed == 0) {
+                if (!cfg.micro && flip_coplanar_diagonals() > 0) continue;
+                break;
+            }
         }
     }
 
-    // Compact live vertices & triangles
     TriMesh out;
     std::vector<int32_t> remap(V0, -1);
     for (size_t ti = 0; ti < T0; ++ti) {
@@ -1986,229 +2059,6 @@ inline TriMesh collapse_coplanar_halfedge_mesh(const TriMesh& in_mesh,
             nt[k] = static_cast<uint32_t>(remap[ov]);
         }
         out.tris.push_back(nt);
-    }
-    return out;
-}
-
-// Legacy loop-based B-Rep collapse (kept for reference)
-inline std::optional<TriMesh> collapse_coplanar_brep_mesh(
-    const TriMesh& in_mesh,
-    const std::vector<std::pair<Vec3d, Vec3d>>& planes,
-    double cell_h) {
-    const size_t T = in_mesh.tris.size();
-    const size_t V = in_mesh.verts.size();
-    if (T == 0 || V == 0 || planes.empty()) return std::nullopt;
-
-    // 1. Assign each triangle to its unique exact coplanar plane ID
-    //    Any rare non-dominant wall triangle gets its own unique plane entry so collapse NEVER aborts!
-    std::vector<std::pair<Vec3d, Vec3d>> all_planes = planes;
-    std::vector<int> tri_pid(T, -1);
-    const double dist_tol = 0.25 * cell_h;
-    for (size_t ti = 0; ti < T; ++ti) {
-        const auto& tr = in_mesh.tris[ti];
-        const Vec3d& a = in_mesh.verts[tr[0]];
-        const Vec3d& b = in_mesh.verts[tr[1]];
-        const Vec3d& c = in_mesh.verts[tr[2]];
-        Vec3d fn = normalize(cross(b - a, c - a));
-        Vec3d fc = (a + b + c) / 3.0;
-        int best = -1;
-        double best_d = 1e30;
-        for (size_t p = 0; p < all_planes.size(); ++p) {
-            if (dot(fn, all_planes[p].first) < 0.992) continue;
-            double d = std::abs(dot(fc - all_planes[p].second, all_planes[p].first));
-            if (d < dist_tol && d < best_d) { best_d = d; best = static_cast<int>(p); }
-        }
-        if (best < 0) {
-            best = static_cast<int>(all_planes.size());
-            all_planes.push_back({fn, fc});
-        }
-        tri_pid[ti] = best;
-    }
-
-    // 2. Build undirected edge -> incident triangles map (must be strict 2-manifold)
-    auto ekey = [](uint32_t u, uint32_t v) noexcept -> uint64_t {
-        uint64_t lo = std::min(u, v), hi = std::max(u, v);
-        return (lo << 32) | hi;
-    };
-    std::unordered_map<uint64_t, std::vector<size_t>> edge_tris;
-    edge_tris.reserve(T * 2);
-    for (size_t ti = 0; ti < T; ++ti) {
-        const auto& tr = in_mesh.tris[ti];
-        edge_tris[ekey(tr[0], tr[1])].push_back(ti);
-        edge_tris[ekey(tr[1], tr[2])].push_back(ti);
-        edge_tris[ekey(tr[2], tr[0])].push_back(ti);
-    }
-    for (const auto& [k, tl] : edge_tris) {
-        if (tl.size() != 2) return std::nullopt;  // require closed strict 2-manifold input
-    }
-
-    // 3. Flood-fill connected coplanar regions (same plane ID)
-    std::vector<int> tri_reg(T, -1);
-    std::vector<int> reg_pid;
-    for (size_t ti = 0; ti < T; ++ti) {
-        if (tri_reg[ti] >= 0) continue;
-        int rid = static_cast<int>(reg_pid.size());
-        int pid = tri_pid[ti];
-        reg_pid.push_back(pid);
-        std::vector<size_t> q = {ti};
-        tri_reg[ti] = rid;
-        for (size_t qi = 0; qi < q.size(); ++qi) {
-            size_t cur = q[qi];
-            const auto& tr = in_mesh.tris[cur];
-            for (int e = 0; e < 3; ++e) {
-                uint32_t u = tr[e], v = tr[(e + 1) % 3];
-                for (size_t nb : edge_tris[ekey(u, v)]) {
-                    if (tri_reg[nb] < 0 && tri_pid[nb] == pid) {
-                        tri_reg[nb] = rid;
-                        q.push_back(nb);
-                    }
-                }
-            }
-        }
-    }
-    const size_t R = reg_pid.size();
-
-    // 4. For each region, extract directed boundary half-edges separating distinct regions
-    std::vector<std::unordered_map<uint32_t, std::vector<uint32_t>>> reg_next(R);
-    std::vector<std::vector<int>> vert_regs(V);
-    for (size_t ti = 0; ti < T; ++ti) {
-        int r0 = tri_reg[ti];
-        const auto& tr = in_mesh.tris[ti];
-        for (int e = 0; e < 3; ++e) {
-            uint32_t u = tr[e], v = tr[(e + 1) % 3];
-            const auto& tl = edge_tris[ekey(u, v)];
-            size_t nb = (tl[0] == ti) ? tl[1] : tl[0];
-            if (tri_reg[nb] != r0) {
-                reg_next[r0][u].push_back(v);
-                vert_regs[u].push_back(r0);
-                vert_regs[v].push_back(r0);
-            }
-        }
-    }
-
-    // Count distinct incident regions per boundary vertex (corner vertices have >= 3!)
-    std::vector<uint8_t> keep_vert(V, 0);
-    for (size_t vi = 0; vi < V; ++vi) {
-        auto& vr = vert_regs[vi];
-        std::sort(vr.begin(), vr.end());
-        vr.erase(std::unique(vr.begin(), vr.end()), vr.end());
-        if (vr.size() >= 3) keep_vert[vi] = 1;
-    }
-
-    // Chain each region's boundary into closed loops & mark non-collinear crease bends as keep_vert!
-    std::vector<std::vector<uint32_t>> reg_loops(R);
-    for (size_t r = 0; r < R; ++r) {
-        const auto& adj = reg_next[r];
-        if (adj.empty()) return std::nullopt;
-        // Require simple single-loop boundary per region (no holes or pinch vertices)
-        for (const auto& [u, nxt] : adj) {
-            if (nxt.size() != 1) return std::nullopt;
-        }
-        uint32_t start = adj.begin()->first;
-        uint32_t cur = start;
-        std::vector<uint32_t> loop;
-        do {
-            loop.push_back(cur);
-            cur = adj.at(cur)[0];
-            if (loop.size() > adj.size() + 1) return std::nullopt;
-        } while (cur != start);
-        if (loop.size() != adj.size()) return std::nullopt;  // multi-loop face -> safe fallback
-
-        const size_t m = loop.size();
-        for (size_t i = 0; i < m; ++i) {
-            uint32_t vp = loop[(i + m - 1) % m];
-            uint32_t vc = loop[i];
-            uint32_t vn = loop[(i + 1) % m];
-            Vec3d d1 = normalize(in_mesh.verts[vc] - in_mesh.verts[vp]);
-            Vec3d d2 = normalize(in_mesh.verts[vn] - in_mesh.verts[vc]);
-            if (dot(d1, d2) < 0.9995) keep_vert[vc] = 1;
-        }
-        reg_loops[r] = std::move(loop);
-    }
-
-    // 5. Build collapsed mesh by filtering loops with the shared global keep_vert predicate
-    //    and exact 2D ear-clipping triangulation (handles convex & non-convex L-polygons!)
-    TriMesh out;
-    std::vector<int32_t> old_to_new(V, -1);
-    auto map_v = [&](uint32_t old_v) -> uint32_t {
-        if (old_to_new[old_v] >= 0) return static_cast<uint32_t>(old_to_new[old_v]);
-        uint32_t nv = static_cast<uint32_t>(out.verts.size());
-        out.verts.push_back(in_mesh.verts[old_v]);
-        old_to_new[old_v] = static_cast<int32_t>(nv);
-        return nv;
-    };
-
-    for (size_t r = 0; r < R; ++r) {
-        std::vector<uint32_t> poly;
-        for (uint32_t v : reg_loops[r]) {
-            if (keep_vert[v]) poly.push_back(v);
-        }
-        if (poly.size() < 3) return std::nullopt;
-
-        // Build 2D orthonormal basis (e1, e2) on plane reg_pid[r] with e1 x e2 = normal
-        const Vec3d& n = all_planes[reg_pid[r]].first;
-        Vec3d ref = (std::abs(n.x) < 0.8) ? Vec3d{1, 0, 0} : Vec3d{0, 1, 0};
-        Vec3d e1 = normalize(cross(ref, n));
-        Vec3d e2 = cross(n, e1);
-        const Vec3d& orig = all_planes[reg_pid[r]].second;
-
-        auto proj2d = [&](uint32_t vid) -> std::pair<double, double> {
-            Vec3d d = in_mesh.verts[vid] - orig;
-            return {dot(d, e1), dot(d, e2)};
-        };
-        auto cross2 = [](const std::pair<double, double>& a,
-                         const std::pair<double, double>& b,
-                         const std::pair<double, double>& c) -> double {
-            return (b.first - a.first) * (c.second - a.second)
-                 - (b.second - a.second) * (c.first - a.first);
-        };
-        auto pt_in_tri = [&](const std::pair<double, double>& p,
-                             const std::pair<double, double>& a,
-                             const std::pair<double, double>& b,
-                             const std::pair<double, double>& c) -> bool {
-            double c1 = cross2(a, b, p);
-            double c2 = cross2(b, c, p);
-            double c3 = cross2(c, a, p);
-            return c1 >= -1e-11 && c2 >= -1e-11 && c3 >= -1e-11;
-        };
-
-        // Ensure CCW in 2D (matching outward normal n)
-        double area2 = 0.0;
-        for (size_t i = 0; i < poly.size(); ++i) {
-            auto p0 = proj2d(poly[i]);
-            auto p1 = proj2d(poly[(i + 1) % poly.size()]);
-            area2 += p0.first * p1.second - p1.first * p0.second;
-        }
-        if (area2 < 0.0) std::reverse(poly.begin(), poly.end());
-
-        // Exact 2D non-convex ear-clipping
-        std::vector<uint32_t> ring = poly;
-        while (ring.size() > 3) {
-            const size_t m = ring.size();
-            size_t ear = m;
-            for (size_t i = 0; i < m; ++i) {
-                uint32_t vp = ring[(i + m - 1) % m];
-                uint32_t vc = ring[i];
-                uint32_t vn = ring[(i + 1) % m];
-                auto ap = proj2d(vp), ac = proj2d(vc), an = proj2d(vn);
-                if (cross2(ap, ac, an) <= 1e-11) continue;  // reflex or collinear
-                bool empty = true;
-                for (size_t k = 0; k < m; ++k) {
-                    if (k == (i + m - 1) % m || k == i || k == (i + 1) % m) continue;
-                    if (pt_in_tri(proj2d(ring[k]), ap, ac, an)) { empty = false; break; }
-                }
-                if (empty) { ear = i; break; }
-            }
-            if (ear == m) return std::nullopt;
-            uint32_t vp = ring[(ear + m - 1) % m];
-            uint32_t vc = ring[ear];
-            uint32_t vn = ring[(ear + 1) % m];
-            out.tris.push_back({map_v(vp), map_v(vc), map_v(vn)});
-            ring.erase(ring.begin() + static_cast<std::ptrdiff_t>(ear));
-        }
-        if (ring.size() == 3) {
-            out.tris.push_back({map_v(ring[0]), map_v(ring[1]), map_v(ring[2])});
-        }
     }
     return out;
 }

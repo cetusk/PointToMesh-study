@@ -118,7 +118,11 @@ static p2m::HarmonicDwgResult run_gpu_dwg_rg(p2m::MortonTreecode& tree,
     }
 
     std::vector<p2m::Vec3d> nrm(raw_pts.size());
-    for (size_t i = 0; i < raw_pts.size(); ++i) nrm[i] = prev_sn[prev_f2s[i]];
+    if (!prev_sn.empty() && prev_f2s.size() == raw_pts.size()) {
+        for (size_t i = 0; i < raw_pts.size(); ++i) nrm[i] = prev_sn[prev_f2s[i]];
+    } else {
+        for (size_t i = 0; i < raw_pts.size(); ++i) nrm[i] = p2m::normalize(tree.points[i]);
+    }
 
 #ifdef P2M_HAS_CUDA
     p2m::CudaDwgTiming gt{};
@@ -148,6 +152,10 @@ static p2m::HarmonicDwgResult run_gpu_dwg_rg(p2m::MortonTreecode& tree,
             res = p2m::solve_harmonic_dwg_cpu(tmp_t, raw_pts, opt);
             tree = std::move(tmp_t);
             nrm = res.normals;
+        } else {
+            p2m::bilateral_filter_normals(tree, nrm, 3, 14, 14.0);
+            tree.update_moments(nrm);
+            res.normals = nrm;
         }
     } else {
         p2m::bilateral_filter_normals(tree, nrm, 3, 14, 14.0);

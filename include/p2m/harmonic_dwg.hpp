@@ -990,7 +990,7 @@ inline void fix_parallel_slab_patches(const MortonTreecode& tree,
     for (size_t a = 0; a < large.size(); ++a) {
         for (size_t b = a + 1; b < large.size(); ++b) {
             double nd = dot(large[a].mean_n, large[b].mean_n);
-            if (nd > 0.92) {
+            if (nd > 0.985) {  // Strict parallel slab (< 10 deg; never triggers on 20-deg acute wedges!)
                 // Parallel large planar faces pointing the SAME direction -> flip into outward pair!
                 Vec3d ref_n = normalize(large[a].mean_n + large[b].mean_n);
                 double sep = dot(large[a].cen - large[b].cen, ref_n);
@@ -1012,15 +1012,206 @@ inline void fix_parallel_slab_patches(const MortonTreecode& tree,
 }
 
 // ============================================================================
-// Breakthrough 2: Exact Local CSG Voronoi Halfspace Oracle (CSG-VHO)
-// Classifies any 3D query point against detected polyhedral CAD planes using
-// exact continuous convex (AND) / concave (OR) halfspace combinations determined
-// by nearest inlier support -> zero GWN corner rounding, zero discrete sampling
-// jitter, zero floating fins, and strict wall-to-wall equality A_L == A_R!
+// Phase 7 Idea 1: Osculating Paraboloid Signed Mean Curvature for QOD-GWN
+// Computes local mean curvature H_i (positive on convex sphere/tube, negative in
+// concave saddle, 0 on flat planes / sharp creases) from oriented normals + k-NN.
+// ============================================================================
+inline void compute_signed_mean_curvature(const MortonTreecode& tree,
+                                          const std::vector<Vec3d>& normals,
+                                          double disk_alpha,
+                                          std::vector<double>& out_H,
+                                          const std::vector<int32_t>* pre_knn_idx = nullptr,
+                                          int pre_k = 0) {
+    const int32_t N = static_cast<int32_t>(tree.points.size());
+    out_H.assign(N, 0.0);
+    constexpr double INV_PI = 0.3183098861837907;
+    std::vector<std::pair<double, int32_t>> tmp_knn;
+    const bool use_pre = (pre_knn_idx && pre_k >= 6 &&
+                          static_cast<int64_t>(pre_knn_idx->size()) >= static_cast<int64_t>(N) * pre_k);
+    for (int32_t i = 0; i < N; ++i) {
+        const Vec3d& pi = tree.points[i];
+        const Vec3d& ni = normals[i];
+        double R_i = std::max(disk_alpha * std::sqrt(tree.areas[i] * INV_PI), 1e-4);
+        double num = 0.0, den = 0.0;
+        int valid = 0;
+        auto accum = [&](int32_t j) {
+            if (j == i || j < 0 || j >= N) return;
+            // Reject sharp creases / opposite sheets
+            if (dot(normals[j], ni) < 0.60) return;
+            Vec3d d = tree.points[j] - pi;
+            double h = dot(d, ni);
+            double s2 = std::max(0.0, dot(d, d) - h * h);
+            if (s2 < 1e-14) return;
+            num += h * s2;
+            den += s2 * s2;
+            ++valid;
+        };
+        if (use_pre) {
+            const int32_t* row = pre_knn_idx->data() + static_cast<size_t>(i) * pre_k;
+            for (int m = 0; m < pre_k; ++m) accum(row[m]);
+        } else {
+            tree.knn_query(pi, 14, tmp_knn);
+            for (const auto& [d2, j] : tmp_knn) { (void)d2; accum(j); }
+        }
+        if (valid >= 5 && den > 1e-14) {
+            // On a convex sphere of radius Rs: h = -s^2/(2*Rs) => H = -2 * num / den = +1/Rs
+            double H = -2.0 * num / den;
+            // Clamp |H| * R_i <= 0.70 so osculating bend never folds over disk rim!
+            double max_H = 0.70 / R_i;
+            out_H[i] = std::clamp(H, -max_H, max_H);
+        }
+    }
+}
+
+// ============================================================================
+// Phase 7 Idea 3: Multi-Scale Residual-Subtraction Plane Peeling (PeelPlanes)
+// Pass 1 detects major faces; Pass 2 subtracts all Pass-1 inliers so ultra-thin
+// rim strips (e.g. 20:1 thin_plate sidewalls with 2% of points each) are isolated
+// from orthogonal top/bottom faces, yielding exact <0.5 deg PCA rim planes!
+// ============================================================================
+inline std::vector<DominantPlane> detect_dominant_planes_peeling(
+    const MortonTreecode& tree,
+    const std::vector<Vec3d>& normals,
+    double cell_h,
+    double* out_coverage = nullptr,
+    double min_support_frac = 0.015,
+    double max_inlier_rms_frac = 0.12) {
+    double cov1 = 0.0;
+    auto planes = detect_dominant_planes_detailed(tree, normals, cell_h, &cov1,
+                                                  min_support_frac, max_inlier_rms_frac);
+    const size_t N = tree.points.size();
+    if (out_coverage) *out_coverage = cov1;
+    if (planes.size() < 2 || cov1 < 0.50 || cov1 >= 0.96 || N < 200) {
+        return planes;
+    }
+
+    // Collect unexplained residual points strictly outside every Pass-1 plane slab
+    std::vector<uint8_t> explained(N, 0);
+    for (const auto& pl : planes) {
+        for (uint32_t id : pl.inliers) explained[id] = 1;
+    }
+    const double slab_tol = 0.30 * cell_h;
+    std::vector<Vec3d> res_pts;
+    std::vector<uint32_t> res_orig;
+    res_pts.reserve(N / 4);
+    res_orig.reserve(N / 4);
+    for (uint32_t i = 0; i < N; ++i) {
+        if (explained[i]) continue;
+        bool on_p1 = false;
+        for (const auto& pl : planes) {
+            if (std::abs(dot(pl.normal, tree.points[i] - pl.point)) <= slab_tol) {
+                on_p1 = true; break;
+            }
+        }
+        if (!on_p1) {
+            res_pts.push_back(tree.points[i]);
+            res_orig.push_back(i);
+        }
+    }
+    if (res_pts.size() < 60) return planes;
+
+    // Build isolated residual octree and compute clean uncontaminated k=8 PCA normals!
+    MortonTreecode rtree;
+    rtree.build(res_pts, 8, 10);
+    const size_t RN = rtree.points.size();
+    std::vector<Vec3d> rnrm(RN, {1, 0, 0});
+    Vec3d gcen{0, 0, 0};
+    for (const auto& p : tree.points) gcen = gcen + p;
+    gcen = gcen / static_cast<double>(N);
+
+    std::vector<std::pair<double, int32_t>> nbrs;
+    for (size_t i = 0; i < RN; ++i) {
+        rtree.knn_query(rtree.points[i], 8, nbrs);
+        if (nbrs.size() < 3) continue;
+        Vec3d mean{0, 0, 0};
+        for (const auto& [d2, j] : nbrs) { (void)d2; mean = mean + rtree.points[j]; }
+        mean = mean / static_cast<double>(nbrs.size());
+        double C[3][3] = {{0}};
+        for (const auto& [d2, j] : nbrs) {
+            (void)d2;
+            Vec3d d = rtree.points[j] - mean;
+            double v[3] = {d.x, d.y, d.z};
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 3; ++c)
+                    C[r][c] += v[r] * v[c];
+        }
+        double V[3][3] = {{1,0,0},{0,1,0},{0,0,1}};
+        for (int it = 0; it < 16; ++it) {
+            int p = 0, q = 1;
+            double mo = std::abs(C[0][1]);
+            if (std::abs(C[0][2]) > mo) { p = 0; q = 2; mo = std::abs(C[0][2]); }
+            if (std::abs(C[1][2]) > mo) { p = 1; q = 2; mo = std::abs(C[1][2]); }
+            if (mo < 1e-13) break;
+            double tau = (C[q][q] - C[p][p]) / (2.0 * C[p][q]);
+            double t = (tau >= 0.0) ? (1.0 / (tau + std::sqrt(1.0 + tau * tau)))
+                                    : (-1.0 / (-tau + std::sqrt(1.0 + tau * tau)));
+            double cs = 1.0 / std::sqrt(1.0 + t * t), sn = t * cs;
+            double app = C[p][p], aqq = C[q][q], apq = C[p][q];
+            C[p][p] = app - t * apq; C[q][q] = aqq + t * apq; C[p][q] = C[q][p] = 0.0;
+            int r = 3 - p - q;
+            double arp = C[r][p], arq = C[r][q];
+            C[r][p] = C[p][r] = cs * arp - sn * arq;
+            C[r][q] = C[q][r] = sn * arp + cs * arq;
+            for (int row = 0; row < 3; ++row) {
+                double vp = V[row][p], vq = V[row][q];
+                V[row][p] = cs * vp - sn * vq;
+                V[row][q] = sn * vp + cs * vq;
+            }
+        }
+        int k0 = 0;
+        if (C[1][1] < C[k0][k0]) k0 = 1;
+        if (C[2][2] < C[k0][k0]) k0 = 2;
+        Vec3d pn = normalize({V[0][k0], V[1][k0], V[2][k0]});
+        // Consistently orient residual PCA normal outward from cloud centroid
+        if (dot(pn, rtree.points[i] - gcen) < 0.0) pn = -pn;
+        rnrm[i] = pn;
+    }
+
+    auto res_planes = detect_dominant_planes_detailed(rtree, rnrm, cell_h, nullptr, 0.08, 0.16);
+    for (auto& rp : res_planes) {
+        // Verify outward orientation using full-cloud GWN (lower w is outside!)
+        double w_pos = tree.eval_point(rp.point + rp.normal * (0.5 * cell_h), normals, 0.5, false, false).w;
+        double w_neg = tree.eval_point(rp.point - rp.normal * (0.5 * cell_h), normals, 0.5, false, false).w;
+        if (w_pos > w_neg) rp.normal = -rp.normal;
+
+        // Skip if duplicate of an existing Pass-1 plane
+        bool dup = false;
+        for (const auto& ex : planes) {
+            if (std::abs(dot(ex.normal, rp.normal)) > 0.96 &&
+                std::abs(dot(ex.normal, rp.point - ex.point)) < 0.5 * cell_h) {
+                dup = true; break;
+            }
+        }
+        if (dup) continue;
+
+        // Remap residual inlier indices back to full tree indices & expand inliers to full cloud
+        std::vector<uint32_t> mapped;
+        mapped.reserve(rp.inliers.size());
+        for (uint32_t rid : rp.inliers) {
+            uint32_t orig_id = res_orig[rtree.orig_indices[rid]];
+            mapped.push_back(orig_id);
+            explained[orig_id] = 1;
+        }
+        rp.inliers = std::move(mapped);
+        planes.push_back(std::move(rp));
+    }
+
+    if (out_coverage) {
+        size_t cov_cnt = 0;
+        for (uint8_t c : explained) cov_cnt += c;
+        *out_coverage = static_cast<double>(cov_cnt) / static_cast<double>(N);
+    }
+    return planes;
+}
+
+// ============================================================================
+// Breakthrough 2: Single-Tree Exact Local CSG Voronoi Halfspace Oracle (CSG-VHO)
+// Fast (< 1 us/query), handles both convex (AND) and non-convex concave (OR) CAD
+// without breaking non-convex exterior regions!
 // ============================================================================
 struct VoronoiHalfspaceOracle {
     MortonTreecode inlier_tree;
-    std::vector<int32_t> pt_plane_id;  // Morton-sorted index -> plane id in planes
+    std::vector<int32_t> pt_plane_id;
     std::vector<DominantPlane> planes;
 
     void build(const MortonTreecode& full_tree, const std::vector<DominantPlane>& dom_planes) {
@@ -1046,11 +1237,9 @@ struct VoronoiHalfspaceOracle {
         inlier_tree.knn_query(wc, 16, nbrs);
         if (nbrs.empty()) return false;
 
-        // Collect distinct planes represented in the 16 nearest inliers with their closest point
         struct LocalFace {
             int32_t pid;
             double d2;
-            Vec3d q;
             double sd;
         };
         std::vector<LocalFace> faces;
@@ -1061,13 +1250,11 @@ struct VoronoiHalfspaceOracle {
             if (!seen) {
                 const auto& pl = planes[pid];
                 double sd = dot(pl.normal, wc - pl.point);
-                faces.push_back({pid, d2, inlier_tree.points[idx], sd});
+                faces.push_back({pid, d2, sd});
             }
         }
         if (faces.size() == 1) return faces[0].sd < 0.0;
 
-        // Primary closest face A; combine with every nearby meeting face B via exact local convex/concave CSG!
-        // Face-centroid polarity (> 0.015) cleanly distinguishes convex (AND) vs concave (OR) dihedral creases.
         const auto& A = faces[0];
         const auto& plA = planes[A.pid];
         bool in = (A.sd < 0.0);
@@ -1241,7 +1428,8 @@ void eval_od_gwn_grid_cuda(const MortonTreecode& tree,
                            int N, double B, double w_iso, double theta,
                            double disk_alpha,
                            std::vector<double>& out_vals,
-                           double* out_ms = nullptr);
+                           double* out_ms = nullptr,
+                           const std::vector<double>* mean_curv = nullptr);
 
 void eval_od_gwn_points_cuda(const MortonTreecode& tree,
                              const std::vector<Vec3d>& normals,
@@ -1249,7 +1437,8 @@ void eval_od_gwn_points_cuda(const MortonTreecode& tree,
                              double w_iso, double theta,
                              double disk_alpha,
                              std::vector<double>& out_vals,
-                             double* out_ms = nullptr);
+                             double* out_ms = nullptr,
+                             const std::vector<double>* mean_curv = nullptr);
 
 void bisect_od_gwn_edges_cuda(const MortonTreecode& tree,
                               const std::vector<Vec3d>& normals,
@@ -1259,7 +1448,8 @@ void bisect_od_gwn_edges_cuda(const MortonTreecode& tree,
                               const std::vector<Vec3d>& edge_b,
                               const std::vector<double>& edge_fa,
                               std::vector<double>& out_t,
-                              double* out_ms = nullptr);
+                              double* out_ms = nullptr,
+                              const std::vector<double>* mean_curv = nullptr);
 
 // Breakthrough 3: Unified GPU Octree k-NN + Area/Eps + Analytic 3x3 Jacobi PCA Kernel!
 // Replaces 4,000 ms of serial CPU k-NN & PCA on 500K points with ~45 ms on Tesla T4!

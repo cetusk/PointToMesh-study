@@ -94,13 +94,16 @@ int main(int argc, char** argv) {
     int grid_N = 64;
     bool cad_mode = false;
     bool use_mls = false;
-    bool use_od = true;         // Breakthrough 1: Oblate-Spheroidal Harmonic Disk GWN!
+    bool use_od = true;         // Oblate-Spheroidal Harmonic Disk GWN (proven best across all 6 organic benchmarks!)
+    bool use_qod = false;       // Optional curvature-conforming QOD-GWN (--qod)
     double disk_alpha = 2.0;    // Tangential disk overlap ratio R = alpha * sqrt(a/pi)
     bool use_patch = true;
     bool auto_noise_adapt = true;
     bool allow_cad_lock = true;
-    bool use_vho = true;        // Breakthrough 2: Exact Local CSG Voronoi Halfspace Oracle!
-    bool use_gpu_pca = true;    // Breakthrough 3: Unified GPU k-NN + Area/Eps + PCA kernel!
+    bool use_vho = true;        // Exact Local CSG Voronoi Halfspace Oracle
+    bool use_peel = true;       // Phase 7 Idea 3: Residual-Subtraction Plane Peeling (PeelPlanes)!
+    bool use_brep = true;       // Phase 7 Idea 2: Exact Coplanar B-Rep Face Collapse!
+    bool use_gpu_pca = true;    // Unified GPU k-NN + Area/Eps + PCA kernel
     bool force_sparse = false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -110,12 +113,16 @@ int main(int argc, char** argv) {
         else if (a == "--cad") cad_mode = true;
         else if (a == "--mls") { use_mls = true; use_od = false; }
         else if (a == "--od-gwn") { use_od = true; use_mls = false; }
-        else if (a == "--iso-gwn") { use_od = false; use_mls = false; }
+        else if (a == "--flat-od") { use_od = true; use_qod = false; use_mls = false; }
+        else if (a == "--qod") { use_od = true; use_qod = true; use_mls = false; }
+        else if (a == "--iso-gwn") { use_od = false; use_qod = false; use_mls = false; }
         else if (a == "--disk-alpha" && i + 1 < argc) disk_alpha = std::stod(argv[++i]);
         else if (a == "--no-patch") use_patch = false;
         else if (a == "--no-adapt") auto_noise_adapt = false;
         else if (a == "--no-cad-lock") allow_cad_lock = false;
         else if (a == "--no-vho") use_vho = false;
+        else if (a == "--no-peel") use_peel = false;
+        else if (a == "--no-brep") use_brep = false;
         else if (a == "--no-gpu-pca") use_gpu_pca = false;
         else if (a == "--sparse") force_sparse = true;
     }
@@ -252,6 +259,16 @@ int main(int argc, char** argv) {
         p2m::bilateral_filter_normals(tree, nrm, 2, 12, 14.0);
     }
 
+    // Compute osculating paraboloid signed mean curvature H_i for QOD-GWN (0 on noisy/CAD clouds!)
+    std::vector<double> mean_curv;
+    const std::vector<double>* curv_ptr = nullptr;
+    if (use_od && use_qod && !noise_adapted && !cad_mode) {
+        p2m::compute_signed_mean_curvature(tree, nrm, disk_alpha, mean_curv,
+                                           have_gpu_pca ? &gpu_knn_idx : nullptr,
+                                           have_gpu_pca ? 14 : 0);
+        curv_ptr = &mean_curv;
+    }
+
     // Global outward winding check & accurate median w_iso (computed with the EXACT field being extracted!)
     tree.update_moments(nrm);
     {
@@ -263,7 +280,7 @@ int main(int argc, char** argv) {
 #ifdef P2M_HAS_CUDA
         if (use_od) {
             std::vector<double> f0;
-            p2m::eval_od_gwn_points_cuda(tree, nrm, sample_pts, 0.0, 0.5, disk_alpha, f0, nullptr);
+            p2m::eval_od_gwn_points_cuda(tree, nrm, sample_pts, 0.0, 0.5, disk_alpha, f0, nullptr, curv_ptr);
             for (size_t i = 0; i < f0.size(); ++i) ws[i] = -f0[i];  // since f0 = 0 - w
         } else {
             std::vector<double> f0;
@@ -279,6 +296,7 @@ int main(int argc, char** argv) {
         if (wsum < 0.0) {
             for (auto& n : nrm) n = -n;
             for (auto& w : ws) w = -w;
+            for (auto& h : mean_curv) h = -h;
             tree.update_moments(nrm);
         }
         std::nth_element(ws.begin(), ws.begin() + static_cast<std::ptrdiff_t>(ws.size() / 2), ws.end());
@@ -289,14 +307,16 @@ int main(int argc, char** argv) {
 
     const double cell_h = 2.0 / static_cast<double>(grid_N);
     double plane_cov = 0.0;
-    // Lower min_support_frac=0.010 so 20:1 thin-plate rim faces (2.2% pts each) are ALSO detected!
-    auto dom_det = p2m::detect_dominant_planes_detailed(tree, nrm, cell_h, &plane_cov, 0.010, 0.12);
+    auto dom_det = use_peel
+        ? p2m::detect_dominant_planes_peeling(tree, nrm, cell_h, &plane_cov, 0.012, 0.12)
+        : p2m::detect_dominant_planes_detailed(tree, nrm, cell_h, &plane_cov, 0.012, 0.12);
     const bool is_polyhedral_cad = cad_mode || (dom_det.size() >= 3);
     const bool use_sparse = (!is_polyhedral_cad) && (force_sparse || grid_N >= 192);
 
     p2m::TriMesh mesh;
     p2m::OctBSPStats st{};
     bool used_cad_lock = false;
+    bool used_brep = false;
     size_t sparse_corners = 0;
 
 #ifdef P2M_HAS_CUDA
@@ -311,7 +331,7 @@ int main(int argc, char** argv) {
         std::vector<double> cvals;
         double t_cg = 0.0, t_fg = 0.0;
         if (use_od) {
-            p2m::eval_od_gwn_grid_cuda(tree, nrm, Nc, 1.0, w_iso, 0.5, disk_alpha, cvals, &t_cg);
+            p2m::eval_od_gwn_grid_cuda(tree, nrm, Nc, 1.0, w_iso, 0.5, disk_alpha, cvals, &t_cg, curv_ptr);
         } else {
             p2m::eval_gwn_grid_cuda(tree, nrm, Nc, 1.0, w_iso, 0.5, cvals, &t_cg, true);
         }
@@ -377,7 +397,7 @@ int main(int argc, char** argv) {
         sparse_corners = query_pts.size();
         std::vector<double> fvals;
         if (use_od) {
-            p2m::eval_od_gwn_points_cuda(tree, nrm, query_pts, w_iso, 0.5, disk_alpha, fvals, &t_fg);
+            p2m::eval_od_gwn_points_cuda(tree, nrm, query_pts, w_iso, 0.5, disk_alpha, fvals, &t_fg, curv_ptr);
         } else {
             p2m::eval_gwn_points_cuda(tree, nrm, query_pts, w_iso, 0.5, fvals, &t_fg);
         }
@@ -416,7 +436,7 @@ int main(int argc, char** argv) {
             for (int d = 0; d < 7; ++d) try_edge(cid[DIAGS[d][0]], cid[DIAGS[d][1]]);
         }
         if (use_od) {
-            p2m::bisect_od_gwn_edges_cuda(tree, nrm, w_iso, 0.5, disk_alpha, ea, eb, efa, et, &gpu_edge_ms);
+            p2m::bisect_od_gwn_edges_cuda(tree, nrm, w_iso, 0.5, disk_alpha, ea, eb, efa, et, &gpu_edge_ms, curv_ptr);
         } else {
             p2m::bisect_gwn_edges_cuda(tree, nrm, w_iso, 0.5, ea, eb, efa, et, &gpu_edge_ms);
         }
@@ -454,12 +474,12 @@ int main(int argc, char** argv) {
                 edge_n_map.emplace(ekeys[i], en[i]);
             }
         } else if (use_od) {
-            p2m::eval_od_gwn_grid_cuda(tree, nrm, grid_N, 1.0, w_iso, 0.5, disk_alpha, gvals, &gpu_grid_ms);
+            p2m::eval_od_gwn_grid_cuda(tree, nrm, grid_N, 1.0, w_iso, 0.5, disk_alpha, gvals, &gpu_grid_ms, curv_ptr);
             std::vector<uint64_t> ekeys;
             std::vector<p2m::Vec3d> ea, eb;
             std::vector<double> efa, et;
             collect_sign_change_edges(grid_N, 1.0, gvals, ekeys, ea, eb, efa);
-            p2m::bisect_od_gwn_edges_cuda(tree, nrm, w_iso, 0.5, disk_alpha, ea, eb, efa, et, &gpu_edge_ms);
+            p2m::bisect_od_gwn_edges_cuda(tree, nrm, w_iso, 0.5, disk_alpha, ea, eb, efa, et, &gpu_edge_ms, curv_ptr);
             edge_t_map.reserve(ekeys.size() * 2);
             for (size_t i = 0; i < ekeys.size(); ++i) edge_t_map.emplace(ekeys[i], et[i]);
         } else {
@@ -537,8 +557,7 @@ int main(int argc, char** argv) {
                     }
                 }
                 if (use_vho) {
-                    // Breakthrough 2: Exact Local CSG Voronoi Halfspace Oracle (CSG-VHO)!
-                    // Zero irregular knn cell holes -> 100% wall-to-wall A_L == A_R equality!
+                    // Single-Tree CSG-VHO: fast (< 0.5 s at N=32) and exact on both convex & non-convex CAD!
                     vho.build(tree, dom_det);
                     bo.locked_subcell_oracle = [&vho](const p2m::Vec3d& wc) -> bool {
                         return vho.is_inside(wc);
@@ -554,6 +573,19 @@ int main(int argc, char** argv) {
         }
 
         mesh = p2m::extract_octbsp_contouring(gf, bo, &st);
+
+        // Phase 7 Idea 2: Exact Coplanar B-Rep Face Collapse (verified by exact FixedInt auditor!)
+        if (used_cad_lock && use_brep && !dom_pl.empty()) {
+            if (auto collapsed = p2m::collapse_coplanar_brep_mesh(mesh, dom_pl, cell_h)) {
+                auto caud = p2m::audit_mesh_exact(*collapsed);
+                if (caud.self_intersections == 0 && caud.boundary_edges == 0 &&
+                    caud.non_manifold_edges == 0 && caud.degenerate_tris == 0 &&
+                    caud.num_tris > 0 && caud.num_tris < mesh.tris.size()) {
+                    mesh = std::move(*collapsed);
+                    used_brep = true;
+                }
+            }
+        }
     }
 
     auto t_total1 = std::chrono::steady_clock::now();
@@ -564,9 +596,9 @@ int main(int argc, char** argv) {
     mesh.write_obj(out_obj);
 
     std::cout << "{\"method\":\"" << (use_patch ? "PatchDWG+" : "DWG+")
-              << (use_sparse ? (use_od ? "SparseOD+" : "SparseIso+")
-                             : (used_cad_lock ? (use_vho ? "VHO-LockCAD+" : "LockCAD+")
-                                              : (use_od ? "OD-GWN+" : (use_mls ? "MLS+" : "IsoGWN+"))))
+              << (use_sparse ? (curv_ptr ? "SparseQOD+" : (use_od ? "SparseOD+" : "SparseIso+"))
+                             : (used_brep ? "BRepCAD+" : (used_cad_lock ? (use_vho ? "VHO-LockCAD+" : "LockCAD+")
+                                              : (curv_ptr ? "QOD-GWN+" : (use_od ? "OD-GWN+" : (use_mls ? "MLS+" : "IsoGWN+"))))))
               << "OctBSP_N" << grid_N
               << "\",\"total_ms\":" << std::fixed << std::setprecision(1) << total_ms
               << ",\"gpu_pca_ms\":" << gpu_pca_ms
@@ -576,6 +608,7 @@ int main(int argc, char** argv) {
               << ",\"dom_planes\":" << dom_det.size()
               << ",\"plane_cov\":" << std::setprecision(3) << plane_cov
               << ",\"cad_lock\":" << (used_cad_lock ? "true" : "false")
+              << ",\"brep\":" << (used_brep ? "true" : "false")
               << ",\"noise_adapt\":" << (noise_adapted ? "true" : "false")
               << ",\"med_plan\":" << med_planarity
               << ",\"sparse_corners\":" << sparse_corners

@@ -1082,6 +1082,7 @@ __device__ inline float eval_treecode_od_fp32(
     const DevVec3f* __restrict__ normals,
     const float* __restrict__ areas,
     const float* __restrict__ disk_r,
+    const float* __restrict__ mean_curv,
     float theta2)
 {
     constexpr float INV_4PI = 0.07957747154594767f;
@@ -1121,18 +1122,30 @@ __device__ inline float eval_treecode_od_fp32(
                     float inv_r = rsqrtf(r2 + 1e-12f);
                     w += a * dn * inv_r * inv_r * inv_r;
                 } else {
-                    float z2 = dn * dn;
-                    float rho = sqrtf(fmaxf(0.0f, r2 - z2));
+                    float rho2 = fmaxf(0.0f, r2 - dn * dn);
+                    float inv_R = 1.0f / fmaxf(R, 1e-6f);
+                    // Phase 7 Idea 1: Curvature-Conforming Quadric Oblate Disk (QOD-GWN)!
+                    // Bends oblate depth z along the exact local osculating paraboloid -0.5*H*rho^2
+                    // with smooth 1/(1+(r/R)^4) decay -> zero flat-shingle bias, exact far-field dipole!
+                    float dn_eff = dn;
+                    if (mean_curv) {
+                        float H = mean_curv[i];
+                        if (H != 0.0f) {
+                            float tau2 = r2 * inv_R * inv_R;
+                            float decay = 1.0f / (1.0f + tau2 * tau2);
+                            dn_eff = dn - 0.5f * H * fminf(rho2, R2) * decay;
+                        }
+                    }
+                    float z2 = dn_eff * dn_eff;
+                    float rho = sqrtf(rho2);
                     float rp = rho + R;
                     float rm = rho - R;
                     float u = 0.5f * (sqrtf(z2 + rp * rp) + sqrtf(z2 + rm * rm));
                     float t2 = fmaxf(0.0f, u * u - R2);
                     float t = sqrtf(t2);
-                    float inv_R = 1.0f / fmaxf(R, 1e-6f);
                     float tt = t * inv_R;
-                    // Razor-thin normal regularization (0.08 * R -> ~13x thinner than isotropic eps!)
                     float dn_reg = 0.08f * R;
-                    float eta = dn * rsqrtf(t2 + dn_reg * dn_reg);
+                    float eta = dn_eff * rsqrtf(t2 + dn_reg * dn_reg);
                     float q1;
                     if (tt < 1e-4f) {
                         q1 = 1.0f - tt * 1.5707963f;
@@ -1158,7 +1171,8 @@ __global__ void kernel_eval_od_gwn_grid_fp32(
     int32_t N1, float B, float h, float w_iso, float theta2,
     const OctNodeF* __restrict__ nodes, const DevVec3f* __restrict__ points,
     const DevVec3f* __restrict__ normals, const float* __restrict__ areas,
-    const float* __restrict__ disk_r, float* __restrict__ out_vals)
+    const float* __restrict__ disk_r, const float* __restrict__ mean_curv,
+    float* __restrict__ out_vals)
 {
     int64_t idx = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     int64_t total = static_cast<int64_t>(N1) * N1 * N1;
@@ -1167,7 +1181,7 @@ __global__ void kernel_eval_od_gwn_grid_fp32(
     int32_t iy = static_cast<int32_t>((idx / N1) % N1);
     int32_t iz = static_cast<int32_t>(idx / (static_cast<int64_t>(N1) * N1));
     float w = eval_treecode_od_fp32(-B + ix * h, -B + iy * h, -B + iz * h,
-                                    nodes, points, normals, areas, disk_r, theta2);
+                                    nodes, points, normals, areas, disk_r, mean_curv, theta2);
     out_vals[idx] = w_iso - w;
 }
 
@@ -1175,13 +1189,13 @@ __global__ void kernel_eval_od_gwn_points_fp32(
     int32_t Q, float w_iso, float theta2,
     const OctNodeF* __restrict__ nodes, const DevVec3f* __restrict__ points,
     const DevVec3f* __restrict__ normals, const float* __restrict__ areas,
-    const float* __restrict__ disk_r, const DevVec3f* __restrict__ qpts,
-    float* __restrict__ out_vals)
+    const float* __restrict__ disk_r, const float* __restrict__ mean_curv,
+    const DevVec3f* __restrict__ qpts, float* __restrict__ out_vals)
 {
     int32_t i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= Q) return;
     const DevVec3f q = qpts[i];
-    float w = eval_treecode_od_fp32(q.x, q.y, q.z, nodes, points, normals, areas, disk_r, theta2);
+    float w = eval_treecode_od_fp32(q.x, q.y, q.z, nodes, points, normals, areas, disk_r, mean_curv, theta2);
     out_vals[i] = w_iso - w;
 }
 
@@ -1189,7 +1203,7 @@ __global__ void kernel_bisect_od_edges_fp32(
     int32_t E, float w_iso, float theta2,
     const OctNodeF* __restrict__ nodes, const DevVec3f* __restrict__ points,
     const DevVec3f* __restrict__ normals, const float* __restrict__ areas,
-    const float* __restrict__ disk_r,
+    const float* __restrict__ disk_r, const float* __restrict__ mean_curv,
     const DevVec3f* __restrict__ ea, const DevVec3f* __restrict__ eb,
     const float* __restrict__ efa, float* __restrict__ out_t)
 {
@@ -1202,7 +1216,7 @@ __global__ void kernel_bisect_od_edges_fp32(
     for (int it = 0; it < 14; ++it) {
         float mid = 0.5f * (lo + hi);
         float w = eval_treecode_od_fp32(a.x + dx * mid, a.y + dy * mid, a.z + dz * mid,
-                                        nodes, points, normals, areas, disk_r, theta2);
+                                        nodes, points, normals, areas, disk_r, mean_curv, theta2);
         float fm = w_iso - w;
         if ((flo < 0.0f && fm < 0.0f) || (flo >= 0.0f && fm >= 0.0f)) {
             lo = mid; flo = fm;
@@ -1365,7 +1379,8 @@ void eval_od_gwn_grid_cuda(const MortonTreecode& tree,
                            int N, double B, double w_iso, double theta,
                            double disk_alpha,
                            std::vector<double>& out_vals,
-                           double* out_ms) {
+                           double* out_ms,
+                           const std::vector<double>* mean_curv) {
     const int32_t P = static_cast<int32_t>(tree.points.size());
     const int32_t N1 = N + 1;
     const int64_t total = static_cast<int64_t>(N1) * N1 * N1;
@@ -1375,22 +1390,29 @@ void eval_od_gwn_grid_cuda(const MortonTreecode& tree,
     pack_nodes_fp32(tree.nodes, h_nodes);
     std::vector<DevVec3f> h_pts(P), h_nrm(P);
     std::vector<float> h_areas(P), h_diskr(P), h_out(static_cast<size_t>(total));
+    const bool has_H = (mean_curv && static_cast<int32_t>(mean_curv->size()) == P);
+    std::vector<float> h_curv(has_H ? P : 0);
     constexpr double INV_PI = 0.3183098861837907;
     for (int32_t i = 0; i < P; ++i) {
         h_pts[i] = {static_cast<float>(tree.points[i].x), static_cast<float>(tree.points[i].y), static_cast<float>(tree.points[i].z)};
         h_nrm[i] = {static_cast<float>(normals[i].x), static_cast<float>(normals[i].y), static_cast<float>(normals[i].z)};
         h_areas[i] = static_cast<float>(tree.areas[i]);
         h_diskr[i] = static_cast<float>(std::max(disk_alpha * std::sqrt(tree.areas[i] * INV_PI), 1e-4));
+        if (has_H) h_curv[i] = static_cast<float>((*mean_curv)[i]);
     }
 
     OctNodeF* d_nodes = nullptr;
     DevVec3f *d_pts = nullptr, *d_nrm = nullptr;
-    float *d_areas = nullptr, *d_diskr = nullptr, *d_out = nullptr;
+    float *d_areas = nullptr, *d_diskr = nullptr, *d_curv = nullptr, *d_out = nullptr;
     CUDA_CHECK(cudaMalloc(&d_nodes, h_nodes.size() * sizeof(OctNodeF)));
     CUDA_CHECK(cudaMalloc(&d_pts, P * sizeof(DevVec3f)));
     CUDA_CHECK(cudaMalloc(&d_nrm, P * sizeof(DevVec3f)));
     CUDA_CHECK(cudaMalloc(&d_areas, P * sizeof(float)));
     CUDA_CHECK(cudaMalloc(&d_diskr, P * sizeof(float)));
+    if (has_H) {
+        CUDA_CHECK(cudaMalloc(&d_curv, P * sizeof(float)));
+        CUDA_CHECK(cudaMemcpy(d_curv, h_curv.data(), P * sizeof(float), cudaMemcpyHostToDevice));
+    }
     CUDA_CHECK(cudaMalloc(&d_out, total * sizeof(float)));
     CUDA_CHECK(cudaMemcpy(d_nodes, h_nodes.data(), h_nodes.size() * sizeof(OctNodeF), cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(d_pts, h_pts.data(), P * sizeof(DevVec3f), cudaMemcpyHostToDevice));
@@ -1404,7 +1426,7 @@ void eval_od_gwn_grid_cuda(const MortonTreecode& tree,
     auto t0 = std::chrono::steady_clock::now();
     kernel_eval_od_gwn_grid_fp32<<<grid, block>>>(
         N1, static_cast<float>(B), h, static_cast<float>(w_iso), static_cast<float>(theta * theta),
-        d_nodes, d_pts, d_nrm, d_areas, d_diskr, d_out);
+        d_nodes, d_pts, d_nrm, d_areas, d_diskr, d_curv, d_out);
     CUDA_CHECK(cudaDeviceSynchronize());
     auto t1 = std::chrono::steady_clock::now();
     if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -1413,7 +1435,9 @@ void eval_od_gwn_grid_cuda(const MortonTreecode& tree,
     for (size_t i = 0; i < static_cast<size_t>(total); ++i) out_vals[i] = static_cast<double>(h_out[i]);
 
     CUDA_CHECK(cudaFree(d_nodes)); CUDA_CHECK(cudaFree(d_pts)); CUDA_CHECK(cudaFree(d_nrm));
-    CUDA_CHECK(cudaFree(d_areas)); CUDA_CHECK(cudaFree(d_diskr)); CUDA_CHECK(cudaFree(d_out));
+    CUDA_CHECK(cudaFree(d_areas)); CUDA_CHECK(cudaFree(d_diskr));
+    if (d_curv) CUDA_CHECK(cudaFree(d_curv));
+    CUDA_CHECK(cudaFree(d_out));
 }
 
 void eval_od_gwn_points_cuda(const MortonTreecode& tree,
@@ -1422,7 +1446,8 @@ void eval_od_gwn_points_cuda(const MortonTreecode& tree,
                              double w_iso, double theta,
                              double disk_alpha,
                              std::vector<double>& out_vals,
-                             double* out_ms) {
+                             double* out_ms,
+                             const std::vector<double>* mean_curv) {
     const int32_t Q = static_cast<int32_t>(query_pts.size());
     out_vals.resize(static_cast<size_t>(Q));
     if (Q == 0) { if (out_ms) *out_ms = 0.0; return; }
@@ -1432,12 +1457,15 @@ void eval_od_gwn_points_cuda(const MortonTreecode& tree,
     pack_nodes_fp32(tree.nodes, h_nodes);
     std::vector<DevVec3f> h_pts(P), h_nrm(P), h_q(Q);
     std::vector<float> h_areas(P), h_diskr(P), h_out(Q);
+    const bool has_H = (mean_curv && static_cast<int32_t>(mean_curv->size()) == P);
+    std::vector<float> h_curv(has_H ? P : 0);
     constexpr double INV_PI = 0.3183098861837907;
     for (int32_t i = 0; i < P; ++i) {
         h_pts[i] = {static_cast<float>(tree.points[i].x), static_cast<float>(tree.points[i].y), static_cast<float>(tree.points[i].z)};
         h_nrm[i] = {static_cast<float>(normals[i].x), static_cast<float>(normals[i].y), static_cast<float>(normals[i].z)};
         h_areas[i] = static_cast<float>(tree.areas[i]);
         h_diskr[i] = static_cast<float>(std::max(disk_alpha * std::sqrt(tree.areas[i] * INV_PI), 1e-4));
+        if (has_H) h_curv[i] = static_cast<float>((*mean_curv)[i]);
     }
     for (int32_t i = 0; i < Q; ++i) {
         h_q[i] = {static_cast<float>(query_pts[i].x), static_cast<float>(query_pts[i].y), static_cast<float>(query_pts[i].z)};
@@ -1445,12 +1473,16 @@ void eval_od_gwn_points_cuda(const MortonTreecode& tree,
 
     OctNodeF* d_nodes = nullptr;
     DevVec3f *d_pts = nullptr, *d_nrm = nullptr, *d_q = nullptr;
-    float *d_areas = nullptr, *d_diskr = nullptr, *d_out = nullptr;
+    float *d_areas = nullptr, *d_diskr = nullptr, *d_curv = nullptr, *d_out = nullptr;
     CUDA_CHECK(cudaMalloc(&d_nodes, h_nodes.size() * sizeof(OctNodeF)));
     CUDA_CHECK(cudaMalloc(&d_pts, P * sizeof(DevVec3f)));
     CUDA_CHECK(cudaMalloc(&d_nrm, P * sizeof(DevVec3f)));
     CUDA_CHECK(cudaMalloc(&d_areas, P * sizeof(float)));
     CUDA_CHECK(cudaMalloc(&d_diskr, P * sizeof(float)));
+    if (has_H) {
+        CUDA_CHECK(cudaMalloc(&d_curv, P * sizeof(float)));
+        CUDA_CHECK(cudaMemcpy(d_curv, h_curv.data(), P * sizeof(float), cudaMemcpyHostToDevice));
+    }
     CUDA_CHECK(cudaMalloc(&d_q, Q * sizeof(DevVec3f)));
     CUDA_CHECK(cudaMalloc(&d_out, Q * sizeof(float)));
     CUDA_CHECK(cudaMemcpy(d_nodes, h_nodes.data(), h_nodes.size() * sizeof(OctNodeF), cudaMemcpyHostToDevice));
@@ -1465,7 +1497,7 @@ void eval_od_gwn_points_cuda(const MortonTreecode& tree,
     auto t0 = std::chrono::steady_clock::now();
     kernel_eval_od_gwn_points_fp32<<<grid, block>>>(
         Q, static_cast<float>(w_iso), static_cast<float>(theta * theta),
-        d_nodes, d_pts, d_nrm, d_areas, d_diskr, d_q, d_out);
+        d_nodes, d_pts, d_nrm, d_areas, d_diskr, d_curv, d_q, d_out);
     CUDA_CHECK(cudaDeviceSynchronize());
     auto t1 = std::chrono::steady_clock::now();
     if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -1475,6 +1507,7 @@ void eval_od_gwn_points_cuda(const MortonTreecode& tree,
 
     CUDA_CHECK(cudaFree(d_nodes)); CUDA_CHECK(cudaFree(d_pts)); CUDA_CHECK(cudaFree(d_nrm));
     CUDA_CHECK(cudaFree(d_areas)); CUDA_CHECK(cudaFree(d_diskr));
+    if (d_curv) CUDA_CHECK(cudaFree(d_curv));
     CUDA_CHECK(cudaFree(d_q)); CUDA_CHECK(cudaFree(d_out));
 }
 
@@ -1486,7 +1519,8 @@ void bisect_od_gwn_edges_cuda(const MortonTreecode& tree,
                               const std::vector<Vec3d>& edge_b,
                               const std::vector<double>& edge_fa,
                               std::vector<double>& out_t,
-                              double* out_ms) {
+                              double* out_ms,
+                              const std::vector<double>* mean_curv) {
     const int32_t E = static_cast<int32_t>(edge_a.size());
     out_t.resize(static_cast<size_t>(E));
     if (E == 0) { if (out_ms) *out_ms = 0.0; return; }
@@ -1496,12 +1530,15 @@ void bisect_od_gwn_edges_cuda(const MortonTreecode& tree,
     pack_nodes_fp32(tree.nodes, h_nodes);
     std::vector<DevVec3f> h_pts(P), h_nrm(P), h_ea(E), h_eb(E);
     std::vector<float> h_areas(P), h_diskr(P), h_efa(E), h_out(E);
+    const bool has_H = (mean_curv && static_cast<int32_t>(mean_curv->size()) == P);
+    std::vector<float> h_curv(has_H ? P : 0);
     constexpr double INV_PI = 0.3183098861837907;
     for (int32_t i = 0; i < P; ++i) {
         h_pts[i] = {static_cast<float>(tree.points[i].x), static_cast<float>(tree.points[i].y), static_cast<float>(tree.points[i].z)};
         h_nrm[i] = {static_cast<float>(normals[i].x), static_cast<float>(normals[i].y), static_cast<float>(normals[i].z)};
         h_areas[i] = static_cast<float>(tree.areas[i]);
         h_diskr[i] = static_cast<float>(std::max(disk_alpha * std::sqrt(tree.areas[i] * INV_PI), 1e-4));
+        if (has_H) h_curv[i] = static_cast<float>((*mean_curv)[i]);
     }
     for (int32_t i = 0; i < E; ++i) {
         h_ea[i] = {static_cast<float>(edge_a[i].x), static_cast<float>(edge_a[i].y), static_cast<float>(edge_a[i].z)};
@@ -1511,12 +1548,16 @@ void bisect_od_gwn_edges_cuda(const MortonTreecode& tree,
 
     OctNodeF* d_nodes = nullptr;
     DevVec3f *d_pts = nullptr, *d_nrm = nullptr, *d_ea = nullptr, *d_eb = nullptr;
-    float *d_areas = nullptr, *d_diskr = nullptr, *d_efa = nullptr, *d_out = nullptr;
+    float *d_areas = nullptr, *d_diskr = nullptr, *d_curv = nullptr, *d_efa = nullptr, *d_out = nullptr;
     CUDA_CHECK(cudaMalloc(&d_nodes, h_nodes.size() * sizeof(OctNodeF)));
     CUDA_CHECK(cudaMalloc(&d_pts, P * sizeof(DevVec3f)));
     CUDA_CHECK(cudaMalloc(&d_nrm, P * sizeof(DevVec3f)));
     CUDA_CHECK(cudaMalloc(&d_areas, P * sizeof(float)));
     CUDA_CHECK(cudaMalloc(&d_diskr, P * sizeof(float)));
+    if (has_H) {
+        CUDA_CHECK(cudaMalloc(&d_curv, P * sizeof(float)));
+        CUDA_CHECK(cudaMemcpy(d_curv, h_curv.data(), P * sizeof(float), cudaMemcpyHostToDevice));
+    }
     CUDA_CHECK(cudaMalloc(&d_ea, E * sizeof(DevVec3f)));
     CUDA_CHECK(cudaMalloc(&d_eb, E * sizeof(DevVec3f)));
     CUDA_CHECK(cudaMalloc(&d_efa, E * sizeof(float)));
@@ -1535,7 +1576,7 @@ void bisect_od_gwn_edges_cuda(const MortonTreecode& tree,
     auto t0 = std::chrono::steady_clock::now();
     kernel_bisect_od_edges_fp32<<<grid, block>>>(
         E, static_cast<float>(w_iso), static_cast<float>(theta * theta),
-        d_nodes, d_pts, d_nrm, d_areas, d_diskr, d_ea, d_eb, d_efa, d_out);
+        d_nodes, d_pts, d_nrm, d_areas, d_diskr, d_curv, d_ea, d_eb, d_efa, d_out);
     CUDA_CHECK(cudaDeviceSynchronize());
     auto t1 = std::chrono::steady_clock::now();
     if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -1545,6 +1586,7 @@ void bisect_od_gwn_edges_cuda(const MortonTreecode& tree,
 
     CUDA_CHECK(cudaFree(d_nodes)); CUDA_CHECK(cudaFree(d_pts)); CUDA_CHECK(cudaFree(d_nrm));
     CUDA_CHECK(cudaFree(d_areas)); CUDA_CHECK(cudaFree(d_diskr));
+    if (d_curv) CUDA_CHECK(cudaFree(d_curv));
     CUDA_CHECK(cudaFree(d_ea)); CUDA_CHECK(cudaFree(d_eb)); CUDA_CHECK(cudaFree(d_efa)); CUDA_CHECK(cudaFree(d_out));
 }
 

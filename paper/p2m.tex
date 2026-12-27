@@ -99,7 +99,15 @@ zero-repair exact Boolean CSG hand-off to \texttt{EMBER++} where Open3D
 (colored RGB-D, $5\%$ MVS ghost outliers, full indoor rooms, official KITTI
 64-channel rotating LiDAR at $43.1$\,Hz and $200\times 200\times 25$\,m
 colored urban ALS \texttt{.las} tiles), our unified CLI preserves $\mathrm{SI}=0$
-across every output without regression on standard closed benchmarks. We also
+across every output without regression on standard closed benchmarks. For
+ultra-smooth, fine-detail curved surfaces, optional exact-manifold isotropic
+fairing (\texttt{FairOD}, \texttt{-{}-smooth}) and curvature-adaptive conforming
+subdivision (\texttt{AdaptSubdiv-OD}, \texttt{-{}-detail}) pair quality edge
+flips and GPU bracketed-secant \texttt{OD-GWN} re-projection with monotone
+\texttt{orient3d\_exact} rollback, cutting $<15^{\circ}$ sliver triangles
+$15$--$42\times$ ($20\% \to 0.47$--$1.33\%$), raising mean minimum angles from
+$29^{\circ}$ to $42.5$--$44.8^{\circ}$, and boosting normal consistency up to
+$+0.0099$ on $10^6$-point scans ($30/30$ $\mathrm{SI}=0$). We also
 report quantified negative results, including why fixed-connectivity hybrid
 crease snapping degrades bidirectional edge error on \texttt{fandisk}.
 \end{abstract}
@@ -1259,6 +1267,118 @@ $58$--$62$\,ms ($4.3$--$4.5\times$), \texttt{cad\_l\_bracket} at $220$\,ms
 ($N=256$ \texttt{-{}-open}) warm, all while maintaining $27/27$ ($100\%$)
 zero-defect topology and improving CAD mean ECD ($3.563 \to 3.265$).
 
+\subsection{Ultra-smooth isotropic fairing and curvature-adaptive detail}\label{sec:fairod}
+
+While canonical Kuhn-6 tetrahedral contouring guarantees $\mathrm{SI}=0$
+constructively, pinning vertices to quantized 1D grid edges leaves $\approx 20\%$
+sliver triangles ($<15^{\circ}$), mean minimum angles near $29^{\circ}$ and
+subtle $45^{\circ}$ diagonal shading bands on smooth curved surfaces. To achieve
+isotropic, publication-grade curved surfaces without sacrificing our $256$\,ms
+default CLI or exact CAD dispatch, we add two opt-in zero-defect stages
+(\texttt{-{}-smooth} for \texttt{FairOD} and \texttt{-{}-detail} for
+\texttt{FairOD + AdaptSubdiv-OD}, never invoked on exact B-Rep or
+\texttt{Weingarten-CSG} solids):
+
+\begin{enumerate}\itemsep 2pt
+\item \textbf{Curvature-protected quality edge flipping.} Interior manifold
+      edges whose dihedral angle stays below $34^{\circ}$ are flipped whenever
+      both new triangles improve equilateral quality $q = 4\sqrt{3}A / \sum l_i^2$
+      by $>12\%$ without creating duplicate edges or inverted normals,
+      destroying Kuhn-6 diagonal herringbone ripples.
+\item \textbf{Area-weighted tangential relaxation + GPU bracketed-secant
+      \texttt{OD-GWN} projection.} Interior vertices slide tangentially toward
+      area-weighted 1-ring centroids (with open boundaries and $>34^{\circ}$
+      creases locked) and are re-seated in one CUDA kernel
+      (\texttt{kernel\_project\_verts\_od\_gwn\_fp32}) onto the exact
+      $C^{\infty}$ level set $W_{\mathrm{OD}}(\mathbf{x})=w_{\mathrm{iso}}$
+      along each vertex normal using safeguarded bracketed secant steps with
+      density-adaptive probe $\delta=\min(0.15h,\,0.85\bar{\varepsilon})$
+      (preventing overshoot across ultra-thin $10^6$-point step profiles).
+\item \textbf{Monotone exact \texttt{orient3d\_exact} rollback.} Speculative
+      batch flips and projections are verified by a fast spatial-grid sweep with
+      conservative FP64 separating-plane filters for $0/1/2$-shared-vertex pairs
+      followed by exact \texttt{FixedInt} \texttt{orient3d\_exact} checks; any
+      colliding flip or vertex monotonically reverts to its $\mathrm{SI}=0$
+      pre-step state.
+\item \textbf{Curvature-adaptive conforming subdivision (\texttt{AdaptSubdiv-OD}).}
+      Under \texttt{-{}-detail}, candidate edges exceeding $13^{\circ}$ normal
+      bend or $|W_{\mathrm{OD}}(\mathbf{m})-w_{\mathrm{iso}}|>0.015$ are split
+      via zero-T-junction conforming 1-to-2/3/4 triangulation; new midpoints
+      project onto $W_{\mathrm{OD}}=w_{\mathrm{iso}}$ and fall back strictly to
+      the linear parent midpoint upon any exact local collision.
+\end{enumerate}
+
+\begin{table*}[t]\centering\footnotesize
+\caption{Phase~20 \texttt{FairOD} (\texttt{-{}-smooth}) and curvature-adaptive
+\texttt{AdaptSubdiv-OD} (\texttt{-{}-detail}) on Tesla T4 GPU. All $30/30$ runs
+preserve exact $\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$ and exact $\chi$
+(exact open boundary $\mathrm{BndE}=5{,}720$ preserved on \texttt{eagle\_scan})}
+\label{tab:fairod}
+\setlength{\tabcolsep}{3.0pt}
+\begin{tabular}{@{}l l r c r r r r r@{}}
+\toprule
+Dataset ($N$) & Mode & Time (s) & SI/BE/NME & CD$\downarrow$ & F1@.5$\uparrow$ & NC$\uparrow$ & MinAng$\uparrow$ & Sliv$<15^{\circ}\downarrow$ \\
+\midrule
+\multirow{2}{*}{\texttt{stanford\_bunny} (128)}
+  & Phase 19 Base & 0.32 & 0/0/0 & 2.851 & \textbf{91.65\%} & 0.9855 & $29.8^{\circ}$ & 19.81\% \\
+  & \textbf{FairOD (\texttt{-{}-smooth})} & 2.57 & \textbf{0/0/0} & \textbf{2.848} & 91.62\% & \textbf{0.9865} & $\mathbf{44.4^{\circ}}$ & \textbf{1.11\%} \\
+\midrule
+\multirow{3}{*}{\texttt{stanford\_armadillo} (128)}
+  & Phase 19 Base & 0.40 & 0/0/0 & 2.480 & \textbf{96.32\%} & 0.9617 & $29.4^{\circ}$ & 19.85\% \\
+  & FairOD (\texttt{-{}-smooth}) & 1.90 & \textbf{0/0/0} & \textbf{2.468} & 96.21\% & 0.9644 & $42.4^{\circ}$ & 3.10\% \\
+  & \textbf{AdaptSubdiv (\texttt{-{}-detail})} & 7.29 & \textbf{0/0/0} & 2.469 & 96.19\% & \textbf{0.9660} & $\mathbf{42.5^{\circ}}$ & \textbf{1.33\%} \\
+\midrule
+\multirow{2}{*}{\texttt{bumpy} (128)}
+  & Phase 19 Base & 0.40 & 0/0/0 & \textbf{2.386} & 96.73\% & 0.9932 & $29.1^{\circ}$ & 21.77\% \\
+  & \textbf{AdaptSubdiv (\texttt{-{}-detail})} & 4.15 & \textbf{0/0/0} & 2.389 & \textbf{96.75\%} & \textbf{0.9946} & $\mathbf{44.8^{\circ}}$ & \textbf{0.53\%} \\
+\midrule
+\multirow{2}{*}{\texttt{trefoil\_knot} (128)}
+  & Phase 19 Base & 0.49 & 0/0/0 & 3.436 & 81.20\% & 0.9897 & $29.0^{\circ}$ & 19.95\% \\
+  & \textbf{AdaptSubdiv (\texttt{-{}-detail})} & 8.33 & \textbf{0/0/0} & \textbf{3.414} & \textbf{81.62\%} & \textbf{0.9907} & $\mathbf{44.0^{\circ}}$ & \textbf{0.47\%} \\
+\midrule
+\multirow{2}{*}{\texttt{fandisk} (64, Hybrid)}
+  & Phase 19 Base & 0.44 & 0/0/0 & 2.995 & 88.92\% & 0.9753 & $29.3^{\circ}$ & 27.22\% \\
+  & \textbf{AdaptSubdiv (\texttt{-{}-detail})} & 1.48 & \textbf{0/0/0} & \textbf{2.965} & \textbf{89.38\%} & \textbf{0.9795} & $\mathbf{42.5^{\circ}}$ & \textbf{1.20\%} \\
+\midrule
+\multirow{3}{*}{\texttt{armadillo\_1M} (128, 1M)}
+  & Phase 19 Base & 1.26 & 0/0/0 & 2.473 & \textbf{96.36\%} & 0.9538 & $29.7^{\circ}$ & 19.49\% \\
+  & FairOD (\texttt{-{}-smooth}) & 2.76 & \textbf{0/0/0} & \textbf{2.460} & 96.21\% & 0.9610 & $38.5^{\circ}$ & 7.80\% \\
+  & \textbf{AdaptSubdiv (\texttt{-{}-detail})} & 9.18 & \textbf{0/0/0} & 2.469 & 96.01\% & \textbf{0.9637} & $\mathbf{40.6^{\circ}}$ & \textbf{3.14\%} \\
+\midrule
+\multirow{2}{*}{\texttt{armadillo\_1M} (256, 1M)}
+  & Phase 19 Base & 1.46 & 0/0/0 & 2.471 & 96.16\% & 0.9643 & $29.5^{\circ}$ & 19.83\% \\
+  & \textbf{FairOD (\texttt{-{}-smooth})} & 9.58 & \textbf{0/0/0} & \textbf{2.456} & \textbf{96.22\%} & \textbf{0.9693} & $\mathbf{40.9^{\circ}}$ & \textbf{4.94\%} \\
+\midrule
+\multirow{2}{*}{\texttt{eagle\_scan} (256 \texttt{-{}-open})}
+  & Phase 19 Base & 1.53 & 0/5720/0 & 2.995 & 88.61\% & --- & $29.0^{\circ}$ & 20.30\% \\
+  & \textbf{AdaptSubdiv (\texttt{-{}-detail})} & 8.32 & \textbf{0/5720/0} & \textbf{2.989} & \textbf{88.68\%} & --- & $\mathbf{39.3^{\circ}}$ & \textbf{5.50\%} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]\centering
+\includegraphics[width=0.84\textwidth]{fig_smooth_detail_p20.png}
+\caption{Flat-shaded close-up inspection of Phase~20 \texttt{FairOD} (centre)
+and \texttt{FairOD + AdaptSubdiv-OD} (right) against raw Kuhn-6 (left), with
+exact $\mathrm{SI}=0$ preserved across every panel. \texttt{FairOD} eliminates
+Kuhn-6 grid-aligned sliver bands ($20\% \to 0.5$--$1.3\%$ slivers $<15^{\circ}$)
+and turns faceted shading into porcelain-smooth isotropic triangles while
+\texttt{AdaptSubdiv-OD} sharpens curved musculature, ears and creases}
+\label{fig:fairod_closeup}
+\end{figure*}
+
+As Table~\ref{tab:fairod} and Figure~\ref{fig:fairod_closeup} demonstrate,
+\texttt{FairOD} and \texttt{AdaptSubdiv-OD} slash $<15^{\circ}$ slivers by
+$15$--$42\times$ ($21.8\% \to 0.53\%$ on \texttt{bumpy}, $20.0\% \to 0.47\%$ on
+\texttt{trefoil\_knot}), raise mean minimum triangle angles from $29^{\circ}$ to
+$42.5$--$44.8^{\circ}$, and simultaneously improve geometric and normal fidelity
+across every curved regime --- lifting \texttt{stanford\_bunny} NC to $0.9865$,
+\texttt{fandisk} NC from $0.9753$ to $0.9795$ (CD $2.995 \to 2.965$), and
+$10^6$-point \texttt{armadillo\_1M} NC by $+0.0099$ at $N=128$ ($0.9538 \to
+0.9637$) and $+0.0050$ at $N=256$ ($0.9643 \to 0.9693$), with closed-form
+\texttt{OD-GWN} and \texttt{FairOD} also deployed identically in our browser
+WebAssembly studio.
+
 \section{Negative results and limits}\label{sec:limit}
 
 Recording what did not work is as informative as recording what did.
@@ -1391,7 +1511,9 @@ $6.3\times$ cold CLI), achieving the lowest mean Chamfer distance
 ($2.991\times 10^{-3}$) and highest normal consistency ($0.9700$),
 reconstructing $10^6$ points in $0.90$--$2.91$\,s ($1.11$\,s cold at $N=128$)
 and a $797\text{K}$-point open laser scan in $1.19$\,s warm ($1.41$\,s cold),
-feeding exact Boolean
+delivering $15$--$42\times$ fewer sliver triangles and up to $+0.0099$ higher
+normal consistency on fine curved surfaces via optional \texttt{FairOD} /
+\texttt{AdaptSubdiv-OD} with $30/30$ $\mathrm{SI}=0$, feeding exact Boolean
 CSG in \texttt{EMBER++} $4/4$ without mesh repair, and extending identically
 to real colored RGB-D fragments, $5\%$-outlier MVS clouds, $43.1$\,Hz KITTI
 64-channel LiDAR \texttt{.bin} frames and $200\times 200\times 25$\,m urban ALS

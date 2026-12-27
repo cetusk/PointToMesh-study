@@ -811,6 +811,8 @@
     if (r.a_cyls) primParts.push(`Cyls: ${r.a_cyls}`);
     if (r.a_sphs) primParts.push(`Spheres: ${r.a_sphs}`);
     if (r.plane_cov > 0.05) primParts.push(`PlanarCov: ${(r.plane_cov*100).toFixed(0)}%`);
+    if (r.used_qbjp) primParts.push("QBJP");
+    if (r.used_jet_subdiv) primParts.push("JetSubdiv-OD");
     if (r.open_trimmed > 0) primParts.push(`Trimmed: ${r.open_trimmed.toLocaleString()} tris`);
     document.getElementById("hudPrims").textContent = primParts.length ? primParts.join(" · ") : "Smooth Manifold (OD-GWN)";
 
@@ -844,7 +846,7 @@
   }
 
   // ---- WebAssembly Worker Bridge ----
-  const worker = new Worker("./worker.js");
+  const worker = new Worker("./worker.js?v=p16");
   let workerReady = false;
 
   worker.onmessage = (ev) => {

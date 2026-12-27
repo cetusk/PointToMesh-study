@@ -1,0 +1,32 @@
+PointToMesh-study
+Copyright 2026 cetusk
+
+This product includes software developed by the PointToMesh-study project.
+
+Licensed under the Apache License, Version 2.0. See the LICENSE file.
+
+--------------------------------------------------------------------------
+Third-party components
+--------------------------------------------------------------------------
+
+This repository contains zero bundled GPL/LGPL or third-party geometry
+kernel source code. All C++20 reconstruction, exact FixedInt predicate,
+and CUDA kernels are self-contained under Apache License 2.0.
+
+The following external packages are used strictly as black-box external
+comparison baselines at evaluation time and are not distributed with this
+repository:
+
+  Open3D            https://github.com/isl-org/Open3D                 (MIT)
+  PCL               https://github.com/PointCloudLibrary/pcl          (BSD-3-Clause)
+  WNNC              https://github.com/jsnln/WNNC                     (MIT)
+  DWG               https://github.com/DWGTech/DWG                    (Academic / MIT)
+  NumPy / SciPy     https://numpy.org / https://scipy.org             (BSD-3-Clause)
+
+Datasets referenced by evaluation scripts are distributed by their
+respective providers under their own terms and are not part of this
+repository:
+
+  Stanford 3D Scanning Repository   graphics.stanford.edu/data/3Dscanrep
+  Open3D Sample Point Clouds        github.com/isl-org/open3d_downloads
+  KITTI Odometry Benchmark          www.cvlibs.net/datasets/kitti

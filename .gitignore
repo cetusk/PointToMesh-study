@@ -3,6 +3,8 @@ build/
 build_*/
 cmake-build-*/
 out/
+_site/
+web/wasm/
 *.o
 *.obj
 *.a

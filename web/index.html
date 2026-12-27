@@ -1,0 +1,952 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PointToMesh-study · WebAssembly Live 3D Reconstruction Studio</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --panel: #121722;
+    --panel-2: #181f2e;
+    --border: #253047;
+    --text: #e6edf7;
+    --muted: #8b9bb4;
+    --accent: #38bdf8;
+    --accent-2: #818cf8;
+    --good: #10b981;
+    --warn: #f59e0b;
+    --bad: #ef4444;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Sans", "Yu Gothic UI", sans-serif; overflow: hidden; }
+  .app { display: grid; grid-template-columns: 336px 1fr; height: 100vh; }
+
+  /* Sidebar */
+  .sidebar {
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    padding: 15px;
+    gap: 12px;
+  }
+  .brand { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+  .brand h1 { font-size: 15.5px; font-weight: 700; letter-spacing: 0.2px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .brand .tag { font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px; background: rgba(56,189,248,0.16); color: var(--accent); border: 1px solid rgba(56,189,248,0.35); }
+  .brand p { font-size: 11.2px; color: var(--muted); line-height: 1.45; }
+  .brand-links { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+  .nav-pill {
+    font-size: 11px; font-weight: 600; text-decoration: none;
+    color: var(--text); background: var(--panel-2); border: 1px solid var(--border);
+    padding: 4px 9px; border-radius: 999px; transition: all 0.14s ease;
+  }
+  .nav-pill:hover { border-color: var(--accent); color: var(--accent); }
+
+  .sec-title { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.8px; color: var(--muted); margin-bottom: 6px; }
+  .preset-list { display: grid; grid-template-columns: 1fr; gap: 5px; max-height: 230px; overflow-y: auto; padding-right: 2px; }
+  .preset-btn {
+    text-align: left; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+    padding: 7px 10px; color: var(--text); cursor: pointer; transition: all 0.14s ease;
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  }
+  .preset-btn:hover { border-color: var(--accent); background: #1c2638; }
+  .preset-btn.active { border-color: var(--accent); background: rgba(56,189,248,0.13); box-shadow: 0 0 0 1px rgba(56,189,248,0.35); }
+  .preset-name { font-size: 12.2px; font-weight: 600; }
+  .preset-cat { font-size: 10px; padding: 2px 6px; border-radius: 999px; background: rgba(129,140,248,0.16); color: #a5b4fc; white-space: nowrap; }
+  .preset-desc { font-size: 11.2px; color: var(--muted); background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; line-height: 1.45; min-height: 46px; }
+
+  .dropzone {
+    border: 1.5px dashed var(--border); border-radius: 8px; padding: 9px; text-align: center;
+    font-size: 11.2px; color: var(--muted); cursor: pointer; transition: all 0.15s; line-height: 1.45;
+  }
+  .dropzone:hover, .dropzone.drag { border-color: var(--accent); color: var(--text); background: rgba(56,189,248,0.08); }
+
+  .ctrl-group { display: flex; flex-direction: column; gap: 9px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 11px; }
+  .ctrl-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; }
+  .ctrl-row label { color: var(--muted); font-weight: 500; }
+  .ctrl-row select, .ctrl-row input[type=range] { accent-color: var(--accent); }
+  .ctrl-row select {
+    background: var(--bg); color: var(--text); border: 1px solid var(--border);
+    border-radius: 6px; padding: 4px 8px; font-size: 12px;
+  }
+  .toggle-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--muted); cursor: pointer; }
+  .toggle-row input { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
+
+  .btn-primary {
+    width: 100%; padding: 9.5px 14px; border-radius: 9px; border: none;
+    background: linear-gradient(135deg, #0ea5e9, #6366f1); color: #fff;
+    font-size: 13px; font-weight: 700; cursor: pointer; letter-spacing: 0.3px;
+    transition: transform 0.1s, opacity 0.15s; box-shadow: 0 4px 16px rgba(14,165,233,0.28);
+  }
+  .btn-primary:hover { opacity: 0.94; }
+  .btn-primary:active { transform: scale(0.99); }
+  .btn-primary:disabled { opacity: 0.5; cursor: wait; }
+  .btn-secondary {
+    width: 100%; padding: 7.5px 12px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--panel-2); color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .btn-secondary:hover:not(:disabled) { border-color: var(--accent); }
+  .btn-secondary:disabled { opacity: 0.45; cursor: not-allowed; }
+  .privacy-note { font-size: 10.5px; color: var(--muted); line-height: 1.4; }
+
+  /* Main Viewport */
+  .stage { position: relative; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+  .topbar {
+    min-height: 46px; background: rgba(18,23,34,0.92); border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; padding: 6px 14px; gap: 10px; z-index: 5; flex-wrap: wrap;
+  }
+  .seg { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 2px; gap: 2px; }
+  .seg button {
+    border: none; background: transparent; color: var(--muted); font-size: 11.5px; font-weight: 600;
+    padding: 5px 10px; border-radius: 6px; cursor: pointer;
+  }
+  .seg button.active { background: var(--accent); color: #06121e; }
+  .top-checks { display: flex; align-items: center; gap: 12px; font-size: 11.5px; color: var(--muted); }
+  .top-checks label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+  .top-checks input { accent-color: var(--accent); }
+
+  .canvas-wrap { position: relative; flex: 1; background: radial-gradient(circle at 50% 40%, #151c2c 0%, #090c12 100%); }
+  canvas { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+  canvas:active { cursor: grabbing; }
+
+  .split-divider {
+    position: absolute; top: 0; bottom: 0; left: 50%; width: 2px;
+    background: linear-gradient(180deg, transparent, rgba(56,189,248,0.7), transparent);
+    pointer-events: none; display: none;
+  }
+  .pane-label {
+    position: absolute; top: 12px; font-size: 11px; font-weight: 700; letter-spacing: 0.6px;
+    padding: 4px 10px; border-radius: 999px; background: rgba(11,14,20,0.78);
+    border: 1px solid var(--border); color: var(--text); pointer-events: none; backdrop-filter: blur(6px);
+  }
+  #lblLeft { left: 14px; }
+  #lblRight { left: calc(50% + 14px); display: none; }
+
+  /* HUD Bottom Overlay */
+  .hud {
+    position: absolute; left: 14px; right: 14px; bottom: 14px;
+    background: rgba(15,20,30,0.88); border: 1px solid var(--border); border-radius: 12px;
+    padding: 12px 16px; backdrop-filter: blur(10px);
+    display: grid; grid-template-columns: 1.2fr 1fr 1.3fr; gap: 14px; align-items: center;
+    pointer-events: auto;
+  }
+  .hud-block { display: flex; flex-direction: column; gap: 5px; }
+  .hud-k { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.8px; color: var(--muted); }
+  .hud-main { font-size: 18px; font-weight: 800; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .hud-sub { font-size: 11.5px; color: var(--muted); }
+  .pipe-badge {
+    font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 6px;
+    background: rgba(56,189,248,0.16); color: var(--accent); border: 1px solid rgba(56,189,248,0.35);
+  }
+  .audit-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+  .pill {
+    font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 6px;
+    border: 1px solid var(--border); background: var(--panel-2);
+  }
+  .pill.ok { color: #34d399; border-color: rgba(16,185,129,0.45); background: rgba(16,185,129,0.12); }
+  .pill.warn { color: #fbbf24; border-color: rgba(245,158,11,0.45); background: rgba(245,158,11,0.12); }
+  .pill.bad { color: #f87171; border-color: rgba(239,68,68,0.45); background: rgba(239,68,68,0.12); }
+
+  .stage-bar { display: flex; height: 7px; border-radius: 999px; overflow: hidden; background: var(--bg); margin-top: 2px; }
+  .stage-bar div { height: 100%; }
+
+  .spinner {
+    position: absolute; inset: 0; background: rgba(9,12,18,0.58); display: none;
+    align-items: center; justify-content: center; flex-direction: column; gap: 10px; z-index: 10;
+    backdrop-filter: blur(3px);
+  }
+  .spinner.show { display: flex; }
+  .ring { width: 38px; height: 38px; border: 3px solid rgba(56,189,248,0.2); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.75s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .hint-bar { position: absolute; top: 12px; right: 14px; font-size: 11px; color: var(--muted); background: rgba(11,14,20,0.72); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); pointer-events: none; }
+
+  @media (max-width: 960px) {
+    html, body { overflow: auto; }
+    .app { grid-template-columns: 1fr; height: auto; }
+    .stage { height: 78vh; min-height: 520px; }
+    .hud { grid-template-columns: 1fr; gap: 8px; padding: 10px 12px; }
+    .hint-bar { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <h1>PointToMesh-study <span class="tag">WASM LIVE</span></h1>
+      <p>C++20 厳密位相再構成エンジン＋<code>FixedInt</code> <code>orient3d_exact</code> 監査器をブラウザ内 WebAssembly でリアルタイム実行</p>
+      <div class="brand-links">
+        <a class="nav-pill" href="https://github.com/cetusk/PointToMesh-study" target="_blank" rel="noopener">GitHub Repo</a>
+        <a class="nav-pill" href="./paper/p2m.pdf" target="_blank" rel="noopener">Paper (PDF, 9p)</a>
+        <a class="nav-pill" href="https://cetusk.github.io/PCC-study/" target="_blank" rel="noopener">PCC-study Lab</a>
+      </div>
+    </div>
+
+    <div>
+      <div class="sec-title">Showcase Presets (10 Unoriented Clouds)</div>
+      <div class="preset-list" id="presetList"></div>
+    </div>
+
+    <div class="preset-desc" id="presetDesc">プリセットを選択するとブラウザ内 WebAssembly で点群再構成＋厳密位相監査を実行します。</div>
+
+    <div>
+      <div class="sec-title">Custom Point Cloud (100% Local)</div>
+      <div class="dropzone" id="dropzone">
+        <code>.ply</code> / <code>.xyz</code> / <code>.obj</code> をドラッグ＆ドロップ<br/>またはクリックしてファイル選択
+        <input type="file" id="fileInput" accept=".ply,.xyz,.pts,.txt,.obj" style="display:none" />
+      </div>
+    </div>
+
+    <div class="ctrl-group">
+      <div class="sec-title" style="margin-bottom:2px">Reconstruction Parameters</div>
+      <div class="ctrl-row">
+        <label for="resSel">Grid Resolution (N)</label>
+        <select id="resSel">
+          <option value="24">N = 24 (Ultra Fast)</option>
+          <option value="32" selected>N = 32 (Fast / CAD)</option>
+          <option value="48">N = 48 (Balanced)</option>
+          <option value="64">N = 64 (High Detail)</option>
+        </select>
+      </div>
+      <div class="ctrl-row">
+        <label for="noiseRange">Inject Noise: <strong id="noiseVal" style="color:var(--text)">0.0%</strong></label>
+        <input id="noiseRange" type="range" min="0" max="1.0" step="0.1" value="0.0" style="width:125px" />
+      </div>
+      <label class="toggle-row">
+        <span>Open-Surface Trim (<code>--open</code>)</span>
+        <input type="checkbox" id="openToggle" />
+      </label>
+      <label class="toggle-row">
+        <span>Force Smooth OD-GWN Only</span>
+        <input type="checkbox" id="smoothOnlyToggle" />
+      </label>
+    </div>
+
+    <button class="btn-primary" id="runBtn">Reconstruct Mesh (WASM)</button>
+    <button class="btn-secondary" id="dlBtn" disabled>Download Reconstructed .OBJ</button>
+    <p class="privacy-note">
+      すべての再構成・<code>orient3d_exact</code> 監査・OBJ 生成はブラウザ内 WebAssembly で完結し、点群データは外部サーバへ一切送信されません（単一スレッド WASM 実行のためネイティブ CUDA より低速です）。
+    </p>
+  </aside>
+
+  <main class="stage">
+    <div class="topbar">
+      <div class="seg" id="viewSeg">
+        <button data-v="split" class="active">Split Compare</button>
+        <button data-v="overlay">Overlay</button>
+        <button data-v="mesh">Mesh Only</button>
+        <button data-v="points">Points Only</button>
+      </div>
+      <div class="seg" id="shadeSeg">
+        <button data-s="flat" class="active">Flat Facets</button>
+        <button data-s="smooth">Smooth</button>
+        <button data-s="normal">Normals</button>
+      </div>
+      <div class="top-checks">
+        <label><input type="checkbox" id="wireChk" checked /> Wireframe</label>
+        <label><input type="checkbox" id="creaseChk" checked /> Sharp Creases</label>
+        <label><input type="checkbox" id="rotChk" /> Auto-Rotate</label>
+      </div>
+    </div>
+
+    <div class="canvas-wrap">
+      <canvas id="glCanvas"></canvas>
+      <div class="split-divider" id="splitDiv"></div>
+      <div class="pane-label" id="lblLeft">INPUT: Raw Unoriented Point Cloud</div>
+      <div class="pane-label" id="lblRight">OUTPUT: Reconstructed Exact Mesh</div>
+      <div class="hint-bar">Drag: Orbit &middot; Right-Drag / Shift+Drag: Pan &middot; Scroll: Zoom &middot; Double-Click: Reset</div>
+      <div class="spinner show" id="spinner">
+        <div class="ring"></div>
+        <div style="font-size:13px;font-weight:600;color:var(--text)" id="spinMsg">Initializing C++20 WebAssembly Engine...</div>
+      </div>
+
+      <div class="hud">
+        <div class="hud-block">
+          <div class="hud-k">Reconstruction Pipeline &amp; Speed (WASM 1-Thread)</div>
+          <div class="hud-main">
+            <span id="hudTime">-- ms</span>
+            <span class="pipe-badge" id="hudPipe">Loading WASM</span>
+          </div>
+          <div class="hud-sub" id="hudPrims">Primitives: --</div>
+          <div class="stage-bar" id="stageBar"></div>
+        </div>
+
+        <div class="hud-block">
+          <div class="hud-k">Geometry Compression</div>
+          <div class="hud-main">
+            <span id="hudTris">-- tris</span>
+          </div>
+          <div class="hud-sub" id="hudPts">Input: -- unoriented pts &middot; Audit: -- ms</div>
+        </div>
+
+        <div class="hud-block">
+          <div class="hud-k">Exact FixedInt Topology Audit (orient3d_exact)</div>
+          <div class="audit-pills" id="auditPills">
+            <span class="pill">Initializing...</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>
+(() => {
+  const PRESETS = [
+    { id: "rotated_cube", name: "Rotated CAD Cube", category: "Exact B-Rep", default_res: 32, default_open: false,
+      desc: "Off-axis rotated cube (23/37/19 deg). Exact integer half-space clipping yields theoretical-minimum 12 triangles." },
+    { id: "acute_wedge_20deg", name: "20-deg Acute Wedge", category: "Exact B-Rep", default_res: 32, default_open: false,
+      desc: "Extreme 20-deg sharp dihedral prism. Reconstructs cleanly to 8 exact triangles with zero tip rounding." },
+    { id: "thin_plate_20to1", name: "20:1 Thin CAD Plate", category: "Exact B-Rep", default_res: 32, default_open: false,
+      desc: "Ultra-thin 20:1 aspect-ratio slab. Recovers all 6 faces to 12 exact triangles without collapsing." },
+    { id: "cad_l_bracket", name: "Non-Convex L-Bracket", category: "Non-Convex CAD", default_res: 32, default_open: false,
+      desc: "Non-convex extruded CAD bracket with concave 90-deg notch. CSG-VHO + Link-Condition coplanar collapse (20 tris)." },
+    { id: "genus1_ring", name: "Genus-1 Hollow Ring", category: "Weingarten-CSG", default_res: 48, default_open: false,
+      desc: "Hollow bushing (Euler chi=0): Weingarten shape operator peels 2 planes + inner/outer cylinders deterministically." },
+    { id: "drilled_cube", name: "Drilled CAD Block", category: "Weingarten-CSG", default_res: 48, default_open: false,
+      desc: "Cube with cylindrical through-hole (chi=0): 6 planes + 1 inner cylinder with razor-sharp circular rims." },
+    { id: "sphere_cut_cube", name: "Sphere-Cut Cube", category: "Weingarten-CSG", default_res: 48, default_open: false,
+      desc: "Boolean box minus sphere cavity (chi=2): 6 planes + 1 inner sphere + Crease-Snap + flat collapse." },
+    { id: "trefoil_knot", name: "Trefoil Knot (Genus 1)", category: "Smooth Organic", default_res: 48, default_open: false,
+      desc: "Smooth knotted tube (chi=0). OD-GWN + Patch-DWG reconstructs strict 2-manifold with zero self-intersections." },
+    { id: "noisy_organic", name: "Noisy Organic (0.5% Noise)", category: "Noise Stress", default_res: 32, default_open: false,
+      desc: "Corrugated organic surface with 0.5% 3D Gaussian noise. Gauss-integral self-calibration stays watertight & SI=0." },
+    { id: "open_bowl", name: "Open Hemisphere Scan", category: "Open Surface", default_res: 48, default_open: true,
+      desc: "Incomplete open scan missing its top cap. Toggle Open-Surface Balloon Trimming (--open) to compare." },
+  ];
+
+  const canvas = document.getElementById("glCanvas");
+  const gl = canvas.getContext("webgl2", { antialias: true, alpha: false });
+  if (!gl) { alert("WebGL2 is required for this 3D demo."); return; }
+
+  // ---- Minimal Math ----
+  function mat4Persp(fovy, aspect, near, far) {
+    const f = 1.0 / Math.tan(fovy * 0.5), nf = 1.0 / (near - far);
+    return new Float32Array([
+      f / aspect, 0, 0, 0,
+      0, f, 0, 0,
+      0, 0, (far + near) * nf, -1,
+      0, 0, (2 * far * near) * nf, 0
+    ]);
+  }
+  function mat4LookAt(eye, ctr, up) {
+    let zx = eye[0]-ctr[0], zy = eye[1]-ctr[1], zz = eye[2]-ctr[2];
+    let zl = Math.hypot(zx, zy, zz) || 1; zx/=zl; zy/=zl; zz/=zl;
+    let xx = up[1]*zz - up[2]*zy, xy = up[2]*zx - up[0]*zz, xz = up[0]*zy - up[1]*zx;
+    let xl = Math.hypot(xx, xy, xz) || 1; xx/=xl; xy/=xl; xz/=xl;
+    let yx = zy*xz - zz*xy, yy = zz*xx - zx*xz, yz = zx*xy - zy*xx;
+    return new Float32Array([
+      xx, yx, zx, 0,
+      xy, yy, zy, 0,
+      xz, yz, zz, 0,
+      -(xx*eye[0]+xy*eye[1]+xz*eye[2]),
+      -(yx*eye[0]+yy*eye[1]+yz*eye[2]),
+      -(zx*eye[0]+zy*eye[1]+zz*eye[2]),
+      1
+    ]);
+  }
+  function mat4Mul(a, b) {
+    const o = new Float32Array(16);
+    for (let c = 0; c < 4; c++) {
+      for (let r = 0; r < 4; r++) {
+        o[c*4+r] = a[0*4+r]*b[c*4+0] + a[1*4+r]*b[c*4+1] + a[2*4+r]*b[c*4+2] + a[3*4+r]*b[c*4+3];
+      }
+    }
+    return o;
+  }
+
+  // ---- Shaders ----
+  function compile(type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+    return sh;
+  }
+  function link(vs, fs) {
+    const p = gl.createProgram();
+    gl.attachShader(p, compile(gl.VERTEX_SHADER, vs));
+    gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    return p;
+  }
+
+  const progMesh = link(
+    `#version 300 es
+    layout(location=0) in vec3 aPos;
+    layout(location=1) in vec3 aNrm;
+    uniform mat4 uMVP;
+    uniform vec3 uCamPos;
+    out vec3 vNrm;
+    out vec3 vPos;
+    void main() {
+      vPos = aPos;
+      vNrm = aNrm;
+      gl_Position = uMVP * vec4(aPos, 1.0);
+    }`,
+    `#version 300 es
+    precision highp float;
+    in vec3 vNrm;
+    in vec3 vPos;
+    uniform vec3 uCamPos;
+    uniform int uShadeMode;
+    out vec4 outColor;
+    void main() {
+      vec3 N = normalize(vNrm);
+      if (!gl_FrontFacing) N = -N;
+      if (uShadeMode == 2) {
+        outColor = vec4(N * 0.5 + 0.5, 1.0);
+        return;
+      }
+      vec3 V = normalize(uCamPos - vPos);
+      vec3 L1 = normalize(vec3(1.6, 2.2, 2.4));
+      vec3 L2 = normalize(vec3(-2.0, -0.8, 1.2));
+      vec3 L3 = normalize(vec3(0.2, 1.5, -2.5));
+      float d1 = max(dot(N, L1), 0.0);
+      float d2 = max(dot(N, L2), 0.0) * 0.42;
+      float d3 = max(dot(N, L3), 0.0) * 0.28;
+      vec3 H = normalize(L1 + V);
+      float spec = pow(max(dot(N, H), 0.0), 42.0) * 0.34;
+      float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.22;
+      vec3 base = vec3(0.42, 0.72, 0.94);
+      vec3 col = base * (0.24 + 0.80 * d1 + d2) + vec3(0.25, 0.40, 0.65) * d3
+               + vec3(0.85, 0.94, 1.0) * spec + vec3(0.22, 0.68, 0.96) * rim;
+      outColor = vec4(col, 1.0);
+    }`
+  );
+
+  const progPts = link(
+    `#version 300 es
+    layout(location=0) in vec3 aPos;
+    uniform mat4 uMVP;
+    uniform float uPtSize;
+    out float vY;
+    void main() {
+      vY = aPos.y;
+      gl_Position = uMVP * vec4(aPos, 1.0);
+      gl_PointSize = uPtSize;
+    }`,
+    `#version 300 es
+    precision highp float;
+    in float vY;
+    out vec4 outColor;
+    void main() {
+      vec2 c = gl_PointCoord - 0.5;
+      if (dot(c, c) > 0.25) discard;
+      float t = clamp(vY * 0.7 + 0.5, 0.0, 1.0);
+      vec3 col = mix(vec3(0.20, 0.65, 0.98), vec3(0.65, 0.92, 1.0), t);
+      outColor = vec4(col, 0.92);
+    }`
+  );
+
+  const progLines = link(
+    `#version 300 es
+    layout(location=0) in vec3 aPos;
+    uniform mat4 uMVP;
+    void main() {
+      gl_Position = uMVP * vec4(aPos, 1.0);
+      gl_Position.z -= 0.00035 * gl_Position.w;
+    }`,
+    `#version 300 es
+    precision highp float;
+    uniform vec4 uColor;
+    out vec4 outColor;
+    void main() { outColor = uColor; }`
+  );
+
+  // ---- Scene Buffers ----
+  const scene = {
+    ptBuf: gl.createBuffer(), ptCount: 0,
+    meshFlatPos: gl.createBuffer(), meshFlatNrm: gl.createBuffer(),
+    meshSmoothPos: gl.createBuffer(), meshSmoothNrm: gl.createBuffer(), meshIdx: gl.createBuffer(),
+    meshVertCountFlat: 0, meshIdxCount: 0,
+    wireBuf: gl.createBuffer(), wireVertCount: 0,
+    creaseBuf: gl.createBuffer(), creaseVertCount: 0,
+    center: [0, 0, 0], scale: 1.0,
+    lastObjBytes: null, lastObjName: "reconstructed_p2m.obj",
+  };
+
+  function normalizeCoords(arr, center, scale) {
+    const out = new Float32Array(arr.length);
+    for (let i = 0; i < arr.length; i += 3) {
+      out[i]   = (arr[i]   - center[0]) * scale;
+      out[i+1] = (arr[i+1] - center[1]) * scale;
+      out[i+2] = (arr[i+2] - center[2]) * scale;
+    }
+    return out;
+  }
+
+  function uploadScene(ptsRaw, vertsRaw, trisRaw, creasesRaw) {
+    let minX=1e30, minY=1e30, minZ=1e30, maxX=-1e30, maxY=-1e30, maxZ=-1e30;
+    for (let i = 0; i < ptsRaw.length; i += 3) {
+      const x = ptsRaw[i], y = ptsRaw[i+1], z = ptsRaw[i+2];
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    }
+    const cx = 0.5*(minX+maxX), cy = 0.5*(minY+maxY), cz = 0.5*(minZ+maxZ);
+    const ext = Math.max(maxX-minX, maxY-minY, maxZ-minZ, 1e-6);
+    const sc = 1.65 / ext;
+    scene.center = [cx, cy, cz];
+    scene.scale = sc;
+
+    const pts = normalizeCoords(ptsRaw, scene.center, sc);
+    gl.bindBuffer(gl.ARRAY_BUFFER, scene.ptBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, pts, gl.STATIC_DRAW);
+    scene.ptCount = pts.length / 3;
+
+    const verts = normalizeCoords(vertsRaw, scene.center, sc);
+    const nTris = trisRaw.length / 3;
+
+    const flatPos = new Float32Array(nTris * 9);
+    const flatNrm = new Float32Array(nTris * 9);
+    const smoothNrm = new Float32Array(verts.length);
+    const wireVerts = new Float32Array(nTris * 18);
+
+    for (let t = 0; t < nTris; t++) {
+      const i0 = trisRaw[t*3], i1 = trisRaw[t*3+1], i2 = trisRaw[t*3+2];
+      const ax = verts[i0*3], ay = verts[i0*3+1], az = verts[i0*3+2];
+      const bx = verts[i1*3], by = verts[i1*3+1], bz = verts[i1*3+2];
+      const cxp = verts[i2*3], cyp = verts[i2*3+1], czp = verts[i2*3+2];
+      const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+      const e2x = cxp - ax, e2y = cyp - ay, e2z = czp - az;
+      const nx = e1y*e2z - e1z*e2y, ny = e1z*e2x - e1x*e2z, nz = e1x*e2y - e1y*e2x;
+      const nl = Math.hypot(nx, ny, nz) || 1.0;
+      const unx = nx/nl, uny = ny/nl, unz = nz/nl;
+
+      const o = t * 9;
+      flatPos[o]=ax; flatPos[o+1]=ay; flatPos[o+2]=az;
+      flatPos[o+3]=bx; flatPos[o+4]=by; flatPos[o+5]=bz;
+      flatPos[o+6]=cxp; flatPos[o+7]=cyp; flatPos[o+8]=czp;
+      for (let k = 0; k < 3; k++) {
+        flatNrm[o+k*3]=unx; flatNrm[o+k*3+1]=uny; flatNrm[o+k*3+2]=unz;
+      }
+      smoothNrm[i0*3]+=nx; smoothNrm[i0*3+1]+=ny; smoothNrm[i0*3+2]+=nz;
+      smoothNrm[i1*3]+=nx; smoothNrm[i1*3+1]+=ny; smoothNrm[i1*3+2]+=nz;
+      smoothNrm[i2*3]+=nx; smoothNrm[i2*3+1]+=ny; smoothNrm[i2*3+2]+=nz;
+
+      const w = t * 18;
+      wireVerts[w]=ax; wireVerts[w+1]=ay; wireVerts[w+2]=az;
+      wireVerts[w+3]=bx; wireVerts[w+4]=by; wireVerts[w+5]=bz;
+      wireVerts[w+6]=bx; wireVerts[w+7]=by; wireVerts[w+8]=bz;
+      wireVerts[w+9]=cxp; wireVerts[w+10]=cyp; wireVerts[w+11]=czp;
+      wireVerts[w+12]=cxp; wireVerts[w+13]=cyp; wireVerts[w+14]=czp;
+      wireVerts[w+15]=ax; wireVerts[w+16]=ay; wireVerts[w+17]=az;
+    }
+    for (let i = 0; i < smoothNrm.length; i += 3) {
+      const l = Math.hypot(smoothNrm[i], smoothNrm[i+1], smoothNrm[i+2]) || 1.0;
+      smoothNrm[i]/=l; smoothNrm[i+1]/=l; smoothNrm[i+2]/=l;
+    }
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, scene.meshFlatPos);
+    gl.bufferData(gl.ARRAY_BUFFER, flatPos, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, scene.meshFlatNrm);
+    gl.bufferData(gl.ARRAY_BUFFER, flatNrm, gl.STATIC_DRAW);
+    scene.meshVertCountFlat = nTris * 3;
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, scene.meshSmoothPos);
+    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, scene.meshSmoothNrm);
+    gl.bufferData(gl.ARRAY_BUFFER, smoothNrm, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, scene.meshIdx);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, trisRaw, gl.STATIC_DRAW);
+    scene.meshIdxCount = trisRaw.length;
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, scene.wireBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, wireVerts, gl.STATIC_DRAW);
+    scene.wireVertCount = nTris * 6;
+
+    const creases = normalizeCoords(creasesRaw, scene.center, sc);
+    gl.bindBuffer(gl.ARRAY_BUFFER, scene.creaseBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, creases, gl.STATIC_DRAW);
+    scene.creaseVertCount = creases.length / 3;
+  }
+
+  // ---- Camera & View State ----
+  const state = {
+    yaw: 0.65, pitch: 0.42, dist: 2.95, pan: [0, 0, 0],
+    viewMode: "split", shadeMode: "flat",
+    showWire: true, showCrease: true, autoRotate: false,
+    dragging: false, panMode: false, lx: 0, ly: 0,
+    activePreset: "rotated_cube", customFile: null, customBuf: null, busy: false,
+  };
+
+  function updatePaneLabels() {
+    const div = document.getElementById("splitDiv");
+    const lL = document.getElementById("lblLeft");
+    const lR = document.getElementById("lblRight");
+    if (state.viewMode === "split") {
+      div.style.display = "block";
+      lR.style.display = "block";
+      lL.textContent = "INPUT: Raw Unoriented Point Cloud";
+      lR.textContent = "OUTPUT: Reconstructed Exact Mesh";
+    } else {
+      div.style.display = "none";
+      lR.style.display = "none";
+      lL.textContent = state.viewMode === "overlay" ? "OVERLAY: Point Cloud + Exact Mesh"
+                     : state.viewMode === "mesh" ? "OUTPUT: Reconstructed Exact Mesh"
+                     : "INPUT: Raw Unoriented Point Cloud";
+    }
+  }
+
+  function drawPoints(mvp) {
+    if (scene.ptCount === 0) return;
+    gl.useProgram(progPts);
+    gl.uniformMatrix4fv(gl.getUniformLocation(progPts, "uMVP"), false, mvp);
+    gl.uniform1f(gl.getUniformLocation(progPts, "uPtSize"), Math.max(1.8, Math.min(3.5, 7.0 / state.dist)));
+    gl.bindBuffer(gl.ARRAY_BUFFER, scene.ptBuf);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    gl.disableVertexAttribArray(1);
+    gl.drawArrays(gl.POINTS, 0, scene.ptCount);
+  }
+
+  function drawMesh(mvp, camPos) {
+    if (scene.meshVertCountFlat === 0) return;
+    gl.useProgram(progMesh);
+    gl.uniformMatrix4fv(gl.getUniformLocation(progMesh, "uMVP"), false, mvp);
+    gl.uniform3fv(gl.getUniformLocation(progMesh, "uCamPos"), camPos);
+    const sm = state.shadeMode === "normal" ? 2 : (state.shadeMode === "smooth" ? 1 : 0);
+    gl.uniform1i(gl.getUniformLocation(progMesh, "uShadeMode"), sm);
+
+    if (state.shadeMode === "flat") {
+      gl.bindBuffer(gl.ARRAY_BUFFER, scene.meshFlatPos);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, scene.meshFlatNrm);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, scene.meshVertCountFlat);
+    } else {
+      gl.bindBuffer(gl.ARRAY_BUFFER, scene.meshSmoothPos);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, scene.meshSmoothNrm);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, scene.meshIdx);
+      gl.drawElements(gl.TRIANGLES, scene.meshIdxCount, gl.UNSIGNED_INT, 0);
+    }
+
+    if (state.showWire && scene.wireVertCount > 0) {
+      gl.useProgram(progLines);
+      gl.uniformMatrix4fv(gl.getUniformLocation(progLines, "uMVP"), false, mvp);
+      const alpha = scene.wireVertCount > 120000 ? 0.14 : (scene.wireVertCount > 24000 ? 0.22 : 0.42);
+      gl.uniform4f(gl.getUniformLocation(progLines, "uColor"), 0.04, 0.09, 0.16, alpha);
+      gl.bindBuffer(gl.ARRAY_BUFFER, scene.wireBuf);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+      gl.disableVertexAttribArray(1);
+      gl.drawArrays(gl.LINES, 0, scene.wireVertCount);
+    }
+    if (state.showCrease && scene.creaseVertCount > 0) {
+      gl.useProgram(progLines);
+      gl.uniformMatrix4fv(gl.getUniformLocation(progLines, "uMVP"), false, mvp);
+      gl.uniform4f(gl.getUniformLocation(progLines, "uColor"), 1.0, 0.72, 0.16, 0.96);
+      gl.bindBuffer(gl.ARRAY_BUFFER, scene.creaseBuf);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+      gl.disableVertexAttribArray(1);
+      gl.drawArrays(gl.LINES, 0, scene.creaseVertCount);
+    }
+  }
+
+  function render() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.floor(canvas.clientWidth * dpr);
+    const h = Math.floor(canvas.clientHeight * dpr);
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+
+    if (state.autoRotate && !state.dragging) state.yaw += 0.006;
+
+    const cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
+    const cy = Math.cos(state.yaw), sy = Math.sin(state.yaw);
+    const camPos = [
+      state.pan[0] + state.dist * cp * sy,
+      state.pan[1] + state.dist * sp,
+      state.pan[2] + state.dist * cp * cy
+    ];
+    const view = mat4LookAt(camPos, state.pan, [0, 1, 0]);
+
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.clearColor(0.043, 0.055, 0.082, 1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    if (state.viewMode === "split") {
+      const hw = Math.floor(w / 2);
+      const proj = mat4Persp(0.75, Math.max(hw, 1) / Math.max(h, 1), 0.05, 50.0);
+      const mvp = mat4Mul(proj, view);
+      gl.viewport(0, 0, hw, h);
+      drawPoints(mvp);
+      gl.viewport(hw, 0, w - hw, h);
+      drawMesh(mvp, camPos);
+    } else {
+      const proj = mat4Persp(0.75, Math.max(w, 1) / Math.max(h, 1), 0.05, 50.0);
+      const mvp = mat4Mul(proj, view);
+      gl.viewport(0, 0, w, h);
+      if (state.viewMode === "points" || state.viewMode === "overlay") drawPoints(mvp);
+      if (state.viewMode === "mesh" || state.viewMode === "overlay") drawMesh(mvp, camPos);
+    }
+    requestAnimationFrame(render);
+  }
+
+  // ---- Mouse & Touch Controls ----
+  canvas.addEventListener("contextmenu", e => e.preventDefault());
+  canvas.addEventListener("mousedown", e => {
+    state.dragging = true;
+    state.panMode = (e.button === 2 || e.shiftKey);
+    state.lx = e.clientX; state.ly = e.clientY;
+  });
+  window.addEventListener("mouseup", () => { state.dragging = false; });
+  window.addEventListener("mousemove", e => {
+    if (!state.dragging) return;
+    const dx = e.clientX - state.lx, dy = e.clientY - state.ly;
+    state.lx = e.clientX; state.ly = e.clientY;
+    if (state.panMode) {
+      const s = 0.0022 * state.dist;
+      const cy = Math.cos(state.yaw), sy = Math.sin(state.yaw);
+      state.pan[0] -= dx * s * cy;
+      state.pan[2] += dx * s * sy;
+      state.pan[1] += dy * s;
+    } else {
+      state.yaw -= dx * 0.008;
+      state.pitch = Math.max(-1.45, Math.min(1.45, state.pitch + dy * 0.008));
+    }
+  });
+  canvas.addEventListener("wheel", e => {
+    e.preventDefault();
+    state.dist = Math.max(0.7, Math.min(10.0, state.dist * Math.exp(e.deltaY * 0.001)));
+  }, { passive: false });
+  canvas.addEventListener("dblclick", () => {
+    state.yaw = 0.65; state.pitch = 0.42; state.dist = 2.95; state.pan = [0, 0, 0];
+  });
+  let touchPinch = 0;
+  canvas.addEventListener("touchstart", e => {
+    if (e.touches.length === 1) {
+      state.dragging = true; state.panMode = false;
+      state.lx = e.touches[0].clientX; state.ly = e.touches[0].clientY;
+    } else if (e.touches.length === 2) {
+      state.dragging = false;
+      touchPinch = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY
+      );
+    }
+  }, { passive: true });
+  canvas.addEventListener("touchmove", e => {
+    if (e.touches.length === 1 && state.dragging) {
+      const dx = e.touches[0].clientX - state.lx, dy = e.touches[0].clientY - state.ly;
+      state.lx = e.touches[0].clientX; state.ly = e.touches[0].clientY;
+      state.yaw -= dx * 0.009;
+      state.pitch = Math.max(-1.45, Math.min(1.45, state.pitch + dy * 0.009));
+    } else if (e.touches.length === 2 && touchPinch > 0) {
+      const d = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY
+      );
+      state.dist = Math.max(0.7, Math.min(10.0, state.dist * (touchPinch / Math.max(d, 1))));
+      touchPinch = d;
+    }
+  }, { passive: true });
+  canvas.addEventListener("touchend", () => { state.dragging = false; touchPinch = 0; });
+
+  // ---- UI Bindings ----
+  function bindSeg(id, prop, cb) {
+    const el = document.getElementById(id);
+    el.querySelectorAll("button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        el.querySelectorAll("button").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        state[prop] = btn.dataset.v || btn.dataset.s;
+        if (cb) cb();
+      });
+    });
+  }
+  bindSeg("viewSeg", "viewMode", updatePaneLabels);
+  bindSeg("shadeSeg", "shadeMode");
+  document.getElementById("wireChk").addEventListener("change", e => state.showWire = e.target.checked);
+  document.getElementById("creaseChk").addEventListener("change", e => state.showCrease = e.target.checked);
+  document.getElementById("rotChk").addEventListener("change", e => state.autoRotate = e.target.checked);
+
+  const noiseRange = document.getElementById("noiseRange");
+  noiseRange.addEventListener("input", () => {
+    document.getElementById("noiseVal").textContent = parseFloat(noiseRange.value).toFixed(1) + "%";
+  });
+
+  // Drag & Drop Custom Upload
+  const dz = document.getElementById("dropzone");
+  const fi = document.getElementById("fileInput");
+  dz.addEventListener("click", () => fi.click());
+  dz.addEventListener("dragover", e => { e.preventDefault(); dz.classList.add("drag"); });
+  dz.addEventListener("dragleave", () => dz.classList.remove("drag"));
+  dz.addEventListener("drop", e => {
+    e.preventDefault(); dz.classList.remove("drag");
+    if (e.dataTransfer.files.length > 0) handleCustomFile(e.dataTransfer.files[0]);
+  });
+  fi.addEventListener("change", () => { if (fi.files.length > 0) handleCustomFile(fi.files[0]); });
+
+  async function handleCustomFile(file) {
+    state.customFile = file;
+    state.customBuf = await file.arrayBuffer();
+    state.activePreset = null;
+    document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
+    document.getElementById("presetDesc").textContent = `Custom File: ${file.name} (${(file.size/1024).toFixed(1)} KB)`;
+    runReconstruct();
+  }
+
+  function updateHUD(data) {
+    const r = data.run || {};
+    const a = data.audit || {};
+    document.getElementById("hudTime").textContent = `${(r.total_ms ?? data.wall_ms).toFixed(1)} ms`;
+    document.getElementById("hudPipe").textContent = r.method || "Done";
+
+    const primParts = [];
+    if (r.a_planes || r.dom_planes) primParts.push(`Planes: ${r.a_planes || r.dom_planes}`);
+    if (r.a_cyls) primParts.push(`Cyls: ${r.a_cyls}`);
+    if (r.a_sphs) primParts.push(`Spheres: ${r.a_sphs}`);
+    if (r.plane_cov > 0.05) primParts.push(`PlanarCov: ${(r.plane_cov*100).toFixed(0)}%`);
+    if (r.open_trimmed > 0) primParts.push(`Trimmed: ${r.open_trimmed.toLocaleString()} tris`);
+    document.getElementById("hudPrims").textContent = primParts.length ? primParts.join(" · ") : "Smooth Manifold (OD-GWN)";
+
+    const tms = Math.max(r.total_ms || 1, 1);
+    const segs = [
+      { v: r.tree_ms || 0, c: "#38bdf8" },
+      { v: r.patch_ms || 0, c: "#818cf8" },
+      { v: r.prim_ms || 0, c: "#f59e0b" },
+      { v: r.contour_ms || 0, c: "#10b981" },
+    ];
+    document.getElementById("stageBar").innerHTML = segs
+      .map(s => `<div style="width:${Math.max(1, (s.v/tms)*100).toFixed(1)}%;background:${s.c}"></div>`).join("");
+
+    const nTris = a.tris ?? (data.tris.length / 3);
+    const ratio = nTris > 0 ? (data.num_pts / nTris).toFixed(1) : "--";
+    document.getElementById("hudTris").innerHTML =
+      `${nTris.toLocaleString()} tris <span style="font-size:11.5px;color:var(--muted);font-weight:600">(${ratio} pts/tri)</span>`;
+    document.getElementById("hudPts").textContent =
+      `Input: ${data.num_pts.toLocaleString()} unoriented pts · Exact Audit: ${data.audit_ms.toFixed(1)} ms`;
+
+    const isOpen = document.getElementById("openToggle").checked;
+    const pills = [
+      { k: `SI = ${a.si}`, cls: a.si === 0 ? "ok" : "bad" },
+      { k: `BndE = ${a.bnd_e}`, cls: a.bnd_e === 0 ? "ok" : (isOpen ? "warn" : "bad") },
+      { k: `NME = ${a.nme}`, cls: a.nme === 0 ? "ok" : "bad" },
+      { k: `Deg = ${a.deg}`, cls: a.deg === 0 ? "ok" : "bad" },
+      { k: `χ = ${a.chi}`, cls: "ok" },
+      { k: a.wt ? "WATERTIGHT" : (isOpen ? "OPEN MANIFOLD" : "OPEN"), cls: a.wt ? "ok" : "warn" },
+    ];
+    document.getElementById("auditPills").innerHTML = pills.map(p => `<span class="pill ${p.cls}">${p.k}</span>`).join("");
+  }
+
+  // ---- WebAssembly Worker Bridge ----
+  const worker = new Worker("./worker.js");
+  let workerReady = false;
+
+  worker.onmessage = (ev) => {
+    const msg = ev.data;
+    if (msg.type === "ready") {
+      workerReady = true;
+      runReconstruct();
+      return;
+    }
+    state.busy = false;
+    document.getElementById("runBtn").disabled = false;
+    document.getElementById("spinner").classList.remove("show");
+
+    if (msg.type === "error") {
+      alert("WASM Error: " + msg.message);
+      return;
+    }
+    if (msg.type === "done") {
+      uploadScene(msg.pts, msg.verts, msg.tris, msg.creases);
+      scene.lastObjBytes = msg.objBytes;
+      scene.lastObjName = `${String(msg.source || "mesh").replace(/[^a-zA-Z0-9._-]/g, "_")}_p2m.obj`;
+      document.getElementById("dlBtn").disabled = !(msg.objBytes && msg.objBytes.length > 0);
+      updateHUD(msg);
+    }
+  };
+  worker.onerror = (err) => {
+    state.busy = false;
+    document.getElementById("runBtn").disabled = false;
+    document.getElementById("spinner").classList.remove("show");
+    alert("Worker error: " + (err.message || "Failed to load WebAssembly worker"));
+  };
+
+  function runReconstruct() {
+    if (!workerReady || state.busy) return;
+    state.busy = true;
+    document.getElementById("runBtn").disabled = true;
+    document.getElementById("spinMsg").textContent =
+      "Running C++20 WebAssembly reconstruction + FixedInt orient3d_exact audit...";
+    document.getElementById("spinner").classList.add("show");
+
+    const payload = {
+      type: "reconstruct",
+      presetId: state.customFile ? null : state.activePreset,
+      resolution: parseInt(document.getElementById("resSel").value, 10),
+      noisePct: parseFloat(document.getElementById("noiseRange").value),
+      openMode: document.getElementById("openToggle").checked,
+      openMult: 3.0,
+      smoothOnly: document.getElementById("smoothOnlyToggle").checked,
+    };
+    if (state.customFile && state.customBuf) {
+      const copy = state.customBuf.slice(0);
+      payload.customName = state.customFile.name;
+      payload.customBuffer = copy;
+      worker.postMessage(payload, [copy]);
+    } else {
+      worker.postMessage(payload);
+    }
+  }
+
+  document.getElementById("runBtn").addEventListener("click", runReconstruct);
+  document.getElementById("dlBtn").addEventListener("click", () => {
+    if (!scene.lastObjBytes) return;
+    const blob = new Blob([scene.lastObjBytes], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = scene.lastObjName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  // ---- Init ----
+  updatePaneLabels();
+  const list = document.getElementById("presetList");
+  for (const p of PRESETS) {
+    const b = document.createElement("button");
+    b.className = "preset-btn" + (p.id === state.activePreset ? " active" : "");
+    b.innerHTML = `<span class="preset-name">${p.name}</span><span class="preset-cat">${p.category}</span>`;
+    b.addEventListener("click", () => {
+      if (state.busy) return;
+      state.activePreset = p.id;
+      state.customFile = null;
+      state.customBuf = null;
+      document.querySelectorAll(".preset-btn").forEach(x => x.classList.remove("active"));
+      b.classList.add("active");
+      document.getElementById("presetDesc").textContent = p.desc;
+      document.getElementById("resSel").value = String(p.default_res);
+      document.getElementById("openToggle").checked = !!p.default_open;
+      document.getElementById("noiseRange").value = "0.0";
+      document.getElementById("noiseVal").textContent = "0.0%";
+      runReconstruct();
+    });
+    list.appendChild(b);
+  }
+  document.getElementById("presetDesc").textContent = PRESETS[0].desc;
+  document.getElementById("resSel").value = String(PRESETS[0].default_res);
+
+  requestAnimationFrame(render);
+  worker.postMessage({ type: "init" });
+})();
+</script>
+</body>
+</html>

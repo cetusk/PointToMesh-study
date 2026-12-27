@@ -3,6 +3,7 @@ project(PointToMeshStudy LANGUAGES C CXX)
 
 option(ENABLE_CUDA "Build CUDA GPU Harmonic-DWG accelerator" OFF)
 option(ENABLE_PCL  "Build optional PCL external baseline runner (comparison only)" OFF)
+find_package(OpenMP QUIET)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,6 +11,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(p2m_headers INTERFACE)
 target_include_directories(p2m_headers INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+if(OpenMP_CXX_FOUND)
+    target_link_libraries(p2m_headers INTERFACE OpenMP::OpenMP_CXX)
+endif()
 
 if(MSVC)
     target_compile_options(p2m_headers INTERFACE /W4 /fp:precise)

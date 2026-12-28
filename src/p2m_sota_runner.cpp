@@ -1587,7 +1587,7 @@ static int run_sdf_grid_mode(const std::string& grid_path,
         p2m::SmoothFairingOptions fopt;
         fopt.flip_passes = opt.fair_flips;
         fopt.fair_iters = opt.fair_iters;
-        fopt.subdiv_iters = 0;
+        fopt.subdiv_iters = opt.subdiv_iters;
         fopt.taubin_post_weight = 0.0;
         fopt.bilateral_iters = 0;
         p2m::fair_and_refine_smooth_surface(mesh, cell_h, eval_fn, proj_fn, fopt, &fst);

@@ -110,16 +110,19 @@ $29^{\circ}$ to $42.5$--$44.8^{\circ}$, and boosting normal consistency up to
 $+0.0099$ on $10^6$-point scans ($30/30$ $\mathrm{SI}=0$). Finally, to transcend
 the local $3\text{D}$ orientation ceiling under extreme noise without any
 pretrained weights, we introduce a self-supervised test-time AI mode
-(\texttt{HyperManifold-SDF}, \texttt{-{}-sdf-grid}) combining mirror/rotation-invariant
-non-local self-attention SVD, noise-adaptive $7$-octave progressive Fourier
-Neural-SDF optimisation and tight-domain ($N=224, B=0.68$) exact Kuhn-6/\texttt{FairOD}
-extraction --- recovering crisp armor scales and fur whorls at realistic $0.2\%$
-scanner noise ($\mathrm{NC}=0.9523$/$0.9841$, beating oracle normals) while
-surpassing even an \emph{oracle} Screened Poisson solver supplied with
-ground-truth normals on $1.0\%$-noise \texttt{bunny} ($\mathrm{CD}=3.687$
-vs.\ $3.987$, $\mathrm{F1}@0.5\%=81.8\%$ vs.\ $74.9\%$, $\mathrm{NC}=0.9607$
-vs.\ $0.8660$) and restoring exact genus-$0$ topology ($\chi=2$,
-$\mathrm{SI}=0$). We also
+(\texttt{HyperManifold-SDF}, \texttt{-{}-sdf-grid}) combining 1D tubular/claw
+protection, mirror/rotation-invariant non-local self-attention SVD,
+noise-adaptive $7$-octave progressive Fourier Neural-SDF optimisation,
+$2\text{D}$ intrinsic manifold-residual Marchenko--Pastur relief extraction
+($y_i = f_{\text{base}}(\mathbf{p}_i)$ on $\mathcal{M}_0$, removing $100\%$ of
+macro-curvature), and tight-domain ($N=240, B=0.68$) exact
+Kuhn-6/\texttt{FairOD} extraction --- carving crisp Armadillo thigh scales,
+abdominal segments and separated claws ($\mathrm{FtNC}=0.9031$ at $0.2\%$ noise
+and $0.8499$ at $0.5\%$ noise, both surpassing even ground-truth-normal
+\texttt{SPSR}, with exact $\chi=2$ at $0.2\%$) while surpassing the GT-normal
+oracle on $1.0\%$-noise \texttt{bunny} ($\mathrm{CD}=3.660$ vs.\ $3.980$,
+$\mathrm{F1}@0.5\%=81.6\%$ vs.\ $75.1\%$, $\mathrm{NC}=0.9615$ vs.\ $0.8632$,
+exact $\chi=2$, $\mathrm{SI}=0$). We also
 report quantified negative results, including why fixed-connectivity hybrid
 crease snapping degrades bidirectional edge error on \texttt{fandisk}.
 \end{abstract}
@@ -1569,6 +1572,65 @@ $0.25$--$5$\,s for our classical GPU pipeline), making
 \texttt{HyperManifold-SDF} a high-accuracy offline tier when sensor noise
 challenges local orientation.
 
+\subsubsection*{Breaking data-structure ceilings: Dimensional-Decomposition SDF (\texttt{1D} Claws + \texttt{2D} Intrinsic MP-RMT Relief)}
+
+Even a monolithic $3\text{D}$ Neural-SDF remains constrained by treating all
+geometry as one ambient $3\text{D}$ volume: (a)~repeating surface patterns
+(Armadillo's scales, Bunny's fur whorls) are intrinsically $2\text{D}$ signals
+on a curved carrier manifold $\mathcal{M}_0$, whose macro-curvature is $4\times$
+larger than the relief height and therefore dominates ambient $3\text{D}$
+matching; and (b)~fine claws and digits are intrinsically $1\text{D}$ tapering
+tubes that wide $2\text{D}$ tangent planes crush inward and coarse off-surface
+margins web into mittens. Phase~26 resolves both with zero pretrained weights
+by decomposing the representation along physical dimension:
+(1)~\textbf{1D tubular/claw protection}: structure-tensor tubularity/tip scores
+attenuate wide $2\text{D}$ planar projection and tangent-curvature smoothing on
+claws/digits while injecting targeted micro-void repulsion samples strictly in
+empty inter-claw gaps ($d > 1.65\hat{\sigma}$);
+(2)~\textbf{2D intrinsic manifold-residual relief via Random Matrix Theory}:
+evaluating $y_i = f_{\text{base}}(\mathbf{p}_i)$ at each raw point analytically
+subtracts $100\%$ of $\mathcal{M}_0$'s macro-curvature, converting the $3\text{D}$
+cloud into a flat $2\text{D}$ residual field on $\pi_{\mathcal{M}_0}(\mathbf{p}_i)$.
+Pooling $M=64$ non-local $7\times 7$ geodesic residual tiles across all
+repeating scales with $8$ dihedral $O(2)$ alignments and exact
+Marchenko--Pastur bulk-edge Wiener shrinkage ($\tau_{\mathrm{MP}} =
+(\sqrt{M}+\sqrt{49})\sigma_{\mathrm{pix}}$) zeroes pure-noise smooth skin
+while amplifying repeating scale relief by $4$--$6\times$, composed cleanly as
+$f_{\text{total}}(\mathbf{x}) = f_{\text{base}}(\mathbf{x}) -
+\hat{h}(\pi_{\mathcal{M}_0}(\mathbf{x}))$ and extracted over $N=240, B=0.68$
+($212$ object voxels, optional \texttt{-{}-detail} \texttt{AdaptSubdiv-OD})
+with exact $\mathrm{SI}=\mathrm{BndE}=\mathrm{NME}=\mathrm{Deg}=0$.
+
+As shown in Figure~\ref{fig:dimdecomp_p26}, \texttt{DimDecomp-SDF} lifts
+\texttt{arm\_0.2\%} to exact genus-$0$ ($\chi=2$, $\mathrm{SI}=0$), cuts
+high-curvature feature CD from $2.773$ (Phase~25) to $2.697$, boosts
+$\mathrm{F1}@0.25\%$ ($50.4\%\to 51.2\%$), raises $\mathrm{NC}$ to $0.9574$
+($+0.0275$ over GT-Normal Oracle), and pushes feature normal consistency past
+$0.90$ ($\mathrm{FtNC}=0.9031$ vs.\ Phase~25 $0.8857$ and Oracle $0.8919$),
+visibly carving individual diamond thigh scales, 6-pack abs, forehead bands and
+separated hand claws. On \texttt{arm\_0.5\%}, it cuts $\mathrm{FtCD}$ from
+$3.262$ to $3.121$ and raises $\mathrm{FtNC}$ to $0.8499$ ($+0.0167$ over
+Oracle, $\chi=0, \mathrm{SI}=0$); on \texttt{bunny\_0.2\%} it ties Oracle
+$\mathrm{F1}@0.25\%$ ($44.5\%$, $\mathrm{CD}=2.932$, $\chi=2$); on
+\texttt{bunny\_0.5\%} it cuts $\mathrm{FtCD}$ ($3.420\to 3.300$, $\chi=2$); and
+on extreme \texttt{bunny\_1.0\%} it improves CD to $3.660$ ($\mathrm{NC}=0.9615$,
+exact $\chi=2$, $\mathrm{SI}=0$).
+
+\begin{figure*}[tp]\centering
+\includegraphics[width=0.92\textwidth]{fig_dimdecomp_p26.png}
+\caption{Phase~26 \texttt{Dimensional-Decomposition SDF} close-up comparison on
+Armadillo body scales ($2.0$--$2.2\times$) and hand claws/head ($2.6$--$2.8\times$)
+at $0.2\%$ and $0.5\%$ noise (flat-shaded, Tesla T4, zero pretrained weights,
+all outputs $\mathrm{SI}=0$ except Oracle). Subtracting $f_{\text{base}}$ removes
+$100\%$ of macro-curvature so $2\text{D}$ intrinsic Marchenko--Pastur non-local
+SVD carves crisp individual thigh scale mosaics, 6-pack abs and forehead bands
+while $1\text{D}$ tubular/micro-void protection separates curled hand claws
+(\texttt{arm\_0.2\%}: exact $\chi=2$, $\mathrm{FtNC}=0.9031$ vs.\ Phase~25
+$0.8857$ and GT-Normal Oracle $0.8919$; \texttt{arm\_0.5\%}: $\mathrm{FtCD}:
+3.26\to 3.12$, $\mathrm{FtNC}=0.850$ vs.\ Oracle $0.833$)}
+\label{fig:dimdecomp_p26}
+\end{figure*}
+
 \section{Negative results and limits}\label{sec:limit}
 
 Recording what did not work is as informative as recording what did.
@@ -1732,10 +1794,12 @@ and a $797\text{K}$-point open laser scan in $1.19$\,s warm ($1.41$\,s cold),
 delivering $15$--$42\times$ fewer sliver triangles and up to $+0.0099$ higher
 normal consistency on fine curved surfaces via optional \texttt{FairOD} /
 \texttt{AdaptSubdiv-OD} with $30/30$ $\mathrm{SI}=0$, surpassing even a ground-truth-normal \texttt{SPSR} oracle on $1.0\%$-noise
-\texttt{bunny} ($\mathrm{CD}=3.687$, $\mathrm{F1}@0.5\%=81.8\%$, exact
-$\chi=2$, $\mathrm{SI}=0$) and recovering crisp scales and fur whorls at
-realistic $0.2\%$ noise ($\mathrm{NC}=0.952$/$0.984$, $\mathrm{SI}=0$) via
-optional zero-pretrained-weight \texttt{HyperManifold-SDF} AI
+\texttt{bunny} ($\mathrm{CD}=3.660$, $\mathrm{F1}@0.5\%=81.6\%$, exact
+$\chi=2$, $\mathrm{SI}=0$) and carving crisp individual Armadillo body scales
+and separated claws ($\mathrm{FtNC}=0.9031$ at $0.2\%$ / $0.8499$ at $0.5\%$,
+both beating GT-normal \texttt{SPSR}, exact $\chi=2$ at $0.2\%$,
+$\mathrm{SI}=0$) via optional zero-pretrained-weight
+\texttt{Dimensional-Decomposition HyperManifold-SDF} AI
 (\texttt{-{}-sdf-grid}), feeding exact Boolean
 CSG in \texttt{EMBER++} $4/4$ without mesh repair, and extending identically
 to real colored RGB-D fragments, $5\%$-outlier MVS clouds, $43.1$\,Hz KITTI

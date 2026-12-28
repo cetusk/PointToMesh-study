@@ -1,10 +1,10 @@
-// PointToMesh-study Phase 20 WebAssembly Worker
+// PointToMesh-study Phase 21 WebAssembly Worker
 // Runs 100% locally off main thread (zero COOP/COEP required).
-// Includes Phase 20 Ultra-Smooth & Fine-Detail Zero-Defect Engine (Closed-form CPU/WASM OD-GWN,
-// FairOD isotropic edge-flip + tangential relaxation + exact OD-GWN projection, AdaptSubdiv-OD)
+// Includes Phase 20-21 Ultra-Smooth, Fine-Detail & High-Noise Clean Surface Engine
+// (Closed-form OD-GWN, Wide-QBJP Cauchy IRLS, FairOD, BilateralFair-SI0, AdaptSubdiv-OD)
 // plus native .ply / .las (1.0-1.4 RGB) / .bin (KITTI LiDAR) / .xyz / .obj ingestion,
 // Auto-SOR, Auto-Open, SensorLattice LiDAR, SI=0 spatial tiling, RGB transfer & binary .ply export.
-const WASM_VER = 'p20';
+const WASM_VER = 'p21';
 importScripts('./wasm/p2m_wasm.js?v=' + WASM_VER);
 
 let wasmReady = null;

@@ -4,7 +4,7 @@
 
 指標の順は、厳密位相（`SI=0 / BndE=0 / NME=0 / Deg=0`）を前提に **速度 → 幾何精度（CD / ECD / F1 / NC）→ ポリゴン簡潔性**。
 
-> **ブラウザ版 3D リアルタイム再構成＆厳密位相監査スタジオ（GitHub Pages / WebAssembly v20）**: [https://cetusk.github.io/PointToMesh-study/](https://cetusk.github.io/PointToMesh-study/) — 実際の C++20 `PointToMesh-study` 再構成エンジン（Phase 20 `OD-GWN` + `FairOD` 滑らか曲面フェアリング + `AdaptSubdiv-OD` 曲率適応細分化）と `FixedInt` `orient3d_exact` 監査器を WebAssembly にコンパイルし、12 種の無向プリセット点群や手元の `.ply` / `.las` / `.bin` / `.xyz` / `.obj` のローカル再構成・曲面品質切替・分割 3D 比較・厳密位相監査・`.obj`/`.ply` 書き出しをブラウザ内で完結して検証できます。
+> **ブラウザ版 3D リアルタイム再構成＆厳密位相監査スタジオ（GitHub Pages / WebAssembly v21）**: [https://cetusk.github.io/PointToMesh-study/](https://cetusk.github.io/PointToMesh-study/) — 実際の C++20 `PointToMesh-study` 再構成エンジン（Phase 20/21 `OD-GWN` + `Wide-QBJP` 高雑音 Cauchy ロバスト二次平滑化 + `FairOD` / `BilateralFair-SI0` 滑らか曲面フェアリング + `AdaptSubdiv-OD` 曲率適応細分化）と `FixedInt` `orient3d_exact` 監査器を WebAssembly にコンパイルし、12 種の無向プリセット点群や手元の `.ply` / `.las` / `.bin` / `.xyz` / `.obj` のローカル再構成・曲面品質切替・分割 3D 比較・厳密位相監査・`.obj`/`.ply` 書き出しをブラウザ内で完結して検証できます。
 
 ---
 
@@ -12,7 +12,7 @@
 
 | 時期 | 論文 | 内容 |
 |---|---|---|
-| 2026-12 | [Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | **全 16 頁（A4 2 段組・300 DPI 3D 比較図 5 点・表 9 点）**: `Patch-DWG`・`OD-GWN`・`QBJP`・`JetSubdiv-OD`・GPU 反復 Brick フロンティア閉包・7 方向 Kuhn-6（`SubSec-1M`）・GPU 開曲面バルーン切除・厳密整数凸 B-Rep・`Weingarten-CSG` の理論命題 4 件、同一 Tesla T4 GPU 上での SIGGRAPH SOTA 含む 8 手法 × 23 形状全実測、Track 4 エコシステム統合（`.pcc3` / 4D 時間コヒーレント / `EMBER++` 無修復 CSG）、一般実世界点群 6 スイート（RGB-D・5% MVS 外れ値・室内スキャン・公式 KITTI 64ch LiDAR・200m 都市 ALS `.las`・ゼロ回帰監査）、**Phase 19 GPU 常駐高速化＆Phase 20 高精細滑らか曲面エンジン（`FairOD` / `AdaptSubdiv-OD`）**、9 項目アブレーション、負の結果・限界を収録 |
+| 2026-12 | [Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | **全 17 頁（A4 2 段組・300 DPI 3D 比較図 6 点・表 9 点）**: `Patch-DWG`・`OD-GWN`・`QBJP`・`JetSubdiv-OD`・GPU 反復 Brick フロンティア閉包・7 方向 Kuhn-6（`SubSec-1M`）・GPU 開曲面バルーン切除・厳密整数凸 B-Rep・`Weingarten-CSG` の理論命題 4 件、同一 Tesla T4 GPU 上での SIGGRAPH SOTA 含む 8 手法 × 23 形状全実測、Track 4 エコシステム統合（`.pcc3` / 4D 時間コヒーレント / `EMBER++` 無修復 CSG）、一般実世界点群 6 スイート（RGB-D・5% MVS 外れ値・室内スキャン・公式 KITTI 64ch LiDAR・200m 都市 ALS `.las`・ゼロ回帰監査）、**Phase 19 GPU 常駐高速化・Phase 20 高精細滑らか曲面エンジン（`FairOD` / `AdaptSubdiv-OD`）・Phase 21 高雑音クリーン曲面回復（`Wide-QBJP` + `BilateralFair-SI0`）**、9 項目アブレーション、負の結果・限界を収録 |
 
 ---
 
@@ -73,12 +73,15 @@
 - **4D 時間コヒーレント・ウォームスタート（`--prev-normals` / `--warm-iters`）**: 8 フレーム非剛体変形シーケンス（`stanford_bunny` 35K・`stanford_armadillo` 50K）で、$4^3$ Block-Flow ＋ $48^3$ 空間格子法線移流により **GPU DWG 拡散時間を 10.3–12.0× 短縮**（`42.1 → 3.5 ms` / `70.3 → 6.8 ms`）、フレーム全体も **16.9–25.3% 高速化**しつつ **時間法線整合率 99.9%・符号反転ゼロ・14/14 `SI=0`** を達成。
 - **`EMBER++` 厳密ブール CSG 無修復連携**: 無向生点群から再構成したメッシュを修復一切なしで `ember-bool` へ直接投入し、**4/4（100%）厳密 CSG 実行成功**（`Cube \ L-Bracket` 233 ms、`DrilledCube ∪ Cube` 471 ms、`SphereCut \ Cube` 902 ms、`Bunny \ DrilledCube` 17.4 s）。一方 **`Open3D SPSR` 出力は 4/4（0%）失敗**（既定面数上限超過および `--max-faces 600000` 緩和後も退化細長三角形による整数量子化エラー `quantize: code 4`）。
 
-### 5. 高精細・滑らか曲面エンジン（Phase 20：`FairOD` + `AdaptSubdiv-OD`, `--smooth` / `--detail`）
+### 5. 高精細・滑らか曲面エンジン（Phase 20：`FairOD` + `AdaptSubdiv-OD` / Phase 21：`Wide-QBJP` + `BilateralFair-SI0`）
 
 - **厳密 `SI=0` 等方曲面フェアリング（`--smooth` / `FairOD`）& 曲率適応細分化（`--detail` / `AdaptSubdiv-OD`）([docs/phase20_smooth_detail_results.md](docs/phase20_smooth_detail_results.md) / クローズアップ比較図: [docs/phase20_smooth_closeup.png](docs/phase20_smooth_closeup.png))**:
   - 既定 CLI は Phase 19 の最速 `256 ms` モードを維持しつつ、`--smooth`（`FairOD`）で Kuhn-6 固有の細長三角形・45° ヘリンボーン縞を完全解消（曲率保護 Delaunay 辺フリップ＋面積重み接線リラクゼーション＋GPU 括り付き割線法による厳密 $C^\infty$ `OD-GWN` 等値面再射影＋単調厳密 `orient3d_exact` ロールバック）。
   - **細長三角形 `< 15°` を 15–40× 削減（`~20% → 0.47%–1.33%`）**、**平均最小内角 `29° → 42.5°–44.8°`**、**全 30/30 条件で厳密 `SI=0 / NME=0 / Deg=0` を維持**しつつ、`armadillo_1M`（`N=128` NC `0.9538 → 0.9637`, `N=256` NC `0.9643 → 0.9693`）、`stanford_bunny`（NC `0.9865`）、`fandisk`（`CD 2.995 → 2.965`, NC `0.9753 → 0.9795`）を全方位改善。
-  - **CPU / WebAssembly 版 (`WASM v20`)** も閉形式 `OD-GWN`＋`FairOD` / `--detail` 切替に対応。
+- **高雑音クリーン曲面回復（Phase 21：`Wide-QBJP` + `BilateralFair-SI0`）([docs/phase21_noisy_recovery.png](docs/phase21_noisy_recovery.png) / JSON: [docs/phase21_noisy_recovery.json](docs/phase21_noisy_recovery.json))**:
+  - 1.0% 極端 3D 雑音下の凹凸・耳のギザつきを解消するため、広域粗→密 Cauchy ロバスト二次射影（`Wide-QBJP`, $k = 72 \to 64 \to 56 \to 48$ + 軽度接線均一化）と厳密 `SI=0` 異方性バイラテラル面法線フェアリング（`BilateralFair-SI0`）を実装。
+  - 同一 Tesla T4 GPU 上で **`bunny_noise_1.0pct` の NC を `0.8699 → 0.9327`（`+0.0628`）、CD を `5.040 → 4.744`、F1@0.5% を `66.71% → 69.86%`、細長 `< 15°` を `2.78% → 0.09%`、Euler 誤差を `χ = -32 → -18` へ劇的改善しつつ全 12/12 条件で厳密 `SI=0 / BndE=0 / NME=0 / Deg=0`**（クリーン形状 `stanford_bunny` の回帰ゼロ）。
+  - **CPU / WebAssembly 版 (`WASM v21`)** も閉形式 `OD-GWN`＋`Wide-QBJP`＋`FairOD` / `BilateralFair-SI0` / `--detail` 切替に対応。
 
 ---
 

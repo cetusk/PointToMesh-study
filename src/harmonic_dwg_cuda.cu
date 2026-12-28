@@ -1532,8 +1532,13 @@ __global__ void kernel_update_internal_moments_fp32(
     nodes[nid] = nd;
 }
 
-// Phase 19: GPU Quadratic Bilateral Jet Projection (QBJP) Step Kernel (60x faster than CPU!)
-__global__ void kernel_qbjp_step_fp32(
+// Phase 21: Multi-Scale Wide-Radius GPU Quadratic Bilateral Jet Projection (Wide-QBJP)
+//   - Templated for MAX_K in {32, 80} so heavy 1% noise uses k=64..72 (>3.5*sigma span!)
+//   - Cauchy robust height re-weighting crushes 2.5-3*sigma ear-tip & surface spikes
+//   - Scale-adaptive quadratic regularization prevents overfitting noise clumps
+//   - Mild WLOP tangential de-clumping dissolves noise pimples and heals thin-sheet holes
+template <int MAX_K>
+__global__ void kernel_qbjp_step_fp32_t(
     int32_t N, int32_t k_nbr,
     const OctNodeF* __restrict__ nodes,
     const DevVec3f* __restrict__ points,
@@ -1545,10 +1550,10 @@ __global__ void kernel_qbjp_step_fp32(
     if (idx >= N) return;
     const DevVec3f q = points[idx];
     const DevVec3f n0f = normals[idx];
-    const int K = (k_nbr > 32) ? 32 : k_nbr;
+    const int K = (k_nbr > MAX_K) ? MAX_K : k_nbr;
 
-    float best_d2[32];
-    int32_t best_id[32];
+    float best_d2[MAX_K];
+    int32_t best_id[MAX_K];
     int cnt = 0;
     for (int m = 0; m < K; ++m) { best_d2[m] = 1e30f; best_id[m] = -1; }
 
@@ -1624,17 +1629,59 @@ __global__ void kernel_qbjp_step_fp32(
     double e2y = n0z * e1x - n0x * e1z;
     double e2z = n0x * e1y - n0y * e1x;
 
+    // Pass A: Estimate robust local center z_bar and MAD height spread s_z (rejects 2.5-3*sigma outlier spikes!)
+    const double nd_min = (K >= 48) ? 0.35 : 0.45;
+    double z_num = 0.0, w0_sum = 0.0;
+    int valid0 = 0;
+    for (int m = 0; m < cnt; ++m) {
+        int32_t j = best_id[m];
+        DevVec3f nj = normals[j];
+        double nd = static_cast<double>(nj.x) * n0x + static_cast<double>(nj.y) * n0y + static_cast<double>(nj.z) * n0z;
+        if (nd < nd_min) continue;
+        DevVec3f pj = points[j];
+        double z = ((static_cast<double>(pj.x) - q.x) * n0x +
+                    (static_cast<double>(pj.y) - q.y) * n0y +
+                    (static_cast<double>(pj.z) - q.z) * n0z) * inv_sc;
+        double w0 = nd * nd * exp(-static_cast<double>(best_d2[m]) * inv_2s2);
+        z_num += w0 * z;
+        w0_sum += w0;
+        ++valid0;
+    }
+    if (valid0 < 10 || w0_sum < 1e-12) {
+        out_pts[idx] = q;
+        out_nrm[idx] = n0f;
+        return;
+    }
+    double z_bar = z_num / w0_sum;
+    double mad_num = 0.0;
+    for (int m = 0; m < cnt; ++m) {
+        int32_t j = best_id[m];
+        DevVec3f nj = normals[j];
+        double nd = static_cast<double>(nj.x) * n0x + static_cast<double>(nj.y) * n0y + static_cast<double>(nj.z) * n0z;
+        if (nd < nd_min) continue;
+        DevVec3f pj = points[j];
+        double z = ((static_cast<double>(pj.x) - q.x) * n0x +
+                    (static_cast<double>(pj.y) - q.y) * n0y +
+                    (static_cast<double>(pj.z) - q.z) * n0z) * inv_sc;
+        double w0 = nd * nd * exp(-static_cast<double>(best_d2[m]) * inv_2s2);
+        mad_num += w0 * fabs(z - z_bar);
+    }
+    double s_z = fmax(mad_num / w0_sum, 0.10);
+    double inv_cauchy2 = 1.0 / (2.25 * s_z * s_z);  // (1.5 * s_z)^2
+
+    // Pass B: Cauchy-robust weighted 6-DOF quadratic fit + tangential de-clumping centroid
     double A[6][7];
     for (int r = 0; r < 6; ++r)
         for (int c = 0; c < 7; ++c) A[r][c] = 0.0;
 
     int valid = 0;
-    double h_abs_sum = 0.0;
+    double h_abs_sum = 0.0, sum_w = 0.0;
+    double u_bar = 0.0, v_bar = 0.0;
     for (int m = 0; m < cnt; ++m) {
         int32_t j = best_id[m];
         DevVec3f nj = normals[j];
         double nd = static_cast<double>(nj.x) * n0x + static_cast<double>(nj.y) * n0y + static_cast<double>(nj.z) * n0z;
-        if (nd < 0.45) continue;
+        if (nd < nd_min) continue;
         DevVec3f pj = points[j];
         double dx = (static_cast<double>(pj.x) - q.x) * inv_sc;
         double dy = (static_cast<double>(pj.y) - q.y) * inv_sc;
@@ -1642,28 +1689,34 @@ __global__ void kernel_qbjp_step_fp32(
         double u = dx * e1x + dy * e1y + dz * e1z;
         double v = dx * e2x + dy * e2y + dz * e2z;
         double z = dx * n0x + dy * n0y + dz * n0z;
-        double wn = nd * nd;
-        double w = wn * exp(-static_cast<double>(best_d2[m]) * inv_2s2);
+        double rz_diff = z - z_bar;
+        double w_rob = 1.0 / (1.0 + rz_diff * rz_diff * inv_cauchy2);
+        double w = nd * nd * exp(-static_cast<double>(best_d2[m]) * inv_2s2) * w_rob;
         double phi[6] = {1.0, u, v, u * u, u * v, v * v};
         for (int r = 0; r < 6; ++r) {
             for (int c = 0; c < 6; ++c) A[r][c] += w * phi[r] * phi[c];
             A[r][6] += w * phi[r] * z;
         }
+        u_bar += w * u;
+        v_bar += w * v;
+        sum_w += w;
         h_abs_sum += fabs(z);
         ++valid;
     }
-    if (valid < 10) {
+    if (valid < 10 || sum_w < 1e-12) {
         out_pts[idx] = q;
         out_nrm[idx] = n0f;
         return;
     }
 
+    // Scale-adaptive quadratic regularization prevents overfitting wide-k noise clumps!
+    const double reg_q = (K >= 48) ? fmax(0.08, 0.025 * sum_w) : fmax(0.04, 0.012 * sum_w);
     A[0][0] += 1e-6;
     A[1][1] += 1e-4;
     A[2][2] += 1e-4;
-    A[3][3] += 0.04;
-    A[4][4] += 0.04;
-    A[5][5] += 0.04;
+    A[3][3] += reg_q;
+    A[4][4] += reg_q;
+    A[5][5] += reg_q;
 
     bool ok = true;
     for (int col = 0; col < 6; ++col) {
@@ -1698,25 +1751,29 @@ __global__ void kernel_qbjp_step_fp32(
     }
     double c0 = coef[0], c1 = coef[1], c2 = coef[2];
     double mean_h = h_abs_sum / static_cast<double>(valid);
-    double max_step = fmin(0.65, 1.5 * mean_h);
+    double max_step = fmin(0.75, 1.8 * mean_h);
     if (isfinite(c0)) {
         double delta = fmin(fmax(c0, -max_step), max_step) * scale;
+        // Mild WLOP-style tangential homogenization reduces noise clumping without inward curvature drift
+        double tan_w = (K >= 48) ? 0.08 : 0.04;
+        double du = fmin(fmax((u_bar / sum_w) * tan_w, -0.08), 0.08) * scale;
+        double dv = fmin(fmax((v_bar / sum_w) * tan_w, -0.08), 0.08) * scale;
         out_pts[idx] = {
-            static_cast<float>(q.x + n0x * delta),
-            static_cast<float>(q.y + n0y * delta),
-            static_cast<float>(q.z + n0z * delta)
+            static_cast<float>(q.x + n0x * delta + e1x * du + e2x * dv),
+            static_cast<float>(q.y + n0y * delta + e1y * du + e2y * dv),
+            static_cast<float>(q.z + n0z * delta + e1z * du + e2z * dv)
         };
     } else {
         out_pts[idx] = q;
     }
-    if (isfinite(c1) && isfinite(c2) && (c1 * c1 + c2 * c2) < 0.35) {
+    if (isfinite(c1) && isfinite(c2) && (c1 * c1 + c2 * c2) < 0.45) {
         double nx = n0x - e1x * c1 - e2x * c2;
         double ny = n0y - e1y * c1 - e2y * c2;
         double nz = n0z - e1z * c1 - e2z * c2;
         double nm = sqrt(nx * nx + ny * ny + nz * nz);
         if (nm > 1e-12) {
             nx /= nm; ny /= nm; nz /= nm;
-            if (nx * n0x + ny * n0y + nz * n0z > 0.75) {
+            if (nx * n0x + ny * n0y + nz * n0z > 0.70) {
                 out_nrm[idx] = {static_cast<float>(nx), static_cast<float>(ny), static_cast<float>(nz)};
                 return;
             }
@@ -2578,7 +2635,7 @@ void CudaTreecodeContext::denoise_qbjp_step(int k_nbr,
     out_pts.resize(N);
     out_nrm.resize(N);
     if (N == 0) { if (out_ms) *out_ms = 0.0; return; }
-    const int K = std::min(std::max(k_nbr, 10), 32);
+    const int K = std::min(std::max(k_nbr, 10), 80);
 
     std::vector<DevVec3f> h_nrm(N);
     #pragma omp parallel for schedule(static) if(N > 32768)
@@ -2591,8 +2648,13 @@ void CudaTreecodeContext::denoise_qbjp_step(int k_nbr,
     const int block = 128;
     const int grid = (N + block - 1) / block;
     auto t0 = std::chrono::steady_clock::now();
-    kernel_qbjp_step_fp32<<<grid, block>>>(
-        N, K, impl->d_nodes, impl->d_pts, impl->d_nrm, d_out_pts.get(), impl->d_nrm_tmp);
+    if (K <= 32) {
+        kernel_qbjp_step_fp32_t<32><<<grid, block>>>(
+            N, K, impl->d_nodes, impl->d_pts, impl->d_nrm, d_out_pts.get(), impl->d_nrm_tmp);
+    } else {
+        kernel_qbjp_step_fp32_t<80><<<grid, block>>>(
+            N, K, impl->d_nodes, impl->d_pts, impl->d_nrm, d_out_pts.get(), impl->d_nrm_tmp);
+    }
     CUDA_CHECK(cudaDeviceSynchronize());
     auto t1 = std::chrono::steady_clock::now();
     if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();

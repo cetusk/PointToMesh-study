@@ -1368,36 +1368,71 @@ inline void denoise_points_quadric_bilateral(const MortonTreecode& tree,
                 Vec3d e1 = normalize(cross(ref, n0));
                 Vec3d e2 = cross(n0, e1);
 
-                double A[6][7] = {{0}};
-                int valid = 0;
-                double h_abs_sum = 0.0;
+                const double nd_min = (k_nbr >= 44) ? 0.35 : 0.45;
+                double z_num = 0.0, w0_sum = 0.0;
+                int valid0 = 0;
                 for (const auto& [d2, j] : nbrs) {
                     double nd = dot(normals[j], n0);
-                    if (nd < 0.45) continue;
+                    if (nd < nd_min) continue;
+                    double z = dot((cur_pts[j] - pi) * inv_sc, n0);
+                    double w0 = nd * nd * std::exp(-d2 * inv_2s2);
+                    z_num += w0 * z;
+                    w0_sum += w0;
+                    ++valid0;
+                }
+                if (valid0 < 10 || w0_sum < 1e-12) {
+                    next_pts[i] = pi;
+                    next_nrm[i] = n0;
+                    continue;
+                }
+                double z_bar = z_num / w0_sum;
+                double mad_num = 0.0;
+                for (const auto& [d2, j] : nbrs) {
+                    double nd = dot(normals[j], n0);
+                    if (nd < nd_min) continue;
+                    double z = dot((cur_pts[j] - pi) * inv_sc, n0);
+                    double w0 = nd * nd * std::exp(-d2 * inv_2s2);
+                    mad_num += w0 * std::abs(z - z_bar);
+                }
+                double s_z = std::max(mad_num / w0_sum, 0.10);
+                double inv_cauchy2 = 1.0 / (2.25 * s_z * s_z);
+
+                double A[6][7] = {{0}};
+                int valid = 0;
+                double h_abs_sum = 0.0, sum_w = 0.0;
+                double u_bar = 0.0, v_bar = 0.0;
+                for (const auto& [d2, j] : nbrs) {
+                    double nd = dot(normals[j], n0);
+                    if (nd < nd_min) continue;
                     Vec3d d = (cur_pts[j] - pi) * inv_sc;
                     double u = dot(d, e1), v = dot(d, e2), z = dot(d, n0);
-                    double wn = nd * nd;
-                    double w = wn * std::exp(-d2 * inv_2s2);
+                    double rzd = z - z_bar;
+                    double w_rob = 1.0 / (1.0 + rzd * rzd * inv_cauchy2);
+                    double w = nd * nd * std::exp(-d2 * inv_2s2) * w_rob;
                     double phi[6] = {1.0, u, v, u * u, u * v, v * v};
                     for (int r = 0; r < 6; ++r) {
                         for (int c = 0; c < 6; ++c) A[r][c] += w * phi[r] * phi[c];
                         A[r][6] += w * phi[r] * z;
                     }
+                    u_bar += w * u;
+                    v_bar += w * v;
+                    sum_w += w;
                     h_abs_sum += std::abs(z);
                     ++valid;
                 }
-                if (valid < 10) {
+                if (valid < 10 || sum_w < 1e-12) {
                     next_pts[i] = pi;
                     next_nrm[i] = n0;
                     continue;
                 }
-                // Strong regularization on quadratic terms prevents overfitting noise into ripples!
+                // Scale-adaptive regularization on quadratic terms prevents overfitting wide-k noise clumps!
+                const double reg_q = (k_nbr >= 44) ? std::max(0.08, 0.025 * sum_w) : std::max(0.04, 0.012 * sum_w);
                 A[0][0] += 1e-6;
                 A[1][1] += 1e-4;
                 A[2][2] += 1e-4;
-                A[3][3] += 0.04;
-                A[4][4] += 0.04;
-                A[5][5] += 0.04;
+                A[3][3] += reg_q;
+                A[4][4] += reg_q;
+                A[5][5] += reg_q;
 
                 bool ok = true;
                 for (int col = 0; col < 6; ++col) {
@@ -1429,16 +1464,19 @@ inline void denoise_points_quadric_bilateral(const MortonTreecode& tree,
                 }
                 double c0 = coef[0], c1 = coef[1], c2 = coef[2];
                 double mean_h = h_abs_sum / static_cast<double>(valid);
-                double max_step = std::min(0.65, 1.5 * mean_h);
+                double max_step = std::min(0.75, 1.8 * mean_h);
                 if (std::isfinite(c0)) {
                     double delta = std::clamp(c0, -max_step, max_step) * scale;
-                    next_pts[i] = pi + n0 * delta;
+                    double tan_w = (k_nbr >= 44) ? 0.08 : 0.04;
+                    double du = std::clamp((u_bar / sum_w) * tan_w, -0.08, 0.08) * scale;
+                    double dv = std::clamp((v_bar / sum_w) * tan_w, -0.08, 0.08) * scale;
+                    next_pts[i] = pi + n0 * delta + e1 * du + e2 * dv;
                 } else {
                     next_pts[i] = pi;
                 }
-                if (std::isfinite(c1) && std::isfinite(c2) && (c1 * c1 + c2 * c2) < 0.35) {
+                if (std::isfinite(c1) && std::isfinite(c2) && (c1 * c1 + c2 * c2) < 0.45) {
                     Vec3d nj = normalize(n0 - e1 * c1 - e2 * c2);
-                    next_nrm[i] = (dot(nj, n0) > 0.75) ? nj : n0;
+                    next_nrm[i] = (dot(nj, n0) > 0.70) ? nj : n0;
                 } else {
                     next_nrm[i] = n0;
                 }

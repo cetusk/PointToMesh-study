@@ -538,22 +538,23 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         }
     }
 
-    // Phase 14 Breakthrough 1: QBJP Denoising
+    // Phase 14 + Phase 21: Multi-Scale Wide-Radius QBJP Denoising (Cauchy IRLS + Tangential De-Clumping)
     double disk_alpha_eff = opt.disk_alpha;
     if (noise_adapted && opt.use_qbjp && !opt.cad_mode) {
         out_st.noise_ratio = p2m::estimate_normal_noise_ratio(
             tree, nrm, have_cpu_knn ? &gpu_knn_idx : nullptr, have_cpu_knn ? 14 : 0);
         if (out_st.noise_ratio > 0.16 && pts.size() <= 120000) {
             std::vector<p2m::Vec3d> denoised_pts;
-            const int qpasses = (out_st.noise_ratio > 0.34) ? 3 : 2;
-            const int qk = (out_st.noise_ratio > 0.34) ? 28 : 22;
+            const bool heavy_noise = (out_st.noise_ratio > 0.50);
 #ifdef P2M_HAS_CUDA
             if (use_ctx) {
-                // Phase 19: GPU-Accelerated QBJP (~15-35 ms total vs ~900 ms on 2-core CPU!)
+                // Phase 21: Coarse-to-fine Wide-QBJP on GPU (k=72..48 on 1% noise -> >3.5*sigma span!)
+                std::vector<int> qk_sched = heavy_noise ? std::vector<int>{72, 64, 56, 48}
+                                                        : std::vector<int>{44, 40, 36};
                 std::vector<p2m::Vec3d> cur_nrm = nrm;
                 std::vector<p2m::Vec3d> next_pts, next_nrm;
-                for (int qp = 0; qp < qpasses; ++qp) {
-                    gpu_ctx.denoise_qbjp_step(qk, cur_nrm, next_pts, next_nrm, nullptr);
+                for (size_t qp = 0; qp < qk_sched.size(); ++qp) {
+                    gpu_ctx.denoise_qbjp_step(qk_sched[qp], cur_nrm, next_pts, next_nrm, nullptr);
                     p2m::MortonTreecode dtree;
                     dtree.build(next_pts, 16, 12);
                     std::vector<p2m::Vec3d> dnrm(next_pts.size());
@@ -569,6 +570,8 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
             } else
 #endif
             {
+                const int qpasses = heavy_noise ? 3 : 2;
+                const int qk = heavy_noise ? 48 : 32;
                 p2m::denoise_points_quadric_bilateral(tree, nrm, denoised_pts, qpasses, qk);
                 p2m::MortonTreecode dtree;
                 dtree.build(denoised_pts, 16, 12);
@@ -580,15 +583,15 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
             }
 #ifdef P2M_HAS_CUDA
             if (use_ctx && have_gpu_pca) {
-                gpu_ctx.bilateral_filter_normals_gpu(nrm, 1, 18.0, nullptr);
+                gpu_ctx.bilateral_filter_normals_gpu(nrm, heavy_noise ? 3 : 2, heavy_noise ? 28.0 : 20.0, nullptr);
             } else
 #endif
             {
-                p2m::bilateral_filter_normals(tree, nrm, 1, 16, 18.0,
+                p2m::bilateral_filter_normals(tree, nrm, heavy_noise ? 2 : 1, 16, heavy_noise ? 26.0 : 18.0,
                                               have_gpu_pca ? &gpu_knn_idx : nullptr,
                                               have_gpu_pca ? 14 : 0);
             }
-            disk_alpha_eff = std::clamp(opt.disk_alpha + 3.0 * (out_st.noise_ratio - 0.14), opt.disk_alpha, 3.2);
+            disk_alpha_eff = std::clamp(opt.disk_alpha + 3.2 * (out_st.noise_ratio - 0.14), opt.disk_alpha, 3.6);
             out_st.used_qbjp = true;
         }
     }
@@ -1278,7 +1281,15 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         fopt.flip_passes = (mesh.tris.size() > 800000) ? std::min(opt.fair_flips, 1) : opt.fair_flips;
         fopt.fair_iters = (mesh.tris.size() > 800000) ? std::min(opt.fair_iters, 1) : opt.fair_iters;
         fopt.subdiv_iters = (mesh.tris.size() > 350000) ? 0 : opt.subdiv_iters;
-        fopt.taubin_post_weight = out_st.used_qbjp ? 0.22 : 0.0;
+        fopt.taubin_post_weight = 0.0;
+        if (out_st.used_qbjp) {
+            // Phase 21: Anisotropic Bilateral Normal-Guided Mesh Fairing removes multi-edge noisy lumps
+            // without volume shrinkage while strictly preserving SI=0 / NME=0 / Deg=0!
+            const bool heavy_n = (out_st.noise_ratio > 0.50);
+            fopt.bilateral_iters = heavy_n ? 12 : 6;
+            fopt.bilateral_sigma_n = heavy_n ? 0.52 : 0.38;
+            fopt.subdiv_iters = 0;  // Never subdivide noisy residual lumps!
+        }
         p2m::fair_and_refine_smooth_surface(mesh, fair_h, eval_fn, proj_fn, fopt, &out_st.fair_stats);
     }
 

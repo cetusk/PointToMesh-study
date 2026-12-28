@@ -1379,6 +1379,40 @@ $10^6$-point \texttt{armadillo\_1M} NC by $+0.0099$ at $N=128$ ($0.9538 \to
 \texttt{OD-GWN} and \texttt{FairOD} also deployed identically in our browser
 WebAssembly studio.
 
+\subsubsection*{High-noise clean surface recovery (\texttt{Wide-QBJP} + \texttt{BilateralFair-SI0})}
+
+Under extreme $1.0\%$ 3D isotropic noise, $k=28$ \texttt{QBJP} neighbourhoods
+span less than $2\sigma$ and can overfit noise clumps into multi-edge surface
+bumps (Figure~\ref{fig:fairod_closeup}, bottom row). Expanding \texttt{QBJP}
+into a coarse-to-fine multi-scale GPU schedule ($k=72,64,56,48$ on heavy noise
+and $k=44,40,36$ on moderate noise) with Cauchy robust height re-weighting,
+scale-adaptive quadratic regularisation and mild tangential homogenisation,
+paired inside \texttt{-{}-smooth} with anisotropic bilateral face-normal
+filtering and volume-preserving Sun--Rosin vertex alignment under exact
+monotone \texttt{orient3d\_exact} rollback (\texttt{BilateralFair-SI0}),
+eliminates multi-edge lumps completely (Figure~\ref{fig:noisy_p21}): on
+\texttt{bunny\_noise\_1.0pct} ($N=128$), normal consistency jumps by $+0.0628$
+($0.8699 \to 0.9327$), CD drops from $5.040$ to $4.744$, $\mathrm{F1}@0.5\%$
+rises from $66.7\%$ to $69.9\%$, Euler micro-handles drop from $\chi=-32$ to
+$-18$, and $<15^{\circ}$ slivers fall to $0.09\%$ while preserving exact
+$\mathrm{SI}=\mathrm{BndE}=\mathrm{NME}=\mathrm{Deg}=0$. On
+\texttt{bunny\_noise\_0.5pct} and \texttt{armadillo\_noise\_0.5pct}, NC rises
+to $0.9730$ ($+0.0104$) and $0.9195$ ($+0.0270$) with $0.03\%$ and $0.22\%$
+slivers, while clean meshes are unaffected ($\tau_q \le 0.16$).
+
+\begin{figure*}[t]\centering
+\includegraphics[width=0.86\textwidth]{fig_noisy_recovery_p21.png}
+\caption{High-noise surface recovery under flat-shaded inspection
+(\texttt{Wide-QBJP} + \texttt{BilateralFair-SI0}, all outputs $\mathrm{SI}=0$).
+Left: Phase~20 baseline ($k=28$ \texttt{QBJP} + weak Taubin). Centre: Phase~21
+\texttt{Wide-QBJP} alone ($0.62$--$0.71$\,s fast CLI). Right: Phase~21
+\texttt{Wide-QBJP} + \texttt{BilateralFair-SI0} (\texttt{-{}-smooth}), turning
+$1.0\%$ extreme 3D noise into a clean porcelain-smooth bunny
+($\mathrm{NC}: 0.8699 \to 0.9327$, $\mathrm{CD}: 5.040 \to 4.744$,
+$\mathrm{Sliv}<15^{\circ}=0.09\%$)}
+\label{fig:noisy_p21}
+\end{figure*}
+
 \section{Negative results and limits}\label{sec:limit}
 
 Recording what did not work is as informative as recording what did.

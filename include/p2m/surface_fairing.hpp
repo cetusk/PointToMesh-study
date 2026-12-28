@@ -39,6 +39,8 @@ struct SmoothFairingOptions {
     double lambda_tan = 0.65;        // Tangential centroid relaxation factor
     double crease_deg = 34.0;        // Dihedral angle above which sharp creases are preserved
     double taubin_post_weight = 0.0; // Extra gentle volume-preserving smooth blend on noisy scans (0..0.35)
+    int bilateral_iters = 0;         // Phase 21: Anisotropic Bilateral Normal-Guided Mesh Fairing passes (noisy scans!)
+    double bilateral_sigma_n = 0.45; // Normal-range sigma for bilateral face-normal filter
     double subdiv_curv_deg = 13.0;   // Vertex normal angle threshold for adaptive edge split
     double subdiv_resid_frac = 0.015;// |f(midpoint)| threshold for adaptive edge split
     double max_split_frac = 0.45;    // Cap fraction of edges split per adaptive pass
@@ -1094,6 +1096,235 @@ inline size_t adaptive_subdivide_od_exact(TriMesh& mesh,
     return ns;
 }
 
+// Phase 21: Anisotropic Feature-Preserving Bilateral Normal-Guided Mesh Fairing (BilateralFair-SI0)
+//   1. Filters face normals over edge-adjacent dual graph with area * Gaussian(centroid) * Gaussian(normal)
+//      weights -> melts away multi-edge noisy lumps while preserving sharp anatomical features & ears!
+//   2. Updates interior vertices via volume-preserving Sun-Rosin normal alignment + mild tangential slide
+//   3. Guards commit with exact monotone FixedInt orient3d_exact SI=0 rollback!
+inline void bilateral_normal_fair_exact(TriMesh& mesh,
+                                        std::vector<HPointD>& exact_v,
+                                        double cell_h,
+                                        int nrm_iters,
+                                        double sigma_n,
+                                        double crease_cos,
+                                        size_t& out_rolled_back) {
+    const size_t nv = mesh.verts.size();
+    const size_t nt = mesh.tris.size();
+    if (nv < 4 || nt < 4 || nrm_iters <= 0) return;
+
+    std::vector<uint8_t> is_bnd, is_crease;
+    std::vector<Vec3d> vn, tn;
+    analyze_mesh_topology(mesh, crease_cos, is_bnd, is_crease, vn, tn);
+
+    // Build edge-adjacent face neighbors (3 slots per triangle, flat O(nt)!)
+    struct ERec { uint64_t key; uint32_t ti; };
+    std::vector<ERec> edges(nt * 3);
+    std::vector<std::vector<uint32_t>> v_tris(nv);
+    std::vector<double> tri_area(nt);
+    std::vector<Vec3d> tri_cen(nt);
+    double sum_edge = 0.0;
+    for (uint32_t ti = 0; ti < static_cast<uint32_t>(nt); ++ti) {
+        const auto& t = mesh.tris[ti];
+        const Vec3d& a = mesh.verts[t[0]];
+        const Vec3d& b = mesh.verts[t[1]];
+        const Vec3d& c = mesh.verts[t[2]];
+        tri_area[ti] = 0.5 * norm(cross(b - a, c - a));
+        tri_cen[ti] = (a + b + c) * (1.0 / 3.0);
+        sum_edge += norm(b - a) + norm(c - b) + norm(a - c);
+        v_tris[t[0]].push_back(ti);
+        v_tris[t[1]].push_back(ti);
+        v_tris[t[2]].push_back(ti);
+        for (int e = 0; e < 3; ++e) {
+            uint32_t u = t[e], v = t[(e + 1) % 3];
+            uint64_t k = (static_cast<uint64_t>(std::min(u, v)) << 32) | std::max(u, v);
+            edges[static_cast<size_t>(ti) * 3 + static_cast<size_t>(e)] = {k, ti};
+        }
+    }
+    std::sort(edges.begin(), edges.end(), [](const ERec& x, const ERec& y) { return x.key < y.key; });
+
+    // Dual face adjacency via shared vertices (1-ring face neighborhood for broader multi-edge lump removal!)
+    // Collect unique edge-adjacent neighbors first (fast compact CSR)
+    std::vector<std::array<int32_t, 3>> f_nbr(nt, {-1, -1, -1});
+    std::vector<uint8_t> f_ncnt(nt, 0);
+    for (size_t i = 0; i + 1 < edges.size(); ) {
+        size_t j = i + 1;
+        while (j < edges.size() && edges[j].key == edges[i].key) ++j;
+        if (j - i == 2) {
+            uint32_t t0 = edges[i].ti, t1 = edges[i + 1].ti;
+            if (t0 != t1) {
+                if (f_ncnt[t0] < 3) f_nbr[t0][f_ncnt[t0]++] = static_cast<int32_t>(t1);
+                if (f_ncnt[t1] < 3) f_nbr[t1][f_ncnt[t1]++] = static_cast<int32_t>(t0);
+            }
+        }
+        i = j;
+    }
+
+    const double mean_e = sum_edge / std::max(1.0, 3.0 * static_cast<double>(nt));
+    const double sigma_s = 2.2 * mean_e;
+    const double inv_2ss2 = 0.5 / std::max(sigma_s * sigma_s, 1e-12);
+    const double inv_2sn2 = 0.5 / std::max(sigma_n * sigma_n, 1e-6);
+
+    // 1. Iterative Bilateral Face-Normal Filtering (expand over 1-ring vertex-sharing faces for strong lump removal)
+    std::vector<Vec3d> fn = tn;
+    std::vector<Vec3d> fn_next(nt);
+    for (int it = 0; it < nrm_iters; ++it) {
+        #pragma omp parallel for schedule(static) if(nt > 8192)
+        for (int64_t ti64 = 0; ti64 < static_cast<int64_t>(nt); ++ti64) {
+            uint32_t ti = static_cast<uint32_t>(ti64);
+            const Vec3d ni = fn[ti];
+            const Vec3d ci = tri_cen[ti];
+            Vec3d acc = ni * (tri_area[ti] + 1e-12);
+            const auto& t = mesh.tris[ti];
+            // Gather 1-ring vertex-adjacent faces (covers ~12 neighbor triangles around ti!)
+            for (int k = 0; k < 3; ++k) {
+                for (uint32_t tj : v_tris[t[k]]) {
+                    if (tj == ti) continue;
+                    const Vec3d nj = fn[tj];
+                    Vec3d dn = ni - nj;
+                    Vec3d dc = ci - tri_cen[tj];
+                    double w = (tri_area[tj] + 1e-12) *
+                               std::exp(-dot(dc, dc) * inv_2ss2) *
+                               std::exp(-dot(dn, dn) * inv_2sn2);
+                    acc = acc + nj * w;
+                }
+            }
+            double m = norm(acc);
+            fn_next[ti] = (m > 1e-15) ? (acc / m) : ni;
+        }
+        fn.swap(fn_next);
+    }
+
+    // 2. Volume-Preserving Sun-Rosin Vertex Alignment to Filtered Face Normals
+    const std::vector<Vec3d> safe_verts = mesh.verts;
+    const std::vector<HPointD> safe_exact = exact_v;
+    const int v_iters = std::min(14, std::max(6, nrm_iters));
+    const double max_total_shift = 1.65 * cell_h;
+    std::vector<Vec3d> v_next(nv);
+
+    for (int vit = 0; vit < v_iters; ++vit) {
+        // Recompute current triangle centroids & areas
+        #pragma omp parallel for schedule(static) if(nt > 8192)
+        for (int64_t ti64 = 0; ti64 < static_cast<int64_t>(nt); ++ti64) {
+            size_t ti = static_cast<size_t>(ti64);
+            const auto& t = mesh.tris[ti];
+            const Vec3d& a = mesh.verts[t[0]];
+            const Vec3d& b = mesh.verts[t[1]];
+            const Vec3d& c = mesh.verts[t[2]];
+            tri_area[ti] = 0.5 * norm(cross(b - a, c - a));
+            tri_cen[ti] = (a + b + c) * (1.0 / 3.0);
+        }
+
+        #pragma omp parallel for schedule(static) if(nv > 8192)
+        for (int64_t ii = 0; ii < static_cast<int64_t>(nv); ++ii) {
+            size_t v = static_cast<size_t>(ii);
+            if (is_bnd[v] || v_tris[v].empty()) {
+                v_next[v] = safe_verts[v];
+                continue;
+            }
+            const Vec3d pv = mesh.verts[v];
+            Vec3d disp_n{0, 0, 0};
+            Vec3d cen_acc{0, 0, 0};
+            Vec3d n_acc{0, 0, 0};
+            double wsum = 0.0;
+            for (uint32_t ti : v_tris[v]) {
+                double w = tri_area[ti] + 1e-12;
+                const Vec3d& nf = fn[ti];
+                double proj_d = dot(nf, tri_cen[ti] - pv);
+                disp_n = disp_n + nf * (w * proj_d);
+                cen_acc = cen_acc + tri_cen[ti] * w;
+                n_acc = n_acc + nf * w;
+                wsum += w;
+            }
+            if (wsum > 1e-15) {
+                Vec3d dn = disp_n / wsum;
+                // Gentle tangential regularization keeps triangles equilateral during fairing
+                Vec3d nv_u = normalize(n_acc);
+                Vec3d dc = (cen_acc / wsum) - pv;
+                Vec3d d_tan = dc - nv_u * dot(dc, nv_u);
+                Vec3d cand = pv + dn * 0.72 + d_tan * 0.14;
+                Vec3d tot = cand - safe_verts[v];
+                double tm = norm(tot);
+                if (tm > max_total_shift) cand = safe_verts[v] + tot * (max_total_shift / tm);
+                v_next[v] = cand;
+            } else {
+                v_next[v] = pv;
+            }
+        }
+        mesh.verts.swap(v_next);
+    }
+
+    // 3. Update exact coordinates + fast 1-ring orientation check + Monotone Exact FixedInt SI=0 Rollback!
+    std::vector<uint8_t> frozen(nv, 0);
+    #pragma omp parallel for schedule(static) if(nv > 8192)
+    for (int64_t ii = 0; ii < static_cast<int64_t>(nv); ++ii) {
+        size_t v = static_cast<size_t>(ii);
+        if (is_bnd[v]) {
+            mesh.verts[v] = safe_verts[v];
+            exact_v[v] = safe_exact[v];
+            frozen[v] = 1;
+        } else {
+            exact_v[v] = to_exact_hp(mesh.verts[v]);
+        }
+    }
+
+    for (int s = 0; s < 4; ++s) {
+        size_t fl = 0;
+        for (size_t ti = 0; ti < nt; ++ti) {
+            const auto& t = mesh.tris[ti];
+            Vec3d cr = cross(mesh.verts[t[1]] - mesh.verts[t[0]],
+                             mesh.verts[t[2]] - mesh.verts[t[0]]);
+            double a2 = norm(cr);
+            bool bad_t = (a2 < 1e-12) || (dot(cr / a2, fn[ti]) < 0.25) ||
+                         is_collinear_fast(t, mesh.verts, exact_v);
+            if (bad_t) {
+                for (int k = 0; k < 3; ++k) {
+                    uint32_t v = t[k];
+                    if (!frozen[v]) {
+                        mesh.verts[v] = safe_verts[v];
+                        exact_v[v] = safe_exact[v];
+                        frozen[v] = 1;
+                        ++fl;
+                    }
+                }
+            }
+        }
+        if (fl == 0) break;
+    }
+
+    std::vector<uint32_t> active, bad;
+    bool use_all = true;
+    for (int guard = 0; guard < 12; ++guard) {
+        find_colliding_tris_exact(mesh, exact_v, use_all ? nullptr : &active, bad);
+        if (bad.empty()) break;
+        use_all = false;
+        active.clear();
+        bool any_rev = false;
+        for (uint32_t ti : bad) {
+            const auto& t = mesh.tris[ti];
+            for (int k = 0; k < 3; ++k) {
+                uint32_t v = t[k];
+                if (!frozen[v]) {
+                    mesh.verts[v] = safe_verts[v];
+                    exact_v[v] = safe_exact[v];
+                    frozen[v] = 1;
+                    any_rev = true;
+                    for (uint32_t nti : v_tris[v]) active.push_back(nti);
+                }
+            }
+        }
+        if (!any_rev) {
+            mesh.verts = safe_verts;
+            exact_v = safe_exact;
+            break;
+        }
+        std::sort(active.begin(), active.end());
+        active.erase(std::unique(active.begin(), active.end()), active.end());
+    }
+    for (size_t v = 0; v < nv; ++v) {
+        if (frozen[v] && !is_bnd[v]) ++out_rolled_back;
+    }
+}
+
 }  // namespace detail_fair
 
 // Unified Phase 20 Entry Point: FairOD + optional AdaptSubdiv-OD
@@ -1157,6 +1388,15 @@ inline void fair_and_refine_smooth_surface(TriMesh& mesh,
             1, opt.lambda_tan, crease_cos,
             (sp + 1 == opt.subdiv_iters) ? opt.taubin_post_weight : 0.0,
             st.moved_verts, st.rolled_back_verts, st.proj_ms);
+    }
+
+    // Stage 4 (Phase 21): Anisotropic Bilateral Normal-Guided Mesh Fairing on noisy scans (SI=0 guaranteed!)
+    if (opt.bilateral_iters > 0) {
+        detail_fair::bilateral_normal_fair_exact(
+            mesh, exact_v, cur_h, opt.bilateral_iters, opt.bilateral_sigma_n, crease_cos, st.rolled_back_verts);
+        if (opt.flip_passes > 0) {
+            st.flipped_edges += detail_fair::flip_edges_quality_exact(mesh, exact_v, crease_cos, 1);
+        }
     }
 
     st.applied = true;

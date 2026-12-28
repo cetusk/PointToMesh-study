@@ -178,7 +178,7 @@
 <div class="app">
   <aside class="sidebar">
     <div class="brand">
-      <h1>PointToMesh-study <span class="tag">WASM v20</span></h1>
+      <h1>PointToMesh-study <span class="tag">WASM v21</span></h1>
       <p>C++20 厳密位相再構成エンジン＋<code>.las</code>/<code>.bin</code>/RGB 対応＋<code>orient3d_exact</code> 監査器をブラウザ内 WebAssembly で実行</p>
       <div class="brand-links">
         <a class="nav-pill" href="https://github.com/cetusk/PointToMesh-study" target="_blank" rel="noopener">GitHub Repo</a>
@@ -943,7 +943,7 @@
   }
 
   // ---- WebAssembly Worker Bridge ----
-  const worker = new Worker("./worker.js?v=p20");
+  const worker = new Worker("./worker.js?v=p21");
   let workerReady = false;
 
   worker.onmessage = (ev) => {
@@ -983,7 +983,7 @@
     state.busy = true;
     document.getElementById("runBtn").disabled = true;
     document.getElementById("spinMsg").textContent =
-      "Running C++20 Phase 20 WebAssembly (OD-GWN + FairOD) + FixedInt orient3d_exact audit...";
+      "Running C++20 Phase 21 WebAssembly (Wide-QBJP + OD-GWN + BilateralFair-SI0) + orient3d_exact audit...";
     document.getElementById("spinner").classList.add("show");
 
     const payload = {

@@ -1,0 +1,806 @@
+{
+  "arm_02": {
+    "meta": {
+      "method": "HyperManifold-SDF-P28-FocalOHEM+SURE2Scale+N320+FairOD",
+      "total_ms": 182119.7,
+      "nl_ms": 1585.3,
+      "train_ms": 124894.0,
+      "ext_ms": 1968.0,
+      "iso_shift": 0.0,
+      "relief_ms": 1520.4,
+      "relief_rms": 0.00034,
+      "sure_frac": 0.073,
+      "relief_frac": 0.054,
+      "grid_eval_ms": 5498.6,
+      "extract_ms": 48038.4,
+      "sigma_est": 0.00409,
+      "max_alpha": 6.85,
+      "hidden_dim": 320,
+      "res": 320,
+      "tris": 1151024,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 2,
+      "mean_min_ang": 45.09,
+      "sliver_pct": 0.23,
+      "aud_si": 0,
+      "aud_be": 0,
+      "aud_nme": 0,
+      "aud_deg": 0,
+      "aud_chi": 2
+    },
+    "P28": {
+      "overall": {
+        "cd": 2.324,
+        "f1": 98.62,
+        "f1_25": 60.56,
+        "nc": 0.9577,
+        "feat_cd": 2.371,
+        "feat_nc": 0.9083,
+        "smooth_nc": 0.9833,
+        "rec_p95": 4.206,
+        "rec_p99": 5.142,
+        "signed_bias": 0.02,
+        "ang_mean": 13.84,
+        "ang_p90": 26.16
+      },
+      "by_curvature": {
+        "Smooth (0-50%)": {
+          "n": 20000,
+          "abs_mean": 2.292,
+          "abs_p95": 4.205,
+          "abs_p99": 5.143,
+          "signed_bias": 0.0,
+          "ang_mean": 9.17,
+          "ang_p90": 16.29
+        },
+        "Medium (50-75%)": {
+          "n": 10000,
+          "abs_mean": 2.34,
+          "abs_p95": 4.231,
+          "abs_p99": 5.117,
+          "signed_bias": 0.094,
+          "ang_mean": 15.24,
+          "ang_p90": 24.75
+        },
+        "Scales/Fur (75-92%)": {
+          "n": 6800,
+          "abs_mean": 2.362,
+          "abs_p95": 4.172,
+          "abs_p99": 5.166,
+          "signed_bias": 0.028,
+          "ang_mean": 19.88,
+          "ang_p90": 32.43
+        },
+        "Tips/Creases (92-100%)": {
+          "n": 3200,
+          "abs_mean": 2.39,
+          "abs_p95": 4.207,
+          "abs_p99": 5.081,
+          "signed_bias": -0.097,
+          "ang_mean": 25.83,
+          "ang_p90": 46.86
+        }
+      },
+      "by_convexity": {
+        "Convex Ridges/Tips (top25%)": {
+          "n": 6359,
+          "abs_mean": 2.358,
+          "abs_p95": 4.155,
+          "abs_p99": 5.165,
+          "signed_bias": -0.333,
+          "ang_mean": 20.89,
+          "ang_p90": 36.11
+        },
+        "Concave Grooves/Valleys (top25%)": {
+          "n": 3430,
+          "abs_mean": 2.4,
+          "abs_p95": 4.247,
+          "abs_p99": 5.151,
+          "signed_bias": 0.577,
+          "ang_mean": 23.31,
+          "ang_p90": 37.54
+        }
+      },
+      "by_thickness": {
+        "Ultra-Thin (<0.030: Claws/EarRims)": {
+          "n": 2760,
+          "abs_mean": 2.35,
+          "abs_p95": 4.115,
+          "abs_p99": 5.021,
+          "signed_bias": -0.107,
+          "ang_mean": 20.18,
+          "ang_p90": 41.6
+        },
+        "Medium-Thin (0.030-0.065)": {
+          "n": 2943,
+          "abs_mean": 2.33,
+          "abs_p95": 4.158,
+          "abs_p99": 5.139,
+          "signed_bias": 0.046,
+          "ang_mean": 14.89,
+          "ang_p90": 28.17
+        },
+        "Thick Body (>=0.065)": {
+          "n": 34297,
+          "abs_mean": 2.321,
+          "abs_p95": 4.215,
+          "abs_p99": 5.151,
+          "signed_bias": 0.029,
+          "ang_mean": 13.24,
+          "ang_p90": 25.13
+        }
+      }
+    },
+    "Oracle_same_cloud": {
+      "aud": {
+        "verts": 131896,
+        "tris": 263660,
+        "si": 52,
+        "bnd_e": 0,
+        "nme": 8,
+        "nmv": 0,
+        "deg": 6,
+        "chi": 74,
+        "wt": true
+      },
+      "overall": {
+        "cd": 2.275,
+        "nc": 0.9306,
+        "feat_nc": 0.8927,
+        "rec_p95": 4.206,
+        "rec_p99": 5.249,
+        "signed_bias": -0.009,
+        "ang_mean": 18.23,
+        "ang_p90": 33.83
+      },
+      "by_curvature": {
+        "Smooth (0-50%)": {
+          "n": 20000,
+          "abs_mean": 2.255,
+          "abs_p95": 4.185,
+          "abs_p99": 5.267,
+          "signed_bias": -0.024,
+          "ang_mean": 15.38,
+          "ang_p90": 28.39
+        },
+        "Tips/Creases (92-100%)": {
+          "n": 3200,
+          "abs_mean": 2.342,
+          "abs_p95": 4.279,
+          "abs_p99": 5.353,
+          "signed_bias": -0.158,
+          "ang_mean": 26.73,
+          "ang_p90": 48.19
+        }
+      },
+      "by_convexity": {
+        "Concave Grooves/Valleys (top25%)": {
+          "n": 3504,
+          "abs_mean": 2.339,
+          "abs_p95": 4.272,
+          "abs_p99": 5.338,
+          "signed_bias": 0.441,
+          "ang_mean": 23.74,
+          "ang_p90": 41.33
+        }
+      },
+      "by_thickness": {
+        "Ultra-Thin (<0.030: Claws/EarRims)": {
+          "n": 2730,
+          "abs_mean": 2.305,
+          "abs_p95": 4.217,
+          "abs_p99": 5.158,
+          "signed_bias": -0.101,
+          "ang_mean": 23.39,
+          "ang_p90": 43.94
+        }
+      }
+    }
+  },
+  "bunny_02": {
+    "meta": {
+      "method": "HyperManifold-SDF-P28-FocalOHEM+SURE2Scale+N320+FairOD",
+      "total_ms": 209625.4,
+      "nl_ms": 1325.8,
+      "train_ms": 131369.3,
+      "ext_ms": 1817.3,
+      "iso_shift": 0.0,
+      "relief_ms": 1114.0,
+      "relief_rms": 0.00035,
+      "sure_frac": 0.069,
+      "relief_frac": 0.054,
+      "grid_eval_ms": 7686.2,
+      "extract_ms": 67546.9,
+      "sigma_est": 0.00433,
+      "max_alpha": 6.85,
+      "hidden_dim": 320,
+      "res": 320,
+      "tris": 1721932,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 2,
+      "mean_min_ang": 45.41,
+      "sliver_pct": 0.18,
+      "aud_si": 0,
+      "aud_be": 0,
+      "aud_nme": 0,
+      "aud_deg": 0,
+      "aud_chi": 2
+    },
+    "P28": {
+      "overall": {
+        "cd": 2.643,
+        "f1": 95.67,
+        "f1_25": 52.12,
+        "nc": 0.9816,
+        "feat_cd": 2.598,
+        "feat_nc": 0.9641,
+        "smooth_nc": 0.9916,
+        "rec_p95": 4.805,
+        "rec_p99": 5.917,
+        "signed_bias": -0.098,
+        "ang_mean": 8.57,
+        "ang_p90": 15.53
+      },
+      "by_curvature": {
+        "Smooth (0-50%)": {
+          "n": 20000,
+          "abs_mean": 2.552,
+          "abs_p95": 4.767,
+          "abs_p99": 5.914,
+          "signed_bias": -0.114,
+          "ang_mean": 6.48,
+          "ang_p90": 11.37
+        },
+        "Medium (50-75%)": {
+          "n": 10000,
+          "abs_mean": 2.62,
+          "abs_p95": 4.87,
+          "abs_p99": 5.944,
+          "signed_bias": -0.112,
+          "ang_mean": 8.44,
+          "ang_p90": 14.58
+        },
+        "Scales/Fur (75-92%)": {
+          "n": 6800,
+          "abs_mean": 2.589,
+          "abs_p95": 4.836,
+          "abs_p99": 5.902,
+          "signed_bias": -0.051,
+          "ang_mean": 11.06,
+          "ang_p90": 19.55
+        },
+        "Tips/Creases (92-100%)": {
+          "n": 3200,
+          "abs_mean": 2.617,
+          "abs_p95": 4.73,
+          "abs_p99": 5.875,
+          "signed_bias": -0.055,
+          "ang_mean": 16.74,
+          "ang_p90": 31.25
+        }
+      },
+      "by_convexity": {
+        "Convex Ridges/Tips (top25%)": {
+          "n": 5601,
+          "abs_mean": 2.607,
+          "abs_p95": 4.756,
+          "abs_p99": 5.956,
+          "signed_bias": -0.277,
+          "ang_mean": 12.67,
+          "ang_p90": 23.07
+        },
+        "Concave Grooves/Valleys (top25%)": {
+          "n": 4219,
+          "abs_mean": 2.588,
+          "abs_p95": 4.851,
+          "abs_p99": 5.854,
+          "signed_bias": 0.243,
+          "ang_mean": 13.18,
+          "ang_p90": 24.1
+        }
+      },
+      "by_thickness": {
+        "Ultra-Thin (<0.030: Claws/EarRims)": {
+          "n": 419,
+          "abs_mean": 2.509,
+          "abs_p95": 4.302,
+          "abs_p99": 5.391,
+          "signed_bias": -0.249,
+          "ang_mean": 13.3,
+          "ang_p90": 24.13
+        },
+        "Medium-Thin (0.030-0.065)": {
+          "n": 2085,
+          "abs_mean": 2.568,
+          "abs_p95": 4.828,
+          "abs_p99": 5.774,
+          "signed_bias": 0.023,
+          "ang_mean": 9.09,
+          "ang_p90": 16.34
+        },
+        "Thick Body (>=0.065)": {
+          "n": 37496,
+          "abs_mean": 2.582,
+          "abs_p95": 4.806,
+          "abs_p99": 5.938,
+          "signed_bias": -0.103,
+          "ang_mean": 8.49,
+          "ang_p90": 15.41
+        }
+      }
+    },
+    "Oracle_same_cloud": {
+      "aud": {
+        "verts": 47726,
+        "tris": 95444,
+        "si": 2,
+        "bnd_e": 0,
+        "nme": 3,
+        "nmv": 0,
+        "deg": 0,
+        "chi": 7,
+        "wt": true
+      },
+      "overall": {
+        "cd": 2.598,
+        "nc": 0.9709,
+        "feat_nc": 0.9521,
+        "rec_p95": 4.753,
+        "rec_p99": 5.882,
+        "signed_bias": -0.002,
+        "ang_mean": 11.34,
+        "ang_p90": 20.58
+      },
+      "by_curvature": {
+        "Smooth (0-50%)": {
+          "n": 20000,
+          "abs_mean": 2.508,
+          "abs_p95": 4.702,
+          "abs_p99": 5.854,
+          "signed_bias": 0.001,
+          "ang_mean": 9.68,
+          "ang_p90": 17.09
+        },
+        "Tips/Creases (92-100%)": {
+          "n": 3200,
+          "abs_mean": 2.562,
+          "abs_p95": 4.706,
+          "abs_p99": 5.692,
+          "signed_bias": 0.009,
+          "ang_mean": 19.2,
+          "ang_p90": 35.39
+        }
+      },
+      "by_convexity": {
+        "Concave Grooves/Valleys (top25%)": {
+          "n": 4152,
+          "abs_mean": 2.539,
+          "abs_p95": 4.724,
+          "abs_p99": 5.768,
+          "signed_bias": 0.39,
+          "ang_mean": 15.2,
+          "ang_p90": 27.56
+        }
+      },
+      "by_thickness": {
+        "Ultra-Thin (<0.030: Claws/EarRims)": {
+          "n": 446,
+          "abs_mean": 2.453,
+          "abs_p95": 4.615,
+          "abs_p99": 5.528,
+          "signed_bias": -0.231,
+          "ang_mean": 18.27,
+          "ang_p90": 38.0
+        }
+      }
+    }
+  },
+  "arm_05": {
+    "meta": {
+      "method": "HyperManifold-SDF-P28-FocalOHEM+SURE2Scale+N320+FairOD",
+      "total_ms": 181983.2,
+      "nl_ms": 2627.3,
+      "train_ms": 125257.3,
+      "ext_ms": 2004.0,
+      "iso_shift": 0.0,
+      "relief_ms": 1545.2,
+      "relief_rms": 0.00114,
+      "sure_frac": 0.156,
+      "relief_frac": 0.141,
+      "grid_eval_ms": 5501.4,
+      "extract_ms": 46085.1,
+      "sigma_est": 0.0079,
+      "max_alpha": 5.55,
+      "hidden_dim": 320,
+      "res": 320,
+      "tris": 1129908,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": -4,
+      "mean_min_ang": 44.95,
+      "sliver_pct": 0.33,
+      "aud_si": 0,
+      "aud_be": 0,
+      "aud_nme": 0,
+      "aud_deg": 0,
+      "aud_chi": -4
+    },
+    "P28": {
+      "overall": {
+        "cd": 2.736,
+        "f1": 95.91,
+        "f1_25": 46.32,
+        "nc": 0.9238,
+        "feat_cd": 2.925,
+        "feat_nc": 0.8418,
+        "smooth_nc": 0.9647,
+        "rec_p95": 4.8,
+        "rec_p99": 5.872,
+        "signed_bias": -0.322,
+        "ang_mean": 18.78,
+        "ang_p90": 34.69
+      },
+      "by_curvature": {
+        "Smooth (0-50%)": {
+          "n": 20000,
+          "abs_mean": 2.606,
+          "abs_p95": 4.589,
+          "abs_p99": 5.602,
+          "signed_bias": -0.417,
+          "ang_mean": 13.22,
+          "ang_p90": 23.51
+        },
+        "Medium (50-75%)": {
+          "n": 10000,
+          "abs_mean": 2.744,
+          "abs_p95": 4.782,
+          "abs_p99": 5.723,
+          "signed_bias": -0.187,
+          "ang_mean": 19.43,
+          "ang_p90": 31.93
+        },
+        "Scales/Fur (75-92%)": {
+          "n": 6800,
+          "abs_mean": 2.835,
+          "abs_p95": 4.979,
+          "abs_p99": 6.106,
+          "signed_bias": -0.264,
+          "ang_mean": 25.97,
+          "ang_p90": 42.42
+        },
+        "Tips/Creases (92-100%)": {
+          "n": 3200,
+          "abs_mean": 3.116,
+          "abs_p95": 5.609,
+          "abs_p99": 7.207,
+          "signed_bias": -0.273,
+          "ang_mean": 36.25,
+          "ang_p90": 63.35
+        }
+      },
+      "by_convexity": {
+        "Convex Ridges/Tips (top25%)": {
+          "n": 6330,
+          "abs_mean": 3.004,
+          "abs_p95": 5.42,
+          "abs_p99": 6.734,
+          "signed_bias": -0.723,
+          "ang_mean": 28.96,
+          "ang_p90": 50.78
+        },
+        "Concave Grooves/Valleys (top25%)": {
+          "n": 3459,
+          "abs_mean": 2.799,
+          "abs_p95": 4.926,
+          "abs_p99": 5.87,
+          "signed_bias": 0.55,
+          "ang_mean": 29.74,
+          "ang_p90": 48.34
+        }
+      },
+      "by_thickness": {
+        "Ultra-Thin (<0.030: Claws/EarRims)": {
+          "n": 2667,
+          "abs_mean": 3.127,
+          "abs_p95": 5.688,
+          "abs_p99": 7.132,
+          "signed_bias": -0.221,
+          "ang_mean": 32.85,
+          "ang_p90": 63.93
+        },
+        "Medium-Thin (0.030-0.065)": {
+          "n": 3084,
+          "abs_mean": 2.787,
+          "abs_p95": 4.885,
+          "abs_p99": 5.939,
+          "signed_bias": -0.534,
+          "ang_mean": 21.45,
+          "ang_p90": 38.81
+        },
+        "Thick Body (>=0.065)": {
+          "n": 34249,
+          "abs_mean": 2.682,
+          "abs_p95": 4.706,
+          "abs_p99": 5.732,
+          "signed_bias": -0.311,
+          "ang_mean": 17.45,
+          "ang_p90": 31.91
+        }
+      }
+    },
+    "Oracle_same_cloud": {
+      "aud": {
+        "verts": 124148,
+        "tris": 246632,
+        "si": 286,
+        "bnd_e": 0,
+        "nme": 123,
+        "nmv": 0,
+        "deg": 22,
+        "chi": 955,
+        "wt": true
+      },
+      "overall": {
+        "cd": 2.583,
+        "nc": 0.8921,
+        "feat_nc": 0.8359,
+        "rec_p95": 4.512,
+        "rec_p99": 5.466,
+        "signed_bias": 0.224,
+        "ang_mean": 22.74,
+        "ang_p90": 41.93
+      },
+      "by_curvature": {
+        "Smooth (0-50%)": {
+          "n": 20000,
+          "abs_mean": 2.509,
+          "abs_p95": 4.447,
+          "abs_p99": 5.405,
+          "signed_bias": 0.163,
+          "ang_mean": 19.35,
+          "ang_p90": 35.13
+        },
+        "Tips/Creases (92-100%)": {
+          "n": 3200,
+          "abs_mean": 2.788,
+          "abs_p95": 4.849,
+          "abs_p99": 5.865,
+          "signed_bias": 0.254,
+          "ang_mean": 33.8,
+          "ang_p90": 61.04
+        }
+      },
+      "by_convexity": {
+        "Concave Grooves/Valleys (top25%)": {
+          "n": 3504,
+          "abs_mean": 2.735,
+          "abs_p95": 4.658,
+          "abs_p99": 5.65,
+          "signed_bias": 0.814,
+          "ang_mean": 31.09,
+          "ang_p90": 53.26
+        }
+      },
+      "by_thickness": {
+        "Ultra-Thin (<0.030: Claws/EarRims)": {
+          "n": 2730,
+          "abs_mean": 2.785,
+          "abs_p95": 4.809,
+          "abs_p99": 5.957,
+          "signed_bias": 0.608,
+          "ang_mean": 30.61,
+          "ang_p90": 57.8
+        }
+      }
+    }
+  },
+  "bunny_10": {
+    "meta": {
+      "method": "HyperManifold-SDF-P28-FocalOHEM+SURE2Scale+N320+FairOD",
+      "total_ms": 194353.7,
+      "nl_ms": 1778.9,
+      "train_ms": 130187.7,
+      "ext_ms": 1658.6,
+      "iso_shift": 0.001371,
+      "relief_ms": 0.0,
+      "relief_rms": 0.0,
+      "sure_frac": 0.0,
+      "relief_frac": 0.0,
+      "grid_eval_ms": 4246.1,
+      "extract_ms": 57544.9,
+      "sigma_est": 0.01355,
+      "max_alpha": 3.85,
+      "hidden_dim": 320,
+      "res": 320,
+      "tris": 1471264,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 2,
+      "mean_min_ang": 45.41,
+      "sliver_pct": 0.18,
+      "aud_si": 0,
+      "aud_be": 0,
+      "aud_nme": 0,
+      "aud_deg": 0,
+      "aud_chi": 2
+    },
+    "P28": {
+      "overall": {
+        "cd": 3.505,
+        "f1": 84.67,
+        "f1_25": 30.45,
+        "nc": 0.9607,
+        "feat_cd": 4.366,
+        "feat_nc": 0.9164,
+        "smooth_nc": 0.9812,
+        "rec_p95": 6.469,
+        "rec_p99": 8.892,
+        "signed_bias": -0.088,
+        "ang_mean": 13.02,
+        "ang_p90": 24.52
+      },
+      "by_curvature": {
+        "Smooth (0-50%)": {
+          "n": 20000,
+          "abs_mean": 3.11,
+          "abs_p95": 5.42,
+          "abs_p99": 6.844,
+          "signed_bias": 0.001,
+          "ang_mean": 9.55,
+          "ang_p90": 16.57
+        },
+        "Medium (50-75%)": {
+          "n": 10000,
+          "abs_mean": 3.315,
+          "abs_p95": 5.814,
+          "abs_p99": 7.054,
+          "signed_bias": -0.348,
+          "ang_mean": 12.54,
+          "ang_p90": 21.51
+        },
+        "Scales/Fur (75-92%)": {
+          "n": 6800,
+          "abs_mean": 3.862,
+          "abs_p95": 7.064,
+          "abs_p99": 8.626,
+          "signed_bias": 0.237,
+          "ang_mean": 17.32,
+          "ang_p90": 29.42
+        },
+        "Tips/Creases (92-100%)": {
+          "n": 3200,
+          "abs_mean": 5.439,
+          "abs_p95": 9.621,
+          "abs_p99": 12.165,
+          "signed_bias": -0.522,
+          "ang_mean": 27.08,
+          "ang_p90": 45.35
+        }
+      },
+      "by_convexity": {
+        "Convex Ridges/Tips (top25%)": {
+          "n": 5664,
+          "abs_mean": 4.274,
+          "abs_p95": 8.275,
+          "abs_p99": 11.179,
+          "signed_bias": -2.343,
+          "ang_mean": 20.62,
+          "ang_p90": 38.14
+        },
+        "Concave Grooves/Valleys (top25%)": {
+          "n": 4168,
+          "abs_mean": 4.539,
+          "abs_p95": 8.174,
+          "abs_p99": 9.854,
+          "signed_bias": 3.128,
+          "ang_mean": 20.18,
+          "ang_p90": 33.62
+        }
+      },
+      "by_thickness": {
+        "Ultra-Thin (<0.030: Claws/EarRims)": {
+          "n": 482,
+          "abs_mean": 5.738,
+          "abs_p95": 11.154,
+          "abs_p99": 12.523,
+          "signed_bias": -3.458,
+          "ang_mean": 37.82,
+          "ang_p90": 70.93
+        },
+        "Medium-Thin (0.030-0.065)": {
+          "n": 2034,
+          "abs_mean": 4.361,
+          "abs_p95": 9.424,
+          "abs_p99": 14.895,
+          "signed_bias": -0.372,
+          "ang_mean": 20.15,
+          "ang_p90": 39.68
+        },
+        "Thick Body (>=0.065)": {
+          "n": 37484,
+          "abs_mean": 3.398,
+          "abs_p95": 6.253,
+          "abs_p99": 8.244,
+          "signed_bias": -0.029,
+          "ang_mean": 12.31,
+          "ang_p90": 23.01
+        }
+      }
+    },
+    "Oracle_same_cloud": {
+      "aud": {
+        "verts": 49937,
+        "tris": 99202,
+        "si": 116,
+        "bnd_e": 0,
+        "nme": 96,
+        "nmv": 0,
+        "deg": 2,
+        "chi": 432,
+        "wt": true
+      },
+      "overall": {
+        "cd": 3.595,
+        "nc": 0.8727,
+        "feat_nc": 0.8535,
+        "rec_p95": 6.069,
+        "rec_p99": 7.337,
+        "signed_bias": 0.636,
+        "ang_mean": 24.86,
+        "ang_p90": 44.95
+      },
+      "by_curvature": {
+        "Smooth (0-50%)": {
+          "n": 20000,
+          "abs_mean": 3.454,
+          "abs_p95": 6.041,
+          "abs_p99": 7.306,
+          "signed_bias": 0.669,
+          "ang_mean": 23.66,
+          "ang_p90": 42.94
+        },
+        "Tips/Creases (92-100%)": {
+          "n": 3200,
+          "abs_mean": 3.563,
+          "abs_p95": 6.243,
+          "abs_p99": 7.715,
+          "signed_bias": 0.707,
+          "ang_mean": 30.99,
+          "ang_p90": 53.78
+        }
+      },
+      "by_convexity": {
+        "Concave Grooves/Valleys (top25%)": {
+          "n": 4152,
+          "abs_mean": 3.623,
+          "abs_p95": 6.466,
+          "abs_p99": 7.974,
+          "signed_bias": 1.202,
+          "ang_mean": 28.09,
+          "ang_p90": 50.29
+        }
+      },
+      "by_thickness": {
+        "Ultra-Thin (<0.030: Claws/EarRims)": {
+          "n": 446,
+          "abs_mean": 3.479,
+          "abs_p95": 6.007,
+          "abs_p99": 7.713,
+          "signed_bias": 1.082,
+          "ang_mean": 31.18,
+          "ang_p90": 54.39
+        }
+      }
+    }
+  }
+}

@@ -1709,8 +1709,9 @@ __global__ void kernel_qbjp_step_fp32_t(
         return;
     }
 
-    // Scale-adaptive quadratic regularization prevents overfitting wide-k noise clumps!
-    const double reg_q = (K >= 48) ? fmax(0.08, 0.025 * sum_w) : fmax(0.04, 0.012 * sum_w);
+    // Scale-adaptive quadratic regularization prevents overfitting wide-k noise clumps
+    // while keeping curvature fidelity for Phase 22 Hybrid-HQEF Pass-1 seeding!
+    const double reg_q = (K >= 48) ? fmax(0.03, 0.010 * sum_w) : fmax(0.02, 0.008 * sum_w);
     A[0][0] += 1e-6;
     A[1][1] += 1e-4;
     A[2][2] += 1e-4;
@@ -1780,6 +1781,274 @@ __global__ void kernel_qbjp_step_fp32_t(
         }
     }
     out_nrm[idx] = n0f;
+}
+
+// ============================================================================
+// Phase 22: Detail-Preserving High-Noise Surface Recovery on GPU
+//   1. kernel_knn_wide_fp32_t<MAX_K>: Octree k-NN cached once per pass (reused by all stages!)
+//   2. kernel_rg_bnf_init_fp32: Same-sheet coarse guidance normal (dot > 0.25 isolates thin ears!)
+//   3. kernel_rg_bnf_step_fp32: Joint bilateral normal re-sharpening of src_nrm via guidance weights
+//   4. kernel_chord_hqef_fp32: Exact Chord-Midpoint + Cross-Crease Screened 3x3 SPD Hermite QEF
+//      with Cauchy robust outlier rejection and Huber-damped P0 data-fidelity anchor!
+// ============================================================================
+template <int MAX_K>
+__global__ void kernel_knn_wide_fp32_t(
+    int32_t N, int32_t k_nbr,
+    const OctNodeF* __restrict__ nodes,
+    const DevVec3f* __restrict__ points,
+    int32_t* __restrict__ out_knn_id,
+    float* __restrict__ out_knn_d2,
+    float* __restrict__ out_max_d2)
+{
+    int32_t idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= N) return;
+    const DevVec3f q = points[idx];
+    const int K = (k_nbr > MAX_K) ? MAX_K : k_nbr;
+
+    float best_d2[MAX_K];
+    int32_t best_id[MAX_K];
+    int cnt = 0;
+    for (int m = 0; m < K; ++m) { best_d2[m] = 1e30f; best_id[m] = -1; }
+
+    int32_t stack[96];
+    int top = 0;
+    stack[top++] = 0;
+    float worst_d2 = 1e30f;
+
+    while (top > 0) {
+        const OctNodeF nd = nodes[stack[--top]];
+        if (cnt == K && box_dist2_f(q.x, q.y, q.z, nd) >= worst_d2) continue;
+        if (nd.is_leaf) {
+            const int32_t end = nd.start + nd.count;
+            for (int32_t i = nd.start; i < end; ++i) {
+                const DevVec3f p = points[i];
+                float dx = p.x - q.x, dy = p.y - q.y, dz = p.z - q.z;
+                float d2 = dx * dx + dy * dy + dz * dz;
+                if (cnt < K || d2 < worst_d2) {
+                    int pos = (cnt < K) ? cnt++ : (K - 1);
+                    while (pos > 0 && d2 < best_d2[pos - 1]) {
+                        best_d2[pos] = best_d2[pos - 1];
+                        best_id[pos] = best_id[pos - 1];
+                        --pos;
+                    }
+                    best_d2[pos] = d2;
+                    best_id[pos] = i;
+                    if (cnt == K) worst_d2 = best_d2[K - 1];
+                }
+            }
+        } else {
+            int32_t cids[8];
+            float cd2[8];
+            int nc = 0;
+            for (int oct = 0; oct < 8; ++oct) {
+                int32_t cid = nd.child[oct];
+                if (cid < 0) continue;
+                float bd2 = box_dist2_f(q.x, q.y, q.z, nodes[cid]);
+                if (cnt == K && bd2 >= worst_d2) continue;
+                int pos = nc++;
+                while (pos > 0 && bd2 > cd2[pos - 1]) {
+                    cd2[pos] = cd2[pos - 1];
+                    cids[pos] = cids[pos - 1];
+                    --pos;
+                }
+                cd2[pos] = bd2;
+                cids[pos] = cid;
+            }
+            for (int c = 0; c < nc; ++c) stack[top++] = cids[c];
+        }
+    }
+
+    int64_t base = static_cast<int64_t>(idx) * K;
+    for (int m = 0; m < K; ++m) {
+        out_knn_id[base + m] = (m < cnt) ? best_id[m] : -1;
+        out_knn_d2[base + m] = (m < cnt) ? best_d2[m] : 1e30f;
+    }
+    out_max_d2[idx] = (cnt > 0) ? fmaxf(best_d2[cnt - 1], 1e-12f) : 1e-12f;
+}
+
+__global__ void kernel_rg_bnf_init_fp32(
+    int32_t N, int32_t K,
+    const int32_t* __restrict__ knn_id,
+    const float* __restrict__ knn_d2,
+    const float* __restrict__ max_d2_arr,
+    const DevVec3f* __restrict__ src_nrm,
+    DevVec3f* __restrict__ out_guide)
+{
+    int32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    const DevVec3f ni = src_nrm[i];
+    const int64_t base = static_cast<int64_t>(i) * K;
+    const float inv_2s2 = 0.5f / fmaxf(max_d2_arr[i] * 0.35f, 1e-12f);
+
+    float ax = 0.0f, ay = 0.0f, az = 0.0f;
+    for (int m = 0; m < K; ++m) {
+        int32_t j = knn_id[base + m];
+        if (j < 0 || j >= N) break;
+        DevVec3f nj = src_nrm[j];
+        float nd = ni.x * nj.x + ni.y * nj.y + ni.z * nj.z;
+        if (nd < 0.25f) continue;
+        float w = expf(-knn_d2[base + m] * inv_2s2) * nd;
+        ax += nj.x * w; ay += nj.y * w; az += nj.z * w;
+    }
+    float mag = sqrtf(ax * ax + ay * ay + az * az);
+    out_guide[i] = (mag > 1e-7f) ? DevVec3f{ax / mag, ay / mag, az / mag} : ni;
+}
+
+__global__ void kernel_rg_bnf_step_fp32(
+    int32_t N, int32_t K, float inv_ct,
+    const int32_t* __restrict__ knn_id,
+    const float* __restrict__ knn_d2,
+    const float* __restrict__ max_d2_arr,
+    const DevVec3f* __restrict__ pts,
+    const DevVec3f* __restrict__ src_nrm,
+    const DevVec3f* __restrict__ g_in,
+    DevVec3f* __restrict__ g_out)
+{
+    int32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    const DevVec3f pi = pts[i];
+    const DevVec3f gi = g_in[i];
+    const int64_t base = static_cast<int64_t>(i) * K;
+    const float md2 = max_d2_arr[i];
+    const float inv_2s2 = 0.5f / fmaxf(md2 * 0.38f, 1e-12f);
+    const float inv_2h2 = 0.5f / fmaxf(md2 * 0.14f, 1e-12f);
+
+    float ax = 0.0f, ay = 0.0f, az = 0.0f;
+    for (int m = 0; m < K; ++m) {
+        int32_t j = knn_id[base + m];
+        if (j < 0 || j >= N) break;
+        DevVec3f nj_src = src_nrm[j];
+        if (gi.x * nj_src.x + gi.y * nj_src.y + gi.z * nj_src.z < 0.15f) continue;
+        DevVec3f gj = g_in[j];
+        float gd = gi.x * gj.x + gi.y * gj.y + gi.z * gj.z;
+        if (gd < 0.20f) continue;
+        DevVec3f pj = pts[j];
+        float h = (pj.x - pi.x) * gi.x + (pj.y - pi.y) * gi.y + (pj.z - pi.z) * gi.z;
+        float w = expf(-knn_d2[base + m] * inv_2s2 - h * h * inv_2h2 - (1.0f - gd) * inv_ct);
+        ax += nj_src.x * w; ay += nj_src.y * w; az += nj_src.z * w;
+    }
+    float mag = sqrtf(ax * ax + ay * ay + az * az);
+    g_out[i] = (mag > 1e-7f) ? DevVec3f{ax / mag, ay / mag, az / mag} : gi;
+}
+
+__global__ void kernel_chord_hqef_fp32(
+    int32_t N, int32_t K, double lambda0_frac, double inv_cpos,
+    const int32_t* __restrict__ knn_id,
+    const float* __restrict__ knn_d2,
+    const float* __restrict__ max_d2_arr,
+    const DevVec3f* __restrict__ pts,
+    const DevVec3f* __restrict__ anchor_pts,
+    const DevVec3f* __restrict__ nrm,
+    DevVec3f* __restrict__ out_pts)
+{
+    int32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= N) return;
+    const DevVec3f pif = pts[i];
+    const DevVec3f p0f = anchor_pts[i];
+    const DevVec3f nif = nrm[i];
+    const double pix = pif.x, piy = pif.y, piz = pif.z;
+    const double nix = nif.x, niy = nif.y, niz = nif.z;
+    const int64_t base = static_cast<int64_t>(i) * K;
+    const double md2 = fmax(static_cast<double>(max_d2_arr[i]), 1e-12);
+    const double scale = sqrt(md2);
+    const double inv_2s2 = 0.5 / fmax(md2 * 0.40, 1e-12);
+
+    // Pass A: Robust MAD scale of chord-midpoint residuals
+    double r_num = 0.0, w0_sum = 0.0;
+    int valid = 0;
+    for (int m = 0; m < K; ++m) {
+        int32_t j = knn_id[base + m];
+        if (j < 0 || j >= N) break;
+        DevVec3f njf = nrm[j];
+        double nd = nix * njf.x + niy * njf.y + niz * njf.z;
+        if (nd < 0.25) continue;
+        double beta = fmin(fmax((nd - 0.70) / 0.22, 0.0), 1.0);
+        double mx = nix * beta + njf.x, my = niy * beta + njf.y, mz = niz * beta + njf.z;
+        double mm = sqrt(mx * mx + my * my + mz * mz);
+        if (mm < 1e-12) continue;
+        mx /= mm; my /= mm; mz /= mm;
+        DevVec3f pjf = pts[j];
+        double rij = (pjf.x - pix) * mx + (pjf.y - piy) * my + (pjf.z - piz) * mz;
+        double w0 = exp(-static_cast<double>(knn_d2[base + m]) * inv_2s2 - (1.0 - nd) * inv_cpos);
+        r_num += w0 * rij;
+        w0_sum += w0;
+        ++valid;
+    }
+    if (valid < 6 || w0_sum < 1e-12) { out_pts[i] = pif; return; }
+
+    double r_bar = r_num / w0_sum;
+    double mad_num = 0.0;
+    for (int m = 0; m < K; ++m) {
+        int32_t j = knn_id[base + m];
+        if (j < 0 || j >= N) break;
+        DevVec3f njf = nrm[j];
+        double nd = nix * njf.x + niy * njf.y + niz * njf.z;
+        if (nd < 0.25) continue;
+        double beta = fmin(fmax((nd - 0.70) / 0.22, 0.0), 1.0);
+        double mx = nix * beta + njf.x, my = niy * beta + njf.y, mz = niz * beta + njf.z;
+        double mm = sqrt(mx * mx + my * my + mz * mz);
+        if (mm < 1e-12) continue;
+        mx /= mm; my /= mm; mz /= mm;
+        DevVec3f pjf = pts[j];
+        double rij = (pjf.x - pix) * mx + (pjf.y - piy) * my + (pjf.z - piz) * mz;
+        double w0 = exp(-static_cast<double>(knn_d2[base + m]) * inv_2s2 - (1.0 - nd) * inv_cpos);
+        mad_num += w0 * fabs(rij - r_bar);
+    }
+    double sr = fmax(mad_num / w0_sum, 0.06 * scale);
+    double inv_cauchy2 = 1.0 / (2.56 * sr * sr);
+
+    // Pass B: Assemble & solve 3x3 SPD Screened Chord-HQEF
+    double M00 = 0, M01 = 0, M02 = 0, M11 = 0, M12 = 0, M22 = 0;
+    double b0 = 0, b1 = 0, b2 = 0;
+    double W = 0.0;
+    for (int m = 0; m < K; ++m) {
+        int32_t j = knn_id[base + m];
+        if (j < 0 || j >= N) break;
+        DevVec3f njf = nrm[j];
+        double nd = nix * njf.x + niy * njf.y + niz * njf.z;
+        if (nd < 0.25) continue;
+        double beta = fmin(fmax((nd - 0.70) / 0.22, 0.0), 1.0);
+        double mx = nix * beta + njf.x, my = niy * beta + njf.y, mz = niz * beta + njf.z;
+        double mm = sqrt(mx * mx + my * my + mz * mz);
+        if (mm < 1e-12) continue;
+        mx /= mm; my /= mm; mz /= mm;
+        DevVec3f pjf = pts[j];
+        double rij = (pjf.x - pix) * mx + (pjf.y - piy) * my + (pjf.z - piz) * mz;
+        double diff = rij - r_bar;
+        double w_rob = 1.0 / (1.0 + diff * diff * inv_cauchy2);
+        double w = exp(-static_cast<double>(knn_d2[base + m]) * inv_2s2 - (1.0 - nd) * inv_cpos) * w_rob;
+        M00 += w * mx * mx; M01 += w * mx * my; M02 += w * mx * mz;
+        M11 += w * my * my; M12 += w * my * mz; M22 += w * mz * mz;
+        b0 += w * rij * mx; b1 += w * rij * my; b2 += w * rij * mz;
+        W += w;
+    }
+    if (W < 1e-12) { out_pts[i] = pif; return; }
+
+    double d0x = p0f.x - pix, d0y = p0f.y - piy, d0z = p0f.z - piz;
+    double d0n = d0x * nix + d0y * niy + d0z * niz;
+    double w_tether = 1.0 / (1.0 + d0n * d0n * inv_cauchy2);
+    double lam0 = fmax(1e-6, lambda0_frac * W * w_tether);
+    double lam_reg = fmax(lam0, 0.015 * W);
+    M00 += lam_reg; M11 += lam_reg; M22 += lam_reg;
+    b0 += lam0 * d0x; b1 += lam0 * d0y; b2 += lam0 * d0z;
+
+    double c00 = M11 * M22 - M12 * M12;
+    double c01 = -(M01 * M22 - M02 * M12);
+    double c02 = M01 * M12 - M02 * M11;
+    double det = M00 * c00 + M01 * c01 + M02 * c02;
+    if (!isfinite(det) || fabs(det) < 1e-18) { out_pts[i] = pif; return; }
+    double c11 = M00 * M22 - M02 * M02;
+    double c12 = -(M00 * M12 - M01 * M02);
+    double c22 = M00 * M11 - M01 * M01;
+    double inv_det = 1.0 / det;
+    double xx = (c00 * b0 + c01 * b1 + c02 * b2) * inv_det;
+    double xy = (c01 * b0 + c11 * b1 + c12 * b2) * inv_det;
+    double xz = (c02 * b0 + c12 * b1 + c22 * b2) * inv_det;
+    double xm = sqrt(xx * xx + xy * xy + xz * xz);
+    if (!isfinite(xm)) { out_pts[i] = pif; return; }
+    double max_step = 0.65 * scale;
+    if (xm > max_step) { double sc = max_step / xm; xx *= sc; xy *= sc; xz *= sc; }
+    out_pts[i] = {static_cast<float>(pix + xx), static_cast<float>(piy + xy), static_cast<float>(piz + xz)};
 }
 
 }  // namespace
@@ -2662,6 +2931,79 @@ void CudaTreecodeContext::denoise_qbjp_step(int k_nbr,
     std::vector<DevVec3f> h_pts(N);
     CUDA_CHECK(cudaMemcpy(h_pts.data(), d_out_pts.get(), N * sizeof(DevVec3f), cudaMemcpyDeviceToHost));
     CUDA_CHECK(cudaMemcpy(h_nrm.data(), impl->d_nrm_tmp, N * sizeof(DevVec3f), cudaMemcpyDeviceToHost));
+    #pragma omp parallel for schedule(static) if(N > 32768)
+    for (int32_t i = 0; i < N; ++i) {
+        out_pts[i] = {static_cast<double>(h_pts[i].x), static_cast<double>(h_pts[i].y), static_cast<double>(h_pts[i].z)};
+        out_nrm[i] = {static_cast<double>(h_nrm[i].x), static_cast<double>(h_nrm[i].y), static_cast<double>(h_nrm[i].z)};
+    }
+}
+
+void CudaTreecodeContext::denoise_rg_chord_hqef_step(int k_nbr,
+                                                     int rg_iters,
+                                                     double rg_sigma_deg,
+                                                     double lambda0_frac,
+                                                     double cpos_deg,
+                                                     const std::vector<Vec3d>& anchor_pts,
+                                                     const std::vector<Vec3d>& in_nrm,
+                                                     std::vector<Vec3d>& out_pts,
+                                                     std::vector<Vec3d>& out_nrm,
+                                                     double* out_ms) {
+    const int32_t N = impl->P;
+    out_pts.resize(N);
+    out_nrm.resize(N);
+    if (N == 0) { if (out_ms) *out_ms = 0.0; return; }
+    const int K = std::min(std::max(k_nbr, 10), 64);
+
+    std::vector<DevVec3f> h_nrm(N), h_anc(N);
+    const bool has_anc = (static_cast<int32_t>(anchor_pts.size()) == N);
+    #pragma omp parallel for schedule(static) if(N > 32768)
+    for (int32_t i = 0; i < N; ++i) {
+        h_nrm[i] = {static_cast<float>(in_nrm[i].x), static_cast<float>(in_nrm[i].y), static_cast<float>(in_nrm[i].z)};
+        if (has_anc) {
+            h_anc[i] = {static_cast<float>(anchor_pts[i].x), static_cast<float>(anchor_pts[i].y), static_cast<float>(anchor_pts[i].z)};
+        }
+    }
+    CUDA_CHECK(cudaMemcpy(impl->d_nrm, h_nrm.data(), N * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+    CudaBuf<int32_t> d_knn(static_cast<size_t>(N) * K);
+    CudaBuf<float> d_d2(static_cast<size_t>(N) * K);
+    CudaBuf<float> d_maxd2(static_cast<size_t>(N));
+    CudaBuf<DevVec3f> d_g0(N), d_g1(N), d_out_pts(N), d_anc(N);
+    if (has_anc) {
+        CUDA_CHECK(cudaMemcpy(d_anc.get(), h_anc.data(), N * sizeof(DevVec3f), cudaMemcpyHostToDevice));
+    } else {
+        CUDA_CHECK(cudaMemcpy(d_anc.get(), impl->d_pts, N * sizeof(DevVec3f), cudaMemcpyDeviceToDevice));
+    }
+
+    const int block = 128;
+    const int grid = (N + block - 1) / block;
+    const float c_theta = static_cast<float>(std::max(1.0 - std::cos(rg_sigma_deg * 3.14159265358979323846 / 180.0), 1e-4));
+    const float inv_ct = 1.0f / c_theta;
+    const double inv_cpos = 1.0 / std::max(1.0 - std::cos(cpos_deg * 3.14159265358979323846 / 180.0), 1e-4);
+
+    auto t0 = std::chrono::steady_clock::now();
+    if (K <= 32) {
+        kernel_knn_wide_fp32_t<32><<<grid, block>>>(N, K, impl->d_nodes, impl->d_pts, d_knn.get(), d_d2.get(), d_maxd2.get());
+    } else {
+        kernel_knn_wide_fp32_t<64><<<grid, block>>>(N, K, impl->d_nodes, impl->d_pts, d_knn.get(), d_d2.get(), d_maxd2.get());
+    }
+    kernel_rg_bnf_init_fp32<<<grid, block>>>(N, K, d_knn.get(), d_d2.get(), d_maxd2.get(), impl->d_nrm, d_g0.get());
+    DevVec3f* g_cur = d_g0.get();
+    DevVec3f* g_nxt = d_g1.get();
+    for (int it = 0; it < rg_iters; ++it) {
+        kernel_rg_bnf_step_fp32<<<grid, block>>>(N, K, inv_ct, d_knn.get(), d_d2.get(), d_maxd2.get(),
+                                                 impl->d_pts, impl->d_nrm, g_cur, g_nxt);
+        std::swap(g_cur, g_nxt);
+    }
+    kernel_chord_hqef_fp32<<<grid, block>>>(N, K, lambda0_frac, inv_cpos,
+                                            d_knn.get(), d_d2.get(), d_maxd2.get(),
+                                            impl->d_pts, d_anc.get(), g_cur, d_out_pts.get());
+    CUDA_CHECK(cudaDeviceSynchronize());
+    auto t1 = std::chrono::steady_clock::now();
+    if (out_ms) *out_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+    std::vector<DevVec3f> h_pts(N);
+    CUDA_CHECK(cudaMemcpy(h_pts.data(), d_out_pts.get(), N * sizeof(DevVec3f), cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(h_nrm.data(), g_cur, N * sizeof(DevVec3f), cudaMemcpyDeviceToHost));
     #pragma omp parallel for schedule(static) if(N > 32768)
     for (int32_t i = 0; i < N; ++i) {
         out_pts[i] = {static_cast<double>(h_pts[i].x), static_cast<double>(h_pts[i].y), static_cast<double>(h_pts[i].z)};

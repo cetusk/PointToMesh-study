@@ -139,6 +139,7 @@ struct RunnerOptions {
     bool use_brep = true;
     bool use_jet = true;
     bool use_qbjp = true;
+    bool use_legacy_qbjp = false;  // Phase 22: false = RG-BNF + Chord-HQEF (default); true = Phase 21 Wide-QBJP
     bool use_jet_subdiv = true;
     bool use_hybrid_crease = false;
     bool use_hybrid = false;
@@ -538,60 +539,187 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         }
     }
 
-    // Phase 14 + Phase 21: Multi-Scale Wide-Radius QBJP Denoising (Cauchy IRLS + Tangential De-Clumping)
+    // Phase 22: Detail-Preserving High-Noise Surface Recovery (RG-BNF + Chord-HQEF)
+    //   (--legacy-qbjp restores Phase 21 Wide-QBJP for reproducible A/B comparison)
     double disk_alpha_eff = opt.disk_alpha;
     if (noise_adapted && opt.use_qbjp && !opt.cad_mode) {
         out_st.noise_ratio = p2m::estimate_normal_noise_ratio(
             tree, nrm, have_cpu_knn ? &gpu_knn_idx : nullptr, have_cpu_knn ? 14 : 0);
         if (out_st.noise_ratio > 0.16 && pts.size() <= 120000) {
-            std::vector<p2m::Vec3d> denoised_pts;
             const bool heavy_noise = (out_st.noise_ratio > 0.50);
+            if (opt.use_legacy_qbjp) {
+                std::vector<p2m::Vec3d> denoised_pts;
 #ifdef P2M_HAS_CUDA
-            if (use_ctx) {
-                // Phase 21: Coarse-to-fine Wide-QBJP on GPU (k=72..48 on 1% noise -> >3.5*sigma span!)
-                std::vector<int> qk_sched = heavy_noise ? std::vector<int>{72, 64, 56, 48}
-                                                        : std::vector<int>{44, 40, 36};
+                if (use_ctx) {
+                    std::vector<int> qk_sched = heavy_noise ? std::vector<int>{72, 64, 56, 48}
+                                                            : std::vector<int>{44, 40, 36};
+                    std::vector<p2m::Vec3d> cur_nrm = nrm;
+                    std::vector<p2m::Vec3d> next_pts, next_nrm;
+                    for (size_t qp = 0; qp < qk_sched.size(); ++qp) {
+                        gpu_ctx.denoise_qbjp_step(qk_sched[qp], cur_nrm, next_pts, next_nrm, nullptr);
+                        p2m::MortonTreecode dtree;
+                        dtree.build(next_pts, 16, 12);
+                        std::vector<p2m::Vec3d> dnrm(next_pts.size());
+                        for (size_t i = 0; i < next_pts.size(); ++i) dnrm[i] = next_nrm[dtree.orig_indices[i]];
+                        tree = std::move(dtree);
+                        cur_nrm = std::move(dnrm);
+                        gpu_ctx.upload_geometry(tree);
+                    }
+                    nrm = std::move(cur_nrm);
+                    std::vector<p2m::Vec3d> dummy_n;
+                    std::vector<double> dummy_p;
+                    gpu_ctx.compute_knn_pca_area(tree, 14, 1.05, dummy_n, dummy_p, gpu_knn_idx, nullptr);
+                } else
+#endif
+                {
+                    const int qpasses = heavy_noise ? 3 : 2;
+                    const int qk = heavy_noise ? 48 : 32;
+                    p2m::denoise_points_quadric_bilateral(tree, nrm, denoised_pts, qpasses, qk);
+                    p2m::MortonTreecode dtree;
+                    dtree.build(denoised_pts, 16, 12);
+                    std::vector<p2m::Vec3d> dnrm(denoised_pts.size());
+                    for (size_t i = 0; i < denoised_pts.size(); ++i) dnrm[i] = nrm[dtree.orig_indices[i]];
+                    tree = std::move(dtree);
+                    nrm = std::move(dnrm);
+                    tree.estimate_areas_and_eps(8, 1.05);
+                }
+#ifdef P2M_HAS_CUDA
+                if (use_ctx && have_gpu_pca) {
+                    gpu_ctx.bilateral_filter_normals_gpu(nrm, heavy_noise ? 3 : 2, heavy_noise ? 28.0 : 20.0, nullptr);
+                } else
+#endif
+                {
+                    p2m::bilateral_filter_normals(tree, nrm, heavy_noise ? 2 : 1, 16, heavy_noise ? 26.0 : 18.0,
+                                                  have_gpu_pca ? &gpu_knn_idx : nullptr,
+                                                  have_gpu_pca ? 14 : 0);
+                }
+                disk_alpha_eff = std::clamp(opt.disk_alpha + 3.2 * (out_st.noise_ratio - 0.14), opt.disk_alpha, 3.6);
+            } else {
+                // Phase 22 Final (Hybrid-HQEF):
+                //   - Heavy noise (>0.50, e.g. 1.0%): 1 pass Cauchy-QBJP seed (k=60, immune to raw normal waves!)
+                //     -> 8-iter unlocked DWG thin-ear healing -> 2 passes P0-anchored RG-BNF + Chord-HQEF
+                //     (recovers eye/cheek/ear/haunch details from P0 with ZERO curvature shrinkage!)
+                //   - Moderate noise (0.16..0.50, e.g. 0.5%): Direct 2-pass P0-anchored RG-BNF + Chord-HQEF
+                //     with 6-iter unlocked DWG thin-finger/ear healing between passes!
+                std::vector<p2m::Vec3d> anchor_pts = tree.points;  // Permanent P0 data-fidelity tether!
                 std::vector<p2m::Vec3d> cur_nrm = nrm;
                 std::vector<p2m::Vec3d> next_pts, next_nrm;
-                for (size_t qp = 0; qp < qk_sched.size(); ++qp) {
-                    gpu_ctx.denoise_qbjp_step(qk_sched[qp], cur_nrm, next_pts, next_nrm, nullptr);
+
+                if (heavy_noise) {
+                    // Stage 1: Cauchy-QBJP base seed (collapses 1% noise haze without integrating noisy normal waves!)
+#ifdef P2M_HAS_CUDA
+                    if (use_ctx) {
+                        gpu_ctx.denoise_qbjp_step(60, cur_nrm, next_pts, next_nrm, nullptr);
+                    } else
+#endif
+                    {
+                        next_nrm = cur_nrm;
+                        p2m::denoise_points_quadric_bilateral(tree, next_nrm, next_pts, 1, 48);
+                    }
                     p2m::MortonTreecode dtree;
                     dtree.build(next_pts, 16, 12);
-                    std::vector<p2m::Vec3d> dnrm(next_pts.size());
-                    for (size_t i = 0; i < next_pts.size(); ++i) dnrm[i] = next_nrm[dtree.orig_indices[i]];
+                    std::vector<p2m::Vec3d> dnrm(next_pts.size()), danc(next_pts.size());
+                    for (size_t i = 0; i < next_pts.size(); ++i) {
+                        uint32_t oi = dtree.orig_indices[i];
+                        dnrm[i] = next_nrm[oi];
+                        danc[i] = anchor_pts[oi];
+                    }
                     tree = std::move(dtree);
                     cur_nrm = std::move(dnrm);
-                    gpu_ctx.upload_geometry(tree);
+                    anchor_pts = std::move(danc);
+                    tree.estimate_areas_and_eps(8, 1.05);
+#ifdef P2M_HAS_CUDA
+                    if (use_ctx) {
+                        gpu_ctx.upload_geometry(tree);
+                        gpu_ctx.run_dwg_jacobi(tree, cur_nrm, 8, 0.5, 0.18, nullptr);
+                    } else
+#endif
+                    {
+                        p2m::run_dwg_jacobi_cpu(tree, cur_nrm, 5, 0.5, 0.18, false, 0.0);
+                    }
+                }
+
+                struct P22Pass {
+                    int k; int rg_it; double rg_deg; double lam0; double cpos_deg;
+                    int pca_refresh_k; double pca_blend; int heal_dwg_iters; double heal_dwg_damp;
+                };
+                std::vector<P22Pass> sched = heavy_noise
+                    ? std::vector<P22Pass>{
+                        {48, 4, 21.0, 0.025, 38.0, 0,  0.00, 0, 0.00},
+                        {34, 4, 17.0, 0.045, 34.0, 26, 0.30, 0, 0.00}
+                      }
+                    : std::vector<P22Pass>{
+                        {36, 4, 18.0, 0.060, 36.0, 0,  0.00, 0, 0.00},
+                        {24, 4, 15.0, 0.100, 32.0, 18, 0.42, 6, 0.22}
+                      };
+
+                for (size_t sp = 0; sp < sched.size(); ++sp) {
+                    const auto& ps = sched[sp];
+                    if (ps.heal_dwg_iters > 0) {
+                        tree.estimate_areas_and_eps(8, 1.05);
+#ifdef P2M_HAS_CUDA
+                        if (use_ctx) {
+                            gpu_ctx.upload_geometry(tree);
+                            gpu_ctx.run_dwg_jacobi(tree, cur_nrm, ps.heal_dwg_iters, 0.5, ps.heal_dwg_damp, nullptr);
+                        } else
+#endif
+                        {
+                            p2m::run_dwg_jacobi_cpu(tree, cur_nrm, std::min(ps.heal_dwg_iters, 5), 0.5, ps.heal_dwg_damp, false, 0.0);
+                        }
+                    }
+                    if (ps.pca_refresh_k > 0) {
+                        p2m::refresh_pca_normals_aligned_cpu(tree, ps.pca_refresh_k, ps.pca_blend, cur_nrm);
+                    }
+#ifdef P2M_HAS_CUDA
+                    if (use_ctx) {
+                        gpu_ctx.denoise_rg_chord_hqef_step(
+                            ps.k, ps.rg_it, ps.rg_deg, ps.lam0, ps.cpos_deg,
+                            anchor_pts, cur_nrm, next_pts, next_nrm, nullptr);
+                    } else
+#endif
+                    {
+                        p2m::rg_bilateral_filter_normals_cpu(tree, cur_nrm, next_nrm, ps.k, ps.rg_it, ps.rg_deg);
+                        p2m::denoise_chord_hqef_step_cpu(tree, anchor_pts, next_nrm, ps.k, ps.lam0, ps.cpos_deg, next_pts);
+                    }
+                    p2m::MortonTreecode dtree;
+                    dtree.build(next_pts, 16, 12);
+                    std::vector<p2m::Vec3d> dnrm(next_pts.size()), danc(next_pts.size());
+                    for (size_t i = 0; i < next_pts.size(); ++i) {
+                        uint32_t oi = dtree.orig_indices[i];
+                        dnrm[i] = next_nrm[oi];
+                        danc[i] = anchor_pts[oi];
+                    }
+                    tree = std::move(dtree);
+                    cur_nrm = std::move(dnrm);
+                    anchor_pts = std::move(danc);
+#ifdef P2M_HAS_CUDA
+                    if (use_ctx) gpu_ctx.upload_geometry(tree);
+#endif
                 }
                 nrm = std::move(cur_nrm);
-                std::vector<p2m::Vec3d> dummy_n;
-                std::vector<double> dummy_p;
-                gpu_ctx.compute_knn_pca_area(tree, 14, 1.05, dummy_n, dummy_p, gpu_knn_idx, nullptr);
-            } else
-#endif
-            {
-                const int qpasses = heavy_noise ? 3 : 2;
-                const int qk = heavy_noise ? 48 : 32;
-                p2m::denoise_points_quadric_bilateral(tree, nrm, denoised_pts, qpasses, qk);
-                p2m::MortonTreecode dtree;
-                dtree.build(denoised_pts, 16, 12);
-                std::vector<p2m::Vec3d> dnrm(denoised_pts.size());
-                for (size_t i = 0; i < denoised_pts.size(); ++i) dnrm[i] = nrm[dtree.orig_indices[i]];
-                tree = std::move(dtree);
-                nrm = std::move(dnrm);
-                tree.estimate_areas_and_eps(8, 1.05);
-            }
 #ifdef P2M_HAS_CUDA
-            if (use_ctx && have_gpu_pca) {
-                gpu_ctx.bilateral_filter_normals_gpu(nrm, heavy_noise ? 3 : 2, heavy_noise ? 28.0 : 20.0, nullptr);
-            } else
+                if (use_ctx) {
+                    std::vector<p2m::Vec3d> dummy_n;
+                    std::vector<double> dummy_p;
+                    gpu_ctx.compute_knn_pca_area(tree, 14, 1.05, dummy_n, dummy_p, gpu_knn_idx, nullptr);
+                    have_cpu_knn = true;
+                    gpu_ctx.bilateral_filter_normals_gpu(nrm, heavy_noise ? 2 : 1, heavy_noise ? 22.0 : 16.0, nullptr);
+                } else
 #endif
-            {
-                p2m::bilateral_filter_normals(tree, nrm, heavy_noise ? 2 : 1, 16, heavy_noise ? 26.0 : 18.0,
-                                              have_gpu_pca ? &gpu_knn_idx : nullptr,
-                                              have_gpu_pca ? 14 : 0);
+                {
+                    tree.estimate_areas_and_eps(8, 1.05);
+                    p2m::bilateral_filter_normals(tree, nrm, heavy_noise ? 2 : 1, 16, heavy_noise ? 20.0 : 15.0,
+                                                  nullptr, 0);
+                }
+                // Post-denoise residual-adaptive disk radius: crisp details without pancake blur,
+                // while sealing thin 1% noisy ear rims!
+                double post_nr = p2m::estimate_normal_noise_ratio(
+                    tree, nrm, have_cpu_knn ? &gpu_knn_idx : nullptr, have_cpu_knn ? 14 : 0);
+                double min_alpha = heavy_noise ? std::max(opt.disk_alpha, 2.45) : opt.disk_alpha;
+                disk_alpha_eff = std::clamp(
+                    min_alpha + 1.5 * std::max(0.0, post_nr - 0.06),
+                    min_alpha, heavy_noise ? 2.85 : 2.25);
             }
-            disk_alpha_eff = std::clamp(opt.disk_alpha + 3.2 * (out_st.noise_ratio - 0.14), opt.disk_alpha, 3.6);
             out_st.used_qbjp = true;
         }
     }
@@ -1283,12 +1411,20 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         fopt.subdiv_iters = (mesh.tris.size() > 350000) ? 0 : opt.subdiv_iters;
         fopt.taubin_post_weight = 0.0;
         if (out_st.used_qbjp) {
-            // Phase 21: Anisotropic Bilateral Normal-Guided Mesh Fairing removes multi-edge noisy lumps
-            // without volume shrinkage while strictly preserving SI=0 / NME=0 / Deg=0!
             const bool heavy_n = (out_st.noise_ratio > 0.50);
-            fopt.bilateral_iters = heavy_n ? 12 : 6;
-            fopt.bilateral_sigma_n = heavy_n ? 0.52 : 0.38;
-            fopt.subdiv_iters = 0;  // Never subdivide noisy residual lumps!
+            if (opt.use_legacy_qbjp) {
+                // Phase 21 legacy settings (for reproducible A/B comparison)
+                fopt.bilateral_iters = heavy_n ? 12 : 6;
+                fopt.bilateral_sigma_n = heavy_n ? 0.52 : 0.38;
+                fopt.bilateral_anchor_w = 0.0;
+            } else {
+                // Phase 22 Final: Guided Data-Anchored Bilateral Fairing (SI=0 guaranteed!)
+                // Smooth on flat/curved patches while preserving eyes, cheeks, ears & muscle ridges!
+                fopt.bilateral_iters = heavy_n ? 9 : 6;
+                fopt.bilateral_sigma_n = heavy_n ? 0.36 : 0.26;
+                fopt.bilateral_anchor_w = heavy_n ? 0.05 : 0.10;
+            }
+            fopt.subdiv_iters = 0;
         }
         p2m::fair_and_refine_smooth_surface(mesh, fair_h, eval_fn, proj_fn, fopt, &out_st.fair_stats);
     }
@@ -1348,6 +1484,7 @@ static int run_one_cli(int argc, char** argv) {
             else if (a == "--jet") opt.use_jet = true;
             else if (a == "--no-jet") opt.use_jet = false;
             else if (a == "--no-qbjp") opt.use_qbjp = false;
+            else if (a == "--legacy-qbjp") opt.use_legacy_qbjp = true;
             else if (a == "--no-jet-subdiv") opt.use_jet_subdiv = false;
             else if (a == "--hybrid-crease") opt.use_hybrid_crease = true;
             else if (a == "--no-hybrid-crease") opt.use_hybrid_crease = false;

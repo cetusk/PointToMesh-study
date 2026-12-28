@@ -39,8 +39,9 @@ struct SmoothFairingOptions {
     double lambda_tan = 0.65;        // Tangential centroid relaxation factor
     double crease_deg = 34.0;        // Dihedral angle above which sharp creases are preserved
     double taubin_post_weight = 0.0; // Extra gentle volume-preserving smooth blend on noisy scans (0..0.35)
-    int bilateral_iters = 0;         // Phase 21: Anisotropic Bilateral Normal-Guided Mesh Fairing passes (noisy scans!)
-    double bilateral_sigma_n = 0.45; // Normal-range sigma for bilateral face-normal filter
+    int bilateral_iters = 0;         // Phase 21/22: Rolling-Guidance Bilateral Normal Mesh Fairing passes
+    double bilateral_sigma_n = 0.28; // Tight normal-range sigma (preserves features > 12-16 deg!)
+    double bilateral_anchor_w = 0.10;// Phase 22: Data-fidelity anchor weight preventing detail melt
     double subdiv_curv_deg = 13.0;   // Vertex normal angle threshold for adaptive edge split
     double subdiv_resid_frac = 0.015;// |f(midpoint)| threshold for adaptive edge split
     double max_split_frac = 0.45;    // Cap fraction of edges split per adaptive pass
@@ -1106,6 +1107,7 @@ inline void bilateral_normal_fair_exact(TriMesh& mesh,
                                         double cell_h,
                                         int nrm_iters,
                                         double sigma_n,
+                                        double anchor_w,
                                         double crease_cos,
                                         size_t& out_rolled_back) {
     const size_t nv = mesh.verts.size();
@@ -1160,45 +1162,77 @@ inline void bilateral_normal_fair_exact(TriMesh& mesh,
     }
 
     const double mean_e = sum_edge / std::max(1.0, 3.0 * static_cast<double>(nt));
-    const double sigma_s = 2.2 * mean_e;
+    const double sigma_s = 1.95 * mean_e;
     const double inv_2ss2 = 0.5 / std::max(sigma_s * sigma_s, 1e-12);
     const double inv_2sn2 = 0.5 / std::max(sigma_n * sigma_n, 1e-6);
 
-    // 1. Iterative Bilateral Face-Normal Filtering (expand over 1-ring vertex-sharing faces for strong lump removal)
-    std::vector<Vec3d> fn = tn;
+    // 1. Phase 22 Guided Anisotropic Bilateral Face-Normal Filtering (zero raw-noise re-injection!):
+    //    Step 1a: 2-pass coarse guidance normal g_fn melts small-scale lumps in the guidance field
+    //    Step 1b: Iterative bilateral normal filtering with tight sigma_n stops diffusion cleanly
+    //             across real anatomical features (> 14-20 deg) while flattening smooth-patch noise!
+    std::vector<Vec3d> g_fn = tn;
     std::vector<Vec3d> fn_next(nt);
-    for (int it = 0; it < nrm_iters; ++it) {
+    const double guide_sn = std::max(sigma_n * 1.40, 0.38);
+    const double inv_2gsn2 = 0.5 / (guide_sn * guide_sn);
+    for (int git = 0; git < 2; ++git) {
         #pragma omp parallel for schedule(static) if(nt > 8192)
         for (int64_t ti64 = 0; ti64 < static_cast<int64_t>(nt); ++ti64) {
             uint32_t ti = static_cast<uint32_t>(ti64);
-            const Vec3d ni = fn[ti];
+            const Vec3d ni = g_fn[ti];
             const Vec3d ci = tri_cen[ti];
             Vec3d acc = ni * (tri_area[ti] + 1e-12);
             const auto& t = mesh.tris[ti];
-            // Gather 1-ring vertex-adjacent faces (covers ~12 neighbor triangles around ti!)
             for (int k = 0; k < 3; ++k) {
                 for (uint32_t tj : v_tris[t[k]]) {
                     if (tj == ti) continue;
-                    const Vec3d nj = fn[tj];
+                    const Vec3d nj = g_fn[tj];
                     Vec3d dn = ni - nj;
                     Vec3d dc = ci - tri_cen[tj];
                     double w = (tri_area[tj] + 1e-12) *
                                std::exp(-dot(dc, dc) * inv_2ss2) *
-                               std::exp(-dot(dn, dn) * inv_2sn2);
+                               std::exp(-dot(dn, dn) * inv_2gsn2);
                     acc = acc + nj * w;
                 }
             }
             double m = norm(acc);
             fn_next[ti] = (m > 1e-15) ? (acc / m) : ni;
         }
+        g_fn.swap(fn_next);
+    }
+
+    std::vector<Vec3d> fn = g_fn;
+    for (int it = 0; it < nrm_iters; ++it) {
+        #pragma omp parallel for schedule(static) if(nt > 8192)
+        for (int64_t ti64 = 0; ti64 < static_cast<int64_t>(nt); ++ti64) {
+            uint32_t ti = static_cast<uint32_t>(ti64);
+            const Vec3d gi = fn[ti];
+            const Vec3d ci = tri_cen[ti];
+            Vec3d acc = gi * (tri_area[ti] + 1e-12);
+            const auto& t = mesh.tris[ti];
+            for (int k = 0; k < 3; ++k) {
+                for (uint32_t tj : v_tris[t[k]]) {
+                    if (tj == ti) continue;
+                    const Vec3d gj = fn[tj];
+                    Vec3d dg = gi - gj;
+                    Vec3d dc = ci - tri_cen[tj];
+                    double w = (tri_area[tj] + 1e-12) *
+                               std::exp(-dot(dc, dc) * inv_2ss2) *
+                               std::exp(-dot(dg, dg) * inv_2sn2);
+                    acc = acc + gj * w;
+                }
+            }
+            double m = norm(acc);
+            fn_next[ti] = (m > 1e-15) ? (acc / m) : gi;
+        }
         fn.swap(fn_next);
     }
 
-    // 2. Volume-Preserving Sun-Rosin Vertex Alignment to Filtered Face Normals
+    // 2. Data-Anchored Volume-Preserving Sun-Rosin Vertex Alignment to Filtered Face Normals
     const std::vector<Vec3d> safe_verts = mesh.verts;
     const std::vector<HPointD> safe_exact = exact_v;
-    const int v_iters = std::min(14, std::max(6, nrm_iters));
-    const double max_total_shift = 1.65 * cell_h;
+    const int v_iters = std::min(10, std::max(5, nrm_iters));
+    const double max_total_shift = 1.05 * cell_h;
+    const double aw = std::clamp(anchor_w, 0.0, 0.35);
     std::vector<Vec3d> v_next(nv);
 
     for (int vit = 0; vit < v_iters; ++vit) {
@@ -1237,11 +1271,13 @@ inline void bilateral_normal_fair_exact(TriMesh& mesh,
             }
             if (wsum > 1e-15) {
                 Vec3d dn = disp_n / wsum;
-                // Gentle tangential regularization keeps triangles equilateral during fairing
+                // Gentle tangential regularization + data-fidelity anchor keeps detail crisp!
                 Vec3d nv_u = normalize(n_acc);
                 Vec3d dc = (cen_acc / wsum) - pv;
                 Vec3d d_tan = dc - nv_u * dot(dc, nv_u);
-                Vec3d cand = pv + dn * 0.72 + d_tan * 0.14;
+                Vec3d d_anc = safe_verts[v] - pv;
+                Vec3d d_anc_n = nv_u * dot(d_anc, nv_u);
+                Vec3d cand = pv + dn * 0.65 + d_anc_n * aw + d_tan * 0.12;
                 Vec3d tot = cand - safe_verts[v];
                 double tm = norm(tot);
                 if (tm > max_total_shift) cand = safe_verts[v] + tot * (max_total_shift / tm);
@@ -1390,10 +1426,11 @@ inline void fair_and_refine_smooth_surface(TriMesh& mesh,
             st.moved_verts, st.rolled_back_verts, st.proj_ms);
     }
 
-    // Stage 4 (Phase 21): Anisotropic Bilateral Normal-Guided Mesh Fairing on noisy scans (SI=0 guaranteed!)
+    // Stage 4 (Phase 22): Rolling-Guidance Data-Anchored Bilateral Mesh Fairing on noisy scans (SI=0 guaranteed!)
     if (opt.bilateral_iters > 0) {
         detail_fair::bilateral_normal_fair_exact(
-            mesh, exact_v, cur_h, opt.bilateral_iters, opt.bilateral_sigma_n, crease_cos, st.rolled_back_verts);
+            mesh, exact_v, cur_h, opt.bilateral_iters, opt.bilateral_sigma_n, opt.bilateral_anchor_w,
+            crease_cos, st.rolled_back_verts);
         if (opt.flip_passes > 0) {
             st.flipped_edges += detail_fair::flip_edges_quality_exact(mesh, exact_v, crease_cos, 1);
         }

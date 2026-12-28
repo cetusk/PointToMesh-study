@@ -1425,8 +1425,9 @@ inline void denoise_points_quadric_bilateral(const MortonTreecode& tree,
                     next_nrm[i] = n0;
                     continue;
                 }
-                // Scale-adaptive regularization on quadratic terms prevents overfitting wide-k noise clumps!
-                const double reg_q = (k_nbr >= 44) ? std::max(0.08, 0.025 * sum_w) : std::max(0.04, 0.012 * sum_w);
+                // Scale-adaptive regularization on quadratic terms prevents overfitting wide-k noise clumps
+                // while keeping moderate curvature fidelity for Phase 22 Hybrid-HQEF Pass-1 seeding!
+                const double reg_q = (k_nbr >= 44) ? std::max(0.03, 0.010 * sum_w) : std::max(0.02, 0.008 * sum_w);
                 A[0][0] += 1e-6;
                 A[1][1] += 1e-4;
                 A[2][2] += 1e-4;
@@ -1486,6 +1487,272 @@ inline void denoise_points_quadric_bilateral(const MortonTreecode& tree,
         normals.swap(next_nrm);
     }
     out_pts = std::move(cur_pts);
+}
+
+// ============================================================================
+// Phase 22: Detail-Preserving High-Noise Surface Recovery (RG-BNF + Chord-HQEF)
+//   1. Rolling-Guidance Bilateral Normal Filter (RG-BNF):
+//      - Same-sheet coarse guidance normal (dot > 0.25 prevents front/back ear mixing)
+//      - Iterative joint bilateral re-sharpening of source normals using guidance weights
+//        -> removes noise blobs while re-sharpening creases, eye sockets, ear rims & muscles!
+//   2. Exact Chord-Midpoint + Cross-Crease Screened 3x3 Hermite QEF (Chord-HQEF):
+//      - Uses curvature-canceling midpoint normal m_ij = normalize(beta*n_i + n_j):
+//        exact ZERO shrinkage on spheres/cylinders/ears/bumps & ZERO filling of cavities,
+//        smoothly transitioning to tangent-plane QEF (m_ij = n_j) across sharp creases!
+//      - Cauchy robust weighting + Huber-damped P0 data-fidelity anchor prevents drift/CD loss!
+// ============================================================================
+inline void rg_bilateral_filter_normals_cpu(const MortonTreecode& tree,
+                                            const std::vector<Vec3d>& src_nrm,
+                                            std::vector<Vec3d>& out_nrm,
+                                            int k_nbr,
+                                            int iters,
+                                            double sigma_deg) {
+    const int32_t N = static_cast<int32_t>(tree.points.size());
+    out_nrm = src_nrm;
+    if (N < 16 || static_cast<int32_t>(src_nrm.size()) != N) return;
+    const int K = std::clamp(k_nbr, 10, 64);
+
+    // Precompute k-NN once for all Rolling-Guidance passes
+    std::vector<int32_t> knn_id(static_cast<size_t>(N) * K, -1);
+    std::vector<double> knn_d2(static_cast<size_t>(N) * K, 0.0);
+    std::vector<double> max_d2_arr(static_cast<size_t>(N), 1e-12);
+    #pragma omp parallel if(N > 4096)
+    {
+        std::vector<std::pair<double, int32_t>> nbrs;
+        nbrs.reserve(static_cast<size_t>(K));
+        #pragma omp for schedule(dynamic, 256)
+        for (int32_t i = 0; i < N; ++i) {
+            tree.knn_query(tree.points[i], K, nbrs);
+            int32_t* id_row = knn_id.data() + static_cast<size_t>(i) * K;
+            double* d2_row = knn_d2.data() + static_cast<size_t>(i) * K;
+            int cnt = std::min(K, static_cast<int>(nbrs.size()));
+            for (int m = 0; m < cnt; ++m) {
+                id_row[m] = nbrs[m].second;
+                d2_row[m] = nbrs[m].first;
+            }
+            if (cnt > 0) max_d2_arr[i] = std::max(nbrs[cnt - 1].first, 1e-12);
+        }
+    }
+
+    // Step 0: Same-sheet coarse guidance normal g0 (dot > 0.25 isolates thin ears!)
+    std::vector<Vec3d> g_cur(N), g_next(N);
+    #pragma omp parallel for schedule(static) if(N > 4096)
+    for (int32_t i = 0; i < N; ++i) {
+        const Vec3d& ni = src_nrm[i];
+        const int32_t* id_row = knn_id.data() + static_cast<size_t>(i) * K;
+        const double* d2_row = knn_d2.data() + static_cast<size_t>(i) * K;
+        const double inv_2s2 = 0.5 / std::max(max_d2_arr[i] * 0.35, 1e-12);
+        Vec3d acc{0, 0, 0};
+        for (int m = 0; m < K; ++m) {
+            int32_t j = id_row[m];
+            if (j < 0 || j >= N) break;
+            double nd = dot(ni, src_nrm[j]);
+            if (nd < 0.25) continue;
+            double w = std::exp(-d2_row[m] * inv_2s2) * nd;
+            acc = acc + src_nrm[j] * w;
+        }
+        double mag = norm(acc);
+        g_cur[i] = (mag > 1e-12) ? (acc / mag) : ni;
+    }
+
+    // Steps 1..iters: Joint Bilateral Normal Re-Sharpening of src_nrm guided by g_cur
+    const double c_theta = std::max(1.0 - std::cos(sigma_deg * 3.14159265358979323846 / 180.0), 1e-4);
+    const double inv_ct = 1.0 / c_theta;
+    for (int it = 0; it < iters; ++it) {
+        #pragma omp parallel for schedule(static) if(N > 4096)
+        for (int32_t i = 0; i < N; ++i) {
+            const Vec3d& pi = tree.points[i];
+            const Vec3d& gi = g_cur[i];
+            const int32_t* id_row = knn_id.data() + static_cast<size_t>(i) * K;
+            const double* d2_row = knn_d2.data() + static_cast<size_t>(i) * K;
+            const double md2 = max_d2_arr[i];
+            const double inv_2s2 = 0.5 / std::max(md2 * 0.38, 1e-12);
+            const double inv_2h2 = 0.5 / std::max(md2 * 0.14, 1e-12);
+            Vec3d acc{0, 0, 0};
+            for (int m = 0; m < K; ++m) {
+                int32_t j = id_row[m];
+                if (j < 0 || j >= N) break;
+                const Vec3d& nj_src = src_nrm[j];
+                if (dot(gi, nj_src) < 0.15) continue;
+                double gd = dot(gi, g_cur[j]);
+                if (gd < 0.20) continue;
+                Vec3d dp = tree.points[j] - pi;
+                double h = dot(dp, gi);
+                double w = std::exp(-d2_row[m] * inv_2s2 - h * h * inv_2h2 - (1.0 - gd) * inv_ct);
+                acc = acc + nj_src * w;
+            }
+            double mag = norm(acc);
+            g_next[i] = (mag > 1e-12) ? (acc / mag) : gi;
+        }
+        g_cur.swap(g_next);
+    }
+    out_nrm = std::move(g_cur);
+}
+
+inline void denoise_chord_hqef_step_cpu(const MortonTreecode& tree,
+                                        const std::vector<Vec3d>& anchor_pts,
+                                        const std::vector<Vec3d>& in_nrm,
+                                        int k_nbr,
+                                        double lambda0_frac,
+                                        double cpos_deg,
+                                        std::vector<Vec3d>& out_pts) {
+    const int32_t N = static_cast<int32_t>(tree.points.size());
+    out_pts = tree.points;
+    if (N < 16 || static_cast<int32_t>(in_nrm.size()) != N) return;
+    const int K = std::clamp(k_nbr, 10, 64);
+    const bool has_anchor = (static_cast<int32_t>(anchor_pts.size()) == N);
+    const double inv_cpos = 1.0 / std::max(1.0 - std::cos(cpos_deg * 3.14159265358979323846 / 180.0), 1e-4);
+
+    #pragma omp parallel if(N > 4096)
+    {
+        std::vector<std::pair<double, int32_t>> nbrs;
+        nbrs.reserve(static_cast<size_t>(K));
+        #pragma omp for schedule(dynamic, 256)
+        for (int32_t i = 0; i < N; ++i) {
+            const Vec3d pi = tree.points[i];
+            const Vec3d p0 = has_anchor ? anchor_pts[i] : pi;
+            const Vec3d ni = in_nrm[i];
+            tree.knn_query(pi, K, nbrs);
+            if (nbrs.size() < 8) continue;
+
+            double max_d2 = std::max(nbrs.back().first, 1e-12);
+            double scale = std::sqrt(max_d2);
+            double inv_2s2 = 0.5 / std::max(max_d2 * 0.40, 1e-12);
+
+            // Pass A: Robust MAD scale of chord-midpoint residuals
+            double r_num = 0.0, w0_sum = 0.0;
+            int valid = 0;
+            for (const auto& [d2, j] : nbrs) {
+                const Vec3d& nj = in_nrm[j];
+                double nd = dot(ni, nj);
+                if (nd < 0.25) continue;
+                double beta = std::clamp((nd - 0.70) / 0.22, 0.0, 1.0);
+                Vec3d mij = normalize(ni * beta + nj);
+                double rij = dot(tree.points[j] - pi, mij);
+                double w0 = std::exp(-d2 * inv_2s2 - (1.0 - nd) * inv_cpos);
+                r_num += w0 * rij;
+                w0_sum += w0;
+                ++valid;
+            }
+            if (valid < 6 || w0_sum < 1e-12) continue;
+            double r_bar = r_num / w0_sum;
+            double mad_num = 0.0;
+            for (const auto& [d2, j] : nbrs) {
+                const Vec3d& nj = in_nrm[j];
+                double nd = dot(ni, nj);
+                if (nd < 0.25) continue;
+                double beta = std::clamp((nd - 0.70) / 0.22, 0.0, 1.0);
+                Vec3d mij = normalize(ni * beta + nj);
+                double rij = dot(tree.points[j] - pi, mij);
+                double w0 = std::exp(-d2 * inv_2s2 - (1.0 - nd) * inv_cpos);
+                mad_num += w0 * std::abs(rij - r_bar);
+            }
+            double sr = std::max(mad_num / w0_sum, 0.06 * scale);
+            double inv_cauchy2 = 1.0 / (2.56 * sr * sr);  // (1.6 * sr)^2
+
+            // Pass B: Assemble & solve 3x3 SPD Screened Chord-HQEF
+            double M[3][3] = {{0}};
+            double b[3] = {0, 0, 0};
+            double W = 0.0;
+            for (const auto& [d2, j] : nbrs) {
+                const Vec3d& nj = in_nrm[j];
+                double nd = dot(ni, nj);
+                if (nd < 0.25) continue;
+                double beta = std::clamp((nd - 0.70) / 0.22, 0.0, 1.0);
+                Vec3d mij = normalize(ni * beta + nj);
+                double rij = dot(tree.points[j] - pi, mij);
+                double diff = rij - r_bar;
+                double w_rob = 1.0 / (1.0 + diff * diff * inv_cauchy2);
+                double w = std::exp(-d2 * inv_2s2 - (1.0 - nd) * inv_cpos) * w_rob;
+                double mv[3] = {mij.x, mij.y, mij.z};
+                for (int r = 0; r < 3; ++r) {
+                    for (int c = 0; c < 3; ++c) M[r][c] += w * mv[r] * mv[c];
+                    b[r] += w * rij * mv[r];
+                }
+                W += w;
+            }
+            if (W < 1e-12) continue;
+
+            // Huber-damped P0 data-fidelity tether (keeps inliers sharp, frees 3-sigma outliers!)
+            Vec3d d0 = p0 - pi;
+            double d0n = dot(d0, ni);
+            double w_tether = 1.0 / (1.0 + (d0n * d0n) * inv_cauchy2);
+            double lam0 = std::max(1e-6, lambda0_frac * W * w_tether);
+            double lam_reg = std::max(lam0, 0.015 * W);
+            M[0][0] += lam_reg; M[1][1] += lam_reg; M[2][2] += lam_reg;
+            b[0] += lam0 * d0.x; b[1] += lam0 * d0.y; b[2] += lam0 * d0.z;
+
+            // Exact 3x3 SPD cofactor solve
+            double c00 = M[1][1] * M[2][2] - M[1][2] * M[2][1];
+            double c01 = -(M[1][0] * M[2][2] - M[1][2] * M[2][0]);
+            double c02 = M[1][0] * M[2][1] - M[1][1] * M[2][0];
+            double det = M[0][0] * c00 + M[0][1] * c01 + M[0][2] * c02;
+            if (!std::isfinite(det) || std::abs(det) < 1e-18) continue;
+            double c11 = M[0][0] * M[2][2] - M[0][2] * M[2][0];
+            double c12 = -(M[0][0] * M[2][1] - M[0][1] * M[2][0]);
+            double c22 = M[0][0] * M[1][1] - M[0][1] * M[1][0];
+            double inv_det = 1.0 / det;
+            Vec3d x{
+                (c00 * b[0] + c01 * b[1] + c02 * b[2]) * inv_det,
+                (c01 * b[0] + c11 * b[1] + c12 * b[2]) * inv_det,
+                (c02 * b[0] + c12 * b[1] + c22 * b[2]) * inv_det
+            };
+            double xm = norm(x);
+            if (!std::isfinite(xm)) continue;
+            double max_step = 0.65 * scale;
+            if (xm > max_step) x = x * (max_step / xm);
+            out_pts[i] = pi + x;
+        }
+    }
+}
+
+inline void refresh_pca_normals_aligned_cpu(const MortonTreecode& tree,
+                                            int k_nbr,
+                                            double blend_pca,
+                                            std::vector<Vec3d>& normals) {
+    const int32_t N = static_cast<int32_t>(tree.points.size());
+    if (N < 16 || static_cast<int32_t>(normals.size()) != N) return;
+    const int K = std::clamp(k_nbr, 8, 48);
+    const double bp = std::clamp(blend_pca, 0.0, 1.0);
+    std::vector<Vec3d> out_n = normals;
+    #pragma omp parallel if(N > 4096)
+    {
+        std::vector<std::pair<double, int32_t>> nbrs;
+        nbrs.reserve(static_cast<size_t>(K));
+        #pragma omp for schedule(dynamic, 256)
+        for (int32_t i = 0; i < N; ++i) {
+            const Vec3d& pi = tree.points[i];
+            const Vec3d& ref_n = normals[i];
+            tree.knn_query(pi, K, nbrs);
+            if (nbrs.size() < 6) continue;
+            Vec3d mean{0, 0, 0};
+            int valid = 0;
+            for (const auto& [d2, j] : nbrs) {
+                (void)d2;
+                if (dot(normals[j], ref_n) < 0.30) continue;
+                mean = mean + tree.points[j];
+                ++valid;
+            }
+            if (valid < 6) continue;
+            mean = mean / static_cast<double>(valid);
+            double C[3][3] = {{0}};
+            for (const auto& [d2, j] : nbrs) {
+                (void)d2;
+                if (dot(normals[j], ref_n) < 0.30) continue;
+                Vec3d d = tree.points[j] - mean;
+                double v[3] = {d.x, d.y, d.z};
+                for (int r = 0; r < 3; ++r)
+                    for (int c = 0; c < 3; ++c) C[r][c] += v[r] * v[c];
+            }
+            Vec3d pn = smallest_eigenvector_3x3(C);
+            if (dot(pn, ref_n) < 0.0) pn = -pn;
+            if (dot(pn, ref_n) > 0.45) {
+                Vec3d bl = normalize(pn * bp + ref_n * (1.0 - bp));
+                if (norm(bl) > 0.5) out_n[i] = bl;
+            }
+        }
+    }
+    normals.swap(out_n);
 }
 
 // ============================================================================
@@ -2252,6 +2519,18 @@ struct CudaTreecodeContext {
                            std::vector<Vec3d>& out_pts,
                            std::vector<Vec3d>& out_nrm,
                            double* out_ms = nullptr);
+
+    // Phase 22: GPU Detail-Preserving Rolling-Guidance Normal Filter + Exact Chord-Midpoint Screened HQEF
+    void denoise_rg_chord_hqef_step(int k_nbr,
+                                    int rg_iters,
+                                    double rg_sigma_deg,
+                                    double lambda0_frac,
+                                    double cpos_deg,
+                                    const std::vector<Vec3d>& anchor_pts,
+                                    const std::vector<Vec3d>& in_nrm,
+                                    std::vector<Vec3d>& out_pts,
+                                    std::vector<Vec3d>& out_nrm,
+                                    double* out_ms = nullptr);
 
     // Phase 19: GPU-Resident Anisotropic Bilateral Normal Filter (~2.5 ms vs 784 ms CPU on 1M pts!)
     void bilateral_filter_normals_gpu(std::vector<Vec3d>& normals,

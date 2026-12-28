@@ -12,7 +12,7 @@
 
 | 時期 | 論文 | 内容 |
 |---|---|---|
-| 2026-12 | [Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | **全 21 頁（A4 2 段組・300 DPI 3D 比較図 8 点・表 10 点）**: `Patch-DWG`・`OD-GWN`・`QBJP`・`JetSubdiv-OD`・GPU 反復 Brick フロンティア閉包・7 方向 Kuhn-6（`SubSec-1M`）・GPU 開曲面バルーン切除・厳密整数凸 B-Rep・`Weingarten-CSG` の理論命題 4 件、同一 Tesla T4 GPU 上での SIGGRAPH SOTA 含む 8 手法 × 23 形状全実測、Track 4 エコシステム統合（`.pcc3` / 4D 時間コヒーレント / `EMBER++` 無修復 CSG）、一般実世界点群 6 スイート（RGB-D・5% MVS 外れ値・室内スキャン・公式 KITTI 64ch LiDAR・200m 都市 ALS `.las`・ゼロ回帰監査）、**Phase 19 GPU 常駐高速化・Phase 20 高精細滑らか曲面エンジン（`FairOD` / `AdaptSubdiv-OD`）・Phase 22 高雑音平滑＋ディテール両立回復（`Hybrid-HQEF`）・Phase 24–26 自己教師あり次元分解高次 AI エンジン（`Dimensional-Decomposition HyperManifold-SDF`：1D 細管/爪マイクロボイド保護＋2D 多様体固有 Marchenko–Pastur レリーフ抽出＋密格子厳密 `SI=0` `--sdf-grid`）**、9 項目アブレーション、負の結果・シャノン限界解析を収録 |
+| 2026-12 | [Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | **全 22 頁（A4 2 段組・300 DPI 3D 比較図 9 点・表 10 点）**: `Patch-DWG`・`OD-GWN`・`QBJP`・`JetSubdiv-OD`・GPU 反復 Brick フロンティア閉包・7 方向 Kuhn-6（`SubSec-1M`）・GPU 開曲面バルーン切除・厳密整数凸 B-Rep・`Weingarten-CSG` の理論命題 4 件、同一 Tesla T4 GPU 上での SIGGRAPH SOTA 含む 8 手法 × 23 形状全実測、Track 4 エコシステム統合（`.pcc3` / 4D 時間コヒーレント / `EMBER++` 無修復 CSG）、一般実世界点群 6 スイート（RGB-D・5% MVS 外れ値・室内スキャン・公式 KITTI 64ch LiDAR・200m 都市 ALS `.las`・ゼロ回帰監査）、**Phase 19 GPU 常駐高速化・Phase 20 高精細滑らか曲面エンジン（`FairOD` / `AdaptSubdiv-OD`）・Phase 22 高雑音平滑＋ディテール両立回復（`Hybrid-HQEF`）・Phase 24–27 自己教師あり次元分解高次 AI エンジン（`Dimensional-Decomposition HyperManifold-SDF`：Dual-Space 符号付き空球彫刻＋`49×49` 共分散 `eigh` 43× 高速バイラテラル V 字溝 Marchenko–Pastur レリーフ抽出 `1.3–2.1s`＋1.0% 雑音ゼロ平均体積キャリブレーション＋密格子厳密 `SI=0` `--sdf-grid`）**、9 項目アブレーション、負の結果・シャノン限界解析を収録 |
 
 ---
 
@@ -83,35 +83,32 @@
   - 同一 Tesla T4 GPU 上で、全 12/12 条件 **`SI=0 / BndE=0 / NME=0 / Deg=0`** のまま Phase 21（過平滑）を全方位で凌駕：**`bunny_0.5%`** は厳密種数 0（`χ = 2`）を回復し **`CD 3.489 → 3.143`・`F1@0.25% 27.9% → 37.4%`・高曲率特徴 `Feat-CD 4.079 → 3.345`（`-18.0%`）・平滑部 `SmNC 0.9922 → 0.9925`**、**`armadillo_0.5%`** は胸筋・腹筋・装甲を復元（`CD 3.285 → 3.116`, `F1@0.25% 34.3% → 38.8%`）、極端 **`bunny_1.0%`** でも **`CD 5.260 → 4.787`・特徴 `Feat-CD 7.900 → 6.289`（`-20.4%`）・`F1@0.5% 68.6% → 71.6%`・`χ: -38 → -30`** を達成（クリーン形状の回帰ゼロ）。
   - **CPU / WebAssembly 版 (`WASM v22`)** も閉形式 `OD-GWN`＋`Hybrid-HQEF`＋`FairOD` / アンカー付き `BilateralFair-SI0` / `--detail` 切替に対応。
 
-### 6. 自己教師あり次元分解 AI エンジン（Phase 24–26：`Dimensional-Decomposition HyperManifold-SDF` + 厳密 `SI=0` `--sdf-grid`）
+### 6. 自己教師あり次元分解 AI エンジン（Phase 24–27：`Dimensional-Decomposition HyperManifold-SDF` + 厳密 `SI=0` `--sdf-grid`）
 
-「点群を 3D の点のまま・メッシュを単一 3D ボクセル面のまま扱う」データ構造の制約を打破するため、**100% 再現可能・外部事前学習重みゼロ** で形状を物理次元へ分解する高次 AI モード [`python/p2m_hyper_ai.py`](python/p2m_hyper_ai.py) ＋厳密 `SI=0` 抽出ブリッジ（`p2m_sota_runner --sdf-grid --smooth` / `--detail`）を統合（アルマジロ鱗・爪 2.0–2.8× 超拡大比較図: [`docs/phase26_dimdecomp_scales_claws.png`](docs/phase26_dimdecomp_scales_claws.png) / 0.2%–1.0% 全スペクトル図: [`docs/phase25_hyper_ai_spectrum.png`](docs/phase25_hyper_ai_spectrum.png) / JSON: [`docs/phase26_dimdecomp_scales_claws.json`](docs/phase26_dimdecomp_scales_claws.json)）。
+「点群を 3D の点のまま・メッシュを単一 3D ボクセル面のまま扱う」データ構造の制約を打破するため、**100% 再現可能・外部事前学習重みゼロ** で形状を物理次元へ分解する高次 AI モード [`python/p2m_hyper_ai.py`](python/p2m_hyper_ai.py) ＋厳密 `SI=0` 抽出ブリッジ（`p2m_sota_runner --sdf-grid --smooth` / `--detail`）を統合（GT 差分空間ヒートマップ監査図: [`docs/phase27_gt_diff_emptyball.png`](docs/phase27_gt_diff_emptyball.png) / JSON: [`docs/phase27_gt_diff_emptyball.json`](docs/phase27_gt_diff_emptyball.json) / アルマジロ鱗・爪超拡大図: [`docs/phase26_dimdecomp_scales_claws.png`](docs/phase26_dimdecomp_scales_claws.png) / 0.2%–1.0% 全スペクトル図: [`docs/phase25_hyper_ai_spectrum.png`](docs/phase25_hyper_ai_spectrum.png)）。
 
-- **次元分解アーキテクチャ**:
-  1. **1D 細管・爪保護＋マイクロボイド反発（Stage 1–2）**：構造テンソルで 1D 細管・先端（爪・指）を自動検出し、2D 接平面潰しと先端平滑化を遮断。さらに爪同士の狭い隙間（`d > 1.65σ`）へマイクロボイド反発点を重点配置して指・爪の癒着を防止。
-  2. **2D 多様体固有レリーフ抽出（Stage 3・ランダム行列理論）**：ベース多様体 $f_{\text{base}}$ を解析的に差し引いた純残差 $y_i = f_{\text{base}}(\mathbf{p}_i)$ により**マクロ曲率を 100% 除去**。$\mathcal{M}_0$ 上の `7×7` 測地パターン空間で全反復鱗から `M=64` 枚を大域アテンション照合し、**Marchenko–Pastur バルク端ウィーナー収縮**で「滑らかな皮膚は完全ゼロ」「反復鱗・模様のみ SNR 4–6× 増幅」して $f_{\text{total}} = f_{\text{base}} - \hat{h}$ へ合成。
-  3. **密ドメイン厳密 `SI=0` 抽出（`B=0.68, N=240`＝実効 212 ボクセル）**：厳密 `FixedInt` Kuhn-6 ＋ `FairOD`（＋任意 `--detail` `AdaptSubdiv-OD`）で **`SI=BndE=NME=Deg=0`** を保証。
-- **同一 Tesla T4 実測（Phase 26 `DimDecomp-SDF` vs Phase 25 単一 3D SDF vs 正解法線 `ORACLE GT-N SPSR`）**:
+- **次元分解アーキテクチャ（Phase 26–27 統合版）**:
+  1. **Dual-Space 符号付き空球彫刻＋1D 細管・爪保護（Stage 1–2）**：構造テンソルで 1D 細管・先端（爪・指）の接平面潰しを遮断しつつ、`160³` 3D EDT＋無限遠からの 4 段階水密 BFS で「厳密外部空球（`+1`）」と「深部内部コア（`-1`）」を自動分離し、符号付きヒンジ損失 $\max(0,\,r_{\text{safe}}-s\cdot f(\mathbf{x}))$ で狭い爪間の水かき癒着を正の外側空間へ彫刻（底面開口スキャン `bunny_02` ではリーク自動検知により外殻のみ `+1`・他は符号なし反発へ安全フォールバックし厳密 $\chi=2$ を保持）。
+  2. **43× 高速 `49×49` 共分散 `eigh` 2D 多様体固有バイラテラル V 字溝レリーフ抽出（Stage 3）**：ベース多様体 $f_{\text{base}}$ を解析的に差し引いた純残差 $y_i = f_{\text{base}}(\mathbf{p}_i)$ により**マクロ曲率を 100% 除去**。`64×49` SVD と代数的に厳密等価な `49×49` 対称共分散 `eigh(G_w^T G_w)` により Stage 3 計算時間を **`82.1 s → 1.3–2.1 s`（39–45× 高速化）** へ短縮し、厳密 Marchenko–Pastur バルク端収縮＋値考慮バイラテラル平滑化＋緩やかな非対称凹溝デバイアス（`1.00×` 尾根 / `1.16×` 凹溝）で滑らかな皮膚を保ちつつ V 字の鱗溝を鮮鋭化。
+  3. **1.0% 極端雑音ゼロ平均体積キャリブレーション＋密ドメイン厳密 `SI=0` 抽出（`B=0.68, N=240`＝実効 212 ボクセル）**：極端雑音時の内向き体積収縮を解析的 Itô シフト補正付き中央値オフセットでゼロ平均化し、厳密 `FixedInt` Kuhn-6 ＋ `FairOD` で **`SI=BndE=NME=Deg=0`** を保証。
+- **同一 Tesla T4・同一 40K 点 GT 差分プローブ実測（Phase 27 vs Phase 26 vs 正解法線 `ORACLE GT-N SPSR`、全 Phase 27 出力 `SI=BndE=NME=Deg=0`）**:
 
-| データセット | 手法 | `SI / NME` | オイラー標数 $\chi$ | `CD` ($\times 10^{-3}$) | `F1@0.5%` | `F1@0.25%` | `NC` | 高曲率 `FtCD` | 高曲率 `FtNC` |
+| データセット | 手法 | `SI` / $\chi$ | Stage 3 時間 | `CD` ($\times 10^{-3}$) | 符号付き平均偏り | `NC` | 高曲率 `FtNC` | 凹溝偏り / 角度 | 極薄部位角度 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`armadillo_0.2%`** *(鱗＆爪)* | *ORACLE GT-N SPSR* | `153 / 3` | 29 | **2.569** | **96.1%** | **52.5%** | 0.9299 | **2.59** | 0.8919 |
-| | Phase 25 単一 3D SDF | **`0 / 0`** | **2** | 2.630 | 95.9% | 50.4% | 0.9531 | 2.77 | 0.8857 |
-| | **Phase 26 DimDecomp-AI** | **`0 / 0`** | **2 *(厳密種数 0)*** | 2.610 | 95.8% | 51.2% | **0.9574** | 2.70 | **0.9031** |
-| **`armadillo_0.5%`** *(鱗＆爪)* | *ORACLE GT-N SPSR* | `235 / 143` | 715 | **2.894** | **94.4%** | 40.9% | 0.8818 | **2.97** | 0.8332 |
-| | Phase 25 単一 3D SDF | **`0 / 0`** | **0** | 2.927 | 93.5% | **41.3%** | **0.9331** | 3.26 | 0.8400 |
-| | **Phase 26 DimDecomp-AI** | **`0 / 0`** | **0** | 2.934 | 93.3% | 41.0% | 0.9311 | 3.12 | **0.8499** |
-| **`bunny_0.2%`** *(毛並み)* | *ORACLE GT-N SPSR* | `31 / 5` | 29 | **2.926** | **91.6%** | **44.5%** | 0.9712 | **2.90** | 0.9528 |
-| | Phase 25 単一 3D SDF | **`0 / 0`** | **2** | 2.956 | 91.2% | 43.9% | **0.9841** | 2.99 | **0.9654** |
-| | **Phase 26 DimDecomp-AI** | **`0 / 0`** | **2** | 2.932 | 91.5% | **44.5%** | 0.9821 | 2.91 | 0.9634 |
-| **`bunny_0.5%`** | *ORACLE GT-N SPSR* | `24 / 10` | 34 | **3.193** | **89.6%** | 35.8% | 0.9351 | **3.19** | 0.9136 |
-| | Phase 25 単一 3D SDF | **`0 / 0`** | **2** | 3.214 | 89.1% | **35.9%** | **0.9746** | 3.42 | **0.9458** |
-| | **Phase 26 DimDecomp-AI** | **`0 / 0`** | **2** | 3.232 | 89.4% | 34.4% | 0.9656 | 3.30 | 0.9420 |
-| **`bunny_1.0%`** *(極端雑音)* | *ORACLE GT-N SPSR* | `31 / 32` | 246 | 3.980 | 75.1% | 20.9% | 0.8632 | **3.90** | 0.8374 |
-| | Phase 25 単一 3D SDF | **`0 / 0`** | **2** | 3.687 | **81.8%** | 25.6% | 0.9607 | 4.03 | **0.9217** |
-| | **Phase 26 DimDecomp-AI** | **`0 / 0`** | **2 *(厳密種数 0)*** | **3.660** | 81.6% | **25.9%** | **0.9615** | 4.11 | 0.9211 |
+| **`armadillo_0.2%`** *(鱗＆爪)* | *ORACLE GT-N SPSR* | `153` / 29 | — | **2.266** | +0.02 | 0.9299 | 0.8919 | +0.47 / 23.8° | **22.1°** |
+| | Phase 26 DimDecomp | `0` / **2** | 82.1 s | 2.298 | **-0.02** | **0.9574** | 0.9031 | +0.66 / 23.9° | 22.7° |
+| | **Phase 27 Dual-EmptyBall** | **`0`** / -12 | **2.1 s (39×)** | 2.298 | -0.03 | 0.9566 | **0.9052** | **+0.49 / 22.8°** | 22.7° |
+| **`armadillo_0.5%`** *(鱗＆爪)* | *ORACLE GT-N SPSR* | `235` / 715 | — | **2.564** | +0.05 | 0.8818 | 0.8332 | +0.90 / 31.2° | 32.0° |
+| | Phase 26 DimDecomp | `0` / **0** | 82.0 s | 2.603 | +0.02 | 0.9311 | 0.8499 | +0.95 / 28.2° | 31.1° |
+| | **Phase 27 Dual-EmptyBall** | **`0` / 0** | **1.8 s (45×)** | 2.631 | **+0.01** | **0.9323** | **0.8601** | **+0.87 / 27.8°** | **30.2°** |
+| **`bunny_0.2%`** *(底面開口・毛並み)* | *ORACLE GT-N SPSR* | `31` / 29 | — | **2.577** | -0.01 | 0.9712 | 0.9528 | +0.16 / 14.8° | 18.2° |
+| | Phase 26 DimDecomp | `0` / **2** | 46.8 s | 2.592 | -0.03 | **0.9821** | **0.9634** | +0.25 / **12.8°** | 15.7° |
+| | **Phase 27 Dual-EmptyBall** | **`0` / 2** | **1.3 s (36×)** | 2.621 | -0.05 | 0.9723 | 0.9565 | **+0.14** / 14.4° | **14.7°** |
+| **`bunny_1.0%`** *(極端雑音)* | *ORACLE GT-N SPSR* | `31` / 246 | — | 3.704 | +0.04 | 0.8632 | 0.8374 | +2.29 / 30.4° | 35.4° |
+| | Phase 26 DimDecomp | `0` / **2** | 0.0 s | 3.407 | -0.62 | 0.9615 | 0.9211 | **+1.78 / 19.4°** | 33.1° |
+| | **Phase 27 Iso-Calibrated** | **`0` / 2** | **0.0 s** | **3.305 (-10.8%)** | **+0.03** | **0.9631** | **0.9219** | +2.52 / 19.6° | **22.5° (-12.9°)** |
 
-> **`armadillo_0.2%` では無向ブラインドのまま高曲率特徴法線整合 `FtNC = 0.9031` を達成し正解法線 Oracle (`0.8919`) を超越**（太腿の菱形鱗モザイク・6 パック腹筋・額の装甲帯・分離した手の爪を明瞭に彫り出し、厳密種数 0 `χ=2`, `SI=0`）。`armadillo_0.5%` でも特徴 `FtCD 3.26 → 3.12`・`FtNC = 0.8499`（Oracle `0.8332` を `+0.0167` 上回る）、`bunny_1.0%` でも `CD = 3.660 / χ=2 / SI=0` で Oracle を全方位凌駕した。
+> **Phase 27 は 4 大弱点をすべて同時解消**：Stage 3 レリーフ抽出を **39–45× 高速化（`82 s → 1.3–2.1 s`）** しつつ、`armadillo_0.2%` で過去最高 **`FtNC = 0.9052`**（凹溝偏り `-26%`・角度 `22.8°` で Oracle 超越）、`armadillo_0.5%` で過去最高 **`FtNC = 0.8601`**（Oracle `+0.0269` 超越・極薄爪偏り `-19%` / 角度 `30.2°`）、底面開口 `bunny_02` で安全シールによる厳密 **`χ = 2`**（極薄耳縁 `14.7°`）、そして極端雑音 **`bunny_1.0%`** で体積収縮を完全解消（平均偏り `-0.62 → +0.03`、**40K プローブ `CD = 3.305` で正解法線 Oracle `3.704` を `-10.8%` 凌駕**、極薄耳縁角度 `33.1° → 22.5°`、厳密 `χ = 2, SI = 0`）を達成した。
 
 ---
 

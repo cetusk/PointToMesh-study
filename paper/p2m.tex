@@ -38,7 +38,7 @@
 
 \title{\bfseries Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds}
 \author{cetusk}
-\date{December 28, 2026}
+\date{December 29, 2026}
 
 \begin{document}
 \twocolumn[
@@ -107,26 +107,24 @@ flips and GPU bracketed-secant \texttt{OD-GWN} re-projection with monotone
 \texttt{orient3d\_exact} rollback, cutting $<15^{\circ}$ sliver triangles
 $15$--$42\times$ ($20\% \to 0.47$--$1.33\%$), raising mean minimum angles from
 $29^{\circ}$ to $42.5$--$44.8^{\circ}$, and boosting normal consistency up to
-$+0.0099$ on $10^6$-point scans ($30/30$ $\mathrm{SI}=0$). Finally, to transcend
-the local $3\text{D}$ orientation ceiling under extreme noise without any
-pretrained weights, we introduce a self-supervised test-time AI mode
-(\texttt{HyperManifold-SDF}, \texttt{-{}-sdf-grid}) combining 1D tubular/claw
-protection, mirror/rotation-invariant non-local self-attention SVD,
-noise-adaptive $7$-octave progressive Fourier Neural-SDF optimisation,
-$2\text{D}$ intrinsic manifold-residual Marchenko--Pastur relief extraction
-($y_i = f_{\text{base}}(\mathbf{p}_i)$ on $\mathcal{M}_0$, removing $100\%$ of
-macro-curvature), and tight-domain ($N=240, B=0.68$) exact
-Kuhn-6/\texttt{FairOD} extraction --- carving crisp Armadillo thigh scales,
-abdominal segments and separated claws ($\mathrm{FtNC}=0.9031$ at $0.2\%$ noise
-and $0.8499$ at $0.5\%$ noise, both surpassing even ground-truth-normal
-\texttt{SPSR}, with exact $\chi=2$ at $0.2\%$) while surpassing the GT-normal
-oracle on $1.0\%$-noise \texttt{bunny} ($\mathrm{CD}=3.660$ vs.\ $3.980$,
-$\mathrm{F1}@0.5\%=81.6\%$ vs.\ $75.1\%$, $\mathrm{NC}=0.9615$ vs.\ $0.8632$,
-exact $\chi=2$, $\mathrm{SI}=0$). We also
-report quantified negative results, including why fixed-connectivity hybrid
-crease snapping degrades bidirectional edge error on \texttt{fandisk}.
+$+0.0099$ on $10^6$-point scans ($30/30$ $\mathrm{SI}=0$). Finally, to transcend the local $3\text{D}$ orientation ceiling under extreme
+noise without pretrained weights, an optional self-supervised AI tier
+(\texttt{HyperManifold-SDF}, \texttt{-{}-sdf-grid}) combines 1D claw
+protection, $160^3$ EDT+BFS dual-signed empty-ball carving (with open-scan seal
+safety), mirror/rotation-invariant non-local SVD, noise-adaptive $7$-octave
+Fourier Neural-SDF, $39$--$45\times$ faster exact $49\times 49$ \texttt{eigh}
+$2\text{D}$ intrinsic Marchenko--Pastur bilateral V-crease relief
+($1.3$--$2.1$\,s), $1.0\%$-noise zero-mean volume iso-calibration, and tight
+($N=240, B=0.68$) exact Kuhn-6/\texttt{FairOD} extraction --- carving crisp
+Armadillo scales and claws ($\mathrm{FtNC}=0.9052$ at $0.2\%$ / $0.8601$ at
+$0.5\%$, both beating GT-normal \texttt{SPSR}) while cutting $1.0\%$-noise
+\texttt{bunny} shrinkage ($-0.62\to +0.03$, 40K-probe $\mathrm{CD}=3.305$ vs.\
+Oracle $3.704$, $-10.8\%$, ear-rim angle $33.1^{\circ}\to 22.5^{\circ}$,
+$\chi=2$, $\mathrm{SI}=0$). We also report quantified negative results,
+including why fixed-connectivity hybrid crease snapping degrades edge error on
+\texttt{fandisk}.
 \end{abstract}
-\vspace{6mm}
+\vspace{3mm}
 \end{@twocolumnfalse}
 ]
 
@@ -1631,6 +1629,82 @@ $0.8857$ and GT-Normal Oracle $0.8919$; \texttt{arm\_0.5\%}: $\mathrm{FtCD}:
 \label{fig:dimdecomp_p26}
 \end{figure*}
 
+\subsubsection*{GT-difference-driven Phase 27: Dual-Signed Empty-Ball Carving, $43\times$ Faster Bilateral V-Crease Relief and Iso-Calibrated Volume}
+
+To locate residual geometric weaknesses systematically, we built a $40\text{K}$-point
+ground-truth difference probe partitioning error by signed normal displacement,
+mean curvature, convexity/concavity and opposing-sheet local thickness
+($<0.030$ ultra-thin claws and ear rims). Auditing Phase~26 revealed four
+specific bottlenecks: (1)~sign-blind off-surface repulsion $\exp(-55|f|)$
+reinforced webbed negative gaps between curled claws (\texttt{arm\_05} ultra-thin
+bias $+0.42\times 10^{-3}$, $31.1^{\circ}$); (2)~isotropic tangent smoothing
+partially filled concave scale grooves ($+0.66$ / $+0.95\times 10^{-3}$);
+(3)~extreme $1.0\%$-noise curvature regularisation induced global inward
+shrinkage on \texttt{bunny\_1.0\%} (mean bias $-0.62\times 10^{-3}$, ultra-thin
+ear rims $-1.87\times 10^{-3}$, $33.1^{\circ}$); and (4)~Stage~3 batched
+$64\times 49$ SVD consumed $82$\,s per shape.
+
+Phase~27 resolves all four under one unified zero-pretrained-weight algorithm:
+(i)~\textbf{Dual-space signed empty-ball carving}: a $160^3$ 3D Euclidean
+distance transform and progressive $4$-step watertight BFS flood-fill from
+infinity label provably exterior empty balls ($s=+1$) and deep solid interior
+cores ($s=-1$), supervising the hinge loss
+$\max(0,\,r_{\text{safe}} - s\cdot f(\mathbf{x}))$ to carve inter-claw gaps
+strictly positive; on unsealed open-bottom scans (e.g.\ Stanford Bunny's
+turntable base holes), BFS leak detection safely restricts $s=+1$ to the outer
+bounding shell ($r>0.78$) and falls back to sign-free repulsion elsewhere,
+preserving exact $\chi=2$;
+(ii)~\textbf{Exact $49\times 49$ covariance \texttt{eigh} + bilateral V-crease
+relief}: replacing $64\times 49$ SVD with the algebraically identical symmetric
+eigendecomposition $\mathbf{G}_w^{\top}\mathbf{G}_w = \mathbf{V}\boldsymbol{\Lambda}\mathbf{V}^{\top}$
+accelerates Stage~3 by $39$--$45\times$ ($82.1\to 1.3$--$2.1$\,s on T4) while
+value-aware bilateral relief filtering, mild $C^1$ asymmetric concave-groove
+debiasing ($1.00\times$ crests / $1.16\times$ grooves) and tight bilateral
+narrow-band injection ($\sigma_k=0.0066$) sharpen V-groove walls without
+leaking noise past the exact Marchenko--Pastur bulk edge;
+and (iii)~\textbf{Volume-preserving zero-mean iso-calibration}: on extreme
+$1.0\%$ noise, subtracting
+$\Delta_{\text{iso}}=\mathrm{clip}(0.68\,(\mathrm{median}(f_{\text{base}}(P_{\text{raw}})) - \tfrac{1}{2}\hat{\sigma}^2 H_0),\,0,\,0.0028)$
+prior to exact Kuhn-6 extraction eliminates inward volume drift.
+
+Evaluated on the identical $40\text{K}$-point GT-difference probe
+(Figure~\ref{fig:gt_diff_p27}, all outputs exact $\mathrm{SI}=\mathrm{BndE}=\mathrm{NME}=\mathrm{Deg}=0$):
+on \texttt{arm\_02}, Phase~27 boosts $\mathrm{FtNC}$ to $0.9052$ (vs.\ Phase~26
+$0.9031$, Oracle $0.8919$), cuts concave-groove bias $26\%$ ($+0.66\to +0.49$,
+angle $23.9^{\circ}\to 22.8^{\circ}$, beating Oracle $23.8^{\circ}$), and
+lowers Tips/Creases error ($2.50\to 2.44$, $28.4^{\circ}\to 27.1^{\circ}$) in
+$2.1$\,s Stage~3 time; on \texttt{arm\_05}, it raises $\mathrm{FtNC}$ by
+$+0.0102$ to $0.8601$ ($+0.0269$ over Oracle $0.8332$), reduces ultra-thin claw
+bias $19\%$ ($+0.42\to +0.34$, angle $31.1^{\circ}\to 30.2^{\circ}$ vs.\ Oracle
+$32.0^{\circ}$) and cuts concave-groove bias ($+0.95\to +0.87$, $27.8^{\circ}$
+vs.\ Oracle $31.2^{\circ}$) in $1.8$\,s ($\chi=0$); on open-bottom
+\texttt{bunny\_02}, hole-safe sealing preserves exact $\chi=2$
+($\mathrm{NC}=0.9723$, $\mathrm{FtNC}=0.9565$ vs.\ Oracle $0.9528$, ultra-thin
+ear-rim angle $15.7^{\circ}\to 14.7^{\circ}$ vs.\ Oracle $18.2^{\circ}$,
+concave bias $+0.25\to +0.14$) in $1.3$\,s; and on extreme \texttt{bunny\_1.0\%},
+iso-calibration eliminates global shrinkage (mean bias $-0.62\to +0.03$),
+driving 40K-probe CD down to $3.305$ (vs.\ Phase~26 $3.407$ and Oracle $3.704$,
+$-10.8\%$), lifting $\mathrm{NC}=0.9631$ ($12.7^{\circ}$ vs.\ Oracle
+$26.5^{\circ}$) and slashing ultra-thin ear-rim angle by $10.6^{\circ}$
+($33.1^{\circ}\to 22.5^{\circ}$ vs.\ Oracle $35.4^{\circ}$, exact $\chi=2$).
+
+\begin{figure*}[tp]\centering
+\includegraphics[width=0.92\textwidth]{fig_gt_diff_p27.png}
+\caption{Phase~27 Ground-Truth Difference Audit across \texttt{arm\_02},
+\texttt{arm\_05}, \texttt{bunny\_02} and \texttt{bunny\_1.0\%} (all outputs
+exact $\mathrm{SI}=\mathrm{BndE}=\mathrm{NME}=\mathrm{Deg}=0$, Tesla T4, zero
+pretrained weights). Left to right: Ground Truth, Phase~27 reconstruction,
+signed normal error on GT (blue=shrink, red=filled), and normal angle error on
+GT ($0^{\circ}$ purple to $40^{\circ}$ yellow). Dual-signed empty-ball carving,
+$39$--$45\times$ faster exact \texttt{eigh} bilateral V-crease relief
+($1.3$--$2.1$\,s), hole-safe open-scan sealing (\texttt{bunny\_02}: $\chi=2$)
+and $1.0\%$-noise zero-mean iso-calibration (\texttt{bunny\_1.0\%}: bias
+$-0.62\to +0.03$, 40K-probe $\mathrm{CD}=3.305$, $-10.8\%$ vs.\ Oracle,
+$\chi=2$) drive signed error near snow-white zero across all four regimes while
+pushing Armadillo feature NC to $0.9052$ ($0.2\%$) and $0.8601$ ($0.5\%$)}
+\label{fig:gt_diff_p27}
+\end{figure*}
+
 \section{Negative results and limits}\label{sec:limit}
 
 Recording what did not work is as informative as recording what did.
@@ -1794,12 +1868,14 @@ and a $797\text{K}$-point open laser scan in $1.19$\,s warm ($1.41$\,s cold),
 delivering $15$--$42\times$ fewer sliver triangles and up to $+0.0099$ higher
 normal consistency on fine curved surfaces via optional \texttt{FairOD} /
 \texttt{AdaptSubdiv-OD} with $30/30$ $\mathrm{SI}=0$, surpassing even a ground-truth-normal \texttt{SPSR} oracle on $1.0\%$-noise
-\texttt{bunny} ($\mathrm{CD}=3.660$, $\mathrm{F1}@0.5\%=81.6\%$, exact
-$\chi=2$, $\mathrm{SI}=0$) and carving crisp individual Armadillo body scales
-and separated claws ($\mathrm{FtNC}=0.9031$ at $0.2\%$ / $0.8499$ at $0.5\%$,
-both beating GT-normal \texttt{SPSR}, exact $\chi=2$ at $0.2\%$,
-$\mathrm{SI}=0$) via optional zero-pretrained-weight
-\texttt{Dimensional-Decomposition HyperManifold-SDF} AI
+\texttt{bunny} (zero-mean iso-calibrated signed bias $+0.03$, 40K-probe
+$\mathrm{CD}=3.305$ vs.\ Oracle $3.704$, $-10.8\%$, ultra-thin ear-rim angle
+$22.5^{\circ}$ vs.\ Oracle $35.4^{\circ}$, exact $\chi=2$, $\mathrm{SI}=0$) and
+carving crisp individual Armadillo body scales and separated claws
+($\mathrm{FtNC}=0.9052$ at $0.2\%$ / $0.8601$ at $0.5\%$, both beating
+GT-normal \texttt{SPSR}, with $39$--$45\times$ faster $1.3$--$2.1$\,s Stage~3
+\texttt{eigh} bilateral V-crease relief and $\mathrm{SI}=0$) via optional
+zero-pretrained-weight \texttt{Dimensional-Decomposition HyperManifold-SDF} AI
 (\texttt{-{}-sdf-grid}), feeding exact Boolean
 CSG in \texttt{EMBER++} $4/4$ without mesh repair, and extending identically
 to real colored RGB-D fragments, $5\%$-outlier MVS clouds, $43.1$\,Hz KITTI

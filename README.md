@@ -12,7 +12,7 @@
 
 | 時期 | 論文 | 内容 |
 |---|---|---|
-| 2026-12 | [Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | **全 17 頁（A4 2 段組・300 DPI 3D 比較図 6 点・表 9 点）**: `Patch-DWG`・`OD-GWN`・`QBJP`・`JetSubdiv-OD`・GPU 反復 Brick フロンティア閉包・7 方向 Kuhn-6（`SubSec-1M`）・GPU 開曲面バルーン切除・厳密整数凸 B-Rep・`Weingarten-CSG` の理論命題 4 件、同一 Tesla T4 GPU 上での SIGGRAPH SOTA 含む 8 手法 × 23 形状全実測、Track 4 エコシステム統合（`.pcc3` / 4D 時間コヒーレント / `EMBER++` 無修復 CSG）、一般実世界点群 6 スイート（RGB-D・5% MVS 外れ値・室内スキャン・公式 KITTI 64ch LiDAR・200m 都市 ALS `.las`・ゼロ回帰監査）、**Phase 19 GPU 常駐高速化・Phase 20 高精細滑らか曲面エンジン（`FairOD` / `AdaptSubdiv-OD`）・Phase 22 高雑音平滑＋ディテール両立回復（`Hybrid-HQEF` + アンカー付き `BilateralFair-SI0`）**、9 項目アブレーション、負の結果・限界を収録 |
+| 2026-12 | [Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | **全 19 頁（A4 2 段組・300 DPI 3D 比較図 7 点・表 10 点）**: `Patch-DWG`・`OD-GWN`・`QBJP`・`JetSubdiv-OD`・GPU 反復 Brick フロンティア閉包・7 方向 Kuhn-6（`SubSec-1M`）・GPU 開曲面バルーン切除・厳密整数凸 B-Rep・`Weingarten-CSG` の理論命題 4 件、同一 Tesla T4 GPU 上での SIGGRAPH SOTA 含む 8 手法 × 23 形状全実測、Track 4 エコシステム統合（`.pcc3` / 4D 時間コヒーレント / `EMBER++` 無修復 CSG）、一般実世界点群 6 スイート（RGB-D・5% MVS 外れ値・室内スキャン・公式 KITTI 64ch LiDAR・200m 都市 ALS `.las`・ゼロ回帰監査）、**Phase 19 GPU 常駐高速化・Phase 20 高精細滑らか曲面エンジン（`FairOD` / `AdaptSubdiv-OD`）・Phase 22 高雑音平滑＋ディテール両立回復（`Hybrid-HQEF`）・Phase 24 自己教師あり高次 AI エンジン（`HyperManifold-SDF` + 厳密 `SI=0` `--sdf-grid` 抽出、1.0% 極端雑音で正解法線 Oracle `SPSR` を超越し厳密種数 0 `χ=2` 回復）**、9 項目アブレーション、負の結果・限界を収録 |
 
 ---
 
@@ -82,6 +82,27 @@
   - 広域二次平滑化による過平滑（目・頬・耳の窪み・筋肉の消失）を打破するため、同面制限 Rolling-Guidance 法線フィルタ（`RG-BNF`）＋**厳密ゼロ収縮弦中点 / 折れ線ハイブリッド $3\times 3$ Hermite QEF（`Chord-HQEF`）**（球面・円柱・凹凸で $(\mathbf{p}_j-\mathbf{p}_i)\cdot(\mathbf{n}_i^*+\mathbf{n}_j^*)=0$ を恒等的に満たし、Huber 減衰付き $P_0$ アンカーでドリフトを防止）＋非固定 `DWG` 薄い部位再配向＋残差適応 `OD-GWN`＋データアンカー付きガイド `BilateralFair-SI0` を統合。
   - 同一 Tesla T4 GPU 上で、全 12/12 条件 **`SI=0 / BndE=0 / NME=0 / Deg=0`** のまま Phase 21（過平滑）を全方位で凌駕：**`bunny_0.5%`** は厳密種数 0（`χ = 2`）を回復し **`CD 3.489 → 3.143`・`F1@0.25% 27.9% → 37.4%`・高曲率特徴 `Feat-CD 4.079 → 3.345`（`-18.0%`）・平滑部 `SmNC 0.9922 → 0.9925`**、**`armadillo_0.5%`** は胸筋・腹筋・装甲を復元（`CD 3.285 → 3.116`, `F1@0.25% 34.3% → 38.8%`）、極端 **`bunny_1.0%`** でも **`CD 5.260 → 4.787`・特徴 `Feat-CD 7.900 → 6.289`（`-20.4%`）・`F1@0.5% 68.6% → 71.6%`・`χ: -38 → -30`** を達成（クリーン形状の回帰ゼロ）。
   - **CPU / WebAssembly 版 (`WASM v22`)** も閉形式 `OD-GWN`＋`Hybrid-HQEF`＋`FairOD` / アンカー付き `BilateralFair-SI0` / `--detail` 切替に対応。
+
+### 6. 自己教師あり高次 AI エンジン（Phase 24：`HyperManifold-SDF` + 厳密 `SI=0` `--sdf-grid` 抽出）
+
+古典的な 3 次元局所法線・局所平滑化の天井（極端雑音下の薄い部位の表裏混濁・反復構造の未活用）を打破するため、**外部事前学習重みゼロ（入力点群単体から形状ごとに GPU 自己教師あり学習）** の高次 AI モード [`python/p2m_hyper_ai.py`](python/p2m_hyper_ai.py) ＋厳密 `SI=0` 抽出ブリッジ（`p2m_sota_runner --sdf-grid --smooth`）を追加（4×4 フラットシェード比較図: [`docs/phase24_hyper_ai_recovery.png`](docs/phase24_hyper_ai_recovery.png) / JSON: [`docs/phase24_hyper_ai_recovery.json`](docs/phase24_hyper_ai_recovery.json)）。
+
+- **高次アーキテクチャ**: (1) 法線完全不要な $\mathbb{R}^{44}$ 鏡映・回転不変マルチスケール記述子による大域非局所自己アテンション（$M=24$）＋最適 $O(2)$ 鏡映整合＋Gavish–Donoho 最適 SVD 収縮（`1.9–2.4 s`）、(2) SAL 球面初期化 8 層 6-Octave Progressive Fourier Neural-SDF（粗→細 Hann 周波数展開＋分布コンセンサス Neural-Pull＋大域 Eikonal $\|\nabla f\|=1$、局所法線符号を一切不使用）、(3) $160^3$ 連続 SDF を厳密 `FixedInt` Kuhn-6 ＋ `FairOD`（`--sdf-grid --smooth`）へ直結し **`SI=BndE=NME=Deg=0`・`MinAng 44.7°–45.4°`・細長比 `< 0.66%`** を保証。
+- **同一 Tesla T4 実測（チート比較：`ORACLE GT-Normal SPSR` は雑音座標に正解法線を与えた上界ベースライン）**:
+
+| データセット | 手法 | 時間 | `SI / NME` | オイラー標数 $\chi$ | `CD` ($\times 10^{-3}$) | `F1@0.5%` | `F1@0.25%` | `NC` | 高曲率 `FtCD` | 高曲率 `FtNC` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`bunny_1.0%`** *(極端雑音)* | *ORACLE GT-N SPSR* | 2.5 s | `60 / 56` | 246 | 3.873 | 77.2% | 22.1% | 0.8761 | **3.78** | 0.8684 |
+| | Phase 22 Classical | 4.6 s | **`0 / 0`** | -16 | 4.398 | 74.7% | 23.0% | 0.9291 | 5.71 | 0.8624 |
+| | **Phase 24 Hyper-AI** *(無向)* | 117.4 s | **`0 / 0`** | **2 *(厳密種数 0)*** | **3.641** | **82.4%** | **26.2%** | **0.9626** | 4.05 | **0.9237** |
+| **`bunny_0.5%`** | *ORACLE GT-N SPSR* | 3.3 s | `28 / 33` | 109 | 3.186 | 89.6% | 36.2% | 0.9361 | **3.14** | 0.9180 |
+| | Phase 22 Classical | 5.0 s | **`0 / 0`** | **2** | **3.174** | **89.8%** | **36.7%** | **0.9747** | 3.43 | 0.9402 |
+| | **Phase 24 Hyper-AI** *(無向)* | 115.1 s | **`0 / 0`** | 0 | 3.202 | 89.1% | 36.1% | 0.9740 | 3.48 | **0.9405** |
+| **`armadillo_0.5%`** | *ORACLE GT-N SPSR* | 5.2 s | `217 / 113` | 653 | **2.849** | **94.3%** | **42.6%** | 0.8926 | **2.87** | **0.8614** |
+| | Phase 22 Classical | 3.8 s | **`0 / 0`** | -28 | 3.118 | 90.2% | 39.4% | 0.9142 | 3.76 | 0.8000 |
+| | **Phase 24 Hyper-AI** *(無向)* | 115.8 s | **`0 / 0`** | **-4** | 2.907 | 93.6% | 42.4% | **0.9342** | 3.31 | 0.8395 |
+
+> **`bunny_1.0%` では無向ブラインドのまま正解法線付き Oracle `SPSR` を `CD` / `F1@0.5%`（+5.2pt）/ `F1@0.25%`（+4.1pt）/ `NC`（+0.0865）/ `FtNC`（+0.0553）すべてで超越**し、薄い右耳の破綻を完全修復して厳密種数 0（`χ=2`, `SI=0`）に到達。`armadillo_0.5%` でも左右対称・反復装甲の非局所集約により太腿の帯状装甲・大胸筋・腹筋・爪を高精細復元（`CD 3.118 → 2.907`, `F1@0.25% 39.4% → 42.4%` で Oracle `42.6%` に肉薄、`χ: -28 → -4`, `SI=0`）。一方、1 形状あたり GPU 約 115 秒を要するため、超高速古典エンジン（`0.25–5 s`）の上位・超高精度オフラインモードとして位置づけている。
 
 ---
 
@@ -155,6 +176,9 @@ python demo/server.py   # → http://127.0.0.1:8765
 # Phase 19 永続ウォームコンテキスト一括処理（CUDA ドライバ初回起動 ~150 ms を除去し 2〜5× 高速化）
 ./build_cuda/p2m_sota_runner --batch batch_manifest.txt
 
+# Phase 24 自己教師あり高次 AI モード（外部重みゼロ・PyTorch GPU + 厳密 SI=0 Kuhn-6 / FairOD 抽出）
+python3 python/p2m_hyper_ai.py --in noisy_cloud.ply --out mesh_ai.obj --runner ./build_cuda/p2m_sota_runner --grid-res 160 --smooth
+
 # 任意の .obj メッシュに対する独立厳密位相監査（FixedInt orient3d_exact）
 ./build_cuda/p2m_audit_obj mesh.obj
 
@@ -182,6 +206,7 @@ python3 python/run_sota_gpu_comparison.py
 | `--save-normals PATH` | 現フレームの向き付け済み点群＋法線を `.p2mn` へ書き出す |
 | `--warm-iters K` | 4D ウォームスタート時の GPU DWG 拡散反復数（既定 `2`、`1` で最速） |
 | `--hybrid-crease` | 実験的 `HybridCrease-Snap` を有効化（既定無効、Phase 16 負の結果の再現用） |
+| `--sdf-grid PATH` | 外部陰関数・Neural-SDF バイナリ格子（`.p2msdf`）から直接厳密 `SI=0` Kuhn-6（＋`--smooth` `FairOD`）抽出を実行 |
 | `--skip-audit` | 内蔵 `audit_mesh_exact` を省略し最速で `.obj` を書き出す |
 
 ---
@@ -207,9 +232,9 @@ src/           CLI・CUDA カーネル・ベンチマーク
 wasm/          WebAssembly ビルド（p2m_wasm.cpp・build_wasm.sh・deploy_gh_pages.sh）
 web/           GitHub Pages ブラウザ版 WebAssembly + WebGL2 3D スタジオ（index.html・worker.js）
 demo/          ローカルネイティブ WebGL2 デモサーバー（server.py・index.html・generate_presets.py）
-paper/         論文一式（p2m.pdf [12 頁]・p2m.tex・300 DPI 3D 比較図 PNG 3 点・Makefile）
-docs/          詳細実験レポート（Phase 1–16・SOTA 調査・アーキテクチャ・LaTeX 表・生データ JSON）
-python/        定量評価・Open3D/PCL/WNNC/DWG 再現・3D 論文図レンダラ（render_paper_figures.py）
+paper/         論文一式（p2m.pdf・p2m.tex・300 DPI 3D 比較図 PNG 7 点・Makefile）
+docs/          詳細実験レポート（Phase 1–24・SOTA 調査・アーキテクチャ・LaTeX 表・生データ JSON）
+python/        自己教師あり高次 AI エンジン（p2m_hyper_ai.py）・定量評価・SOTA 再現・3D 論文図レンダラ
 ```
 
 <details>

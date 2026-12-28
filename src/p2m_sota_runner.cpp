@@ -1448,8 +1448,181 @@ static bool parse_tiles_arg(const std::string& s, int& tx, int& ty, int& tz) {
     return tx >= 1 && ty >= 1 && tz >= 1 && tx <= 64 && ty <= 64 && tz <= 64;
 }
 
+// Phase 24: Exact SI=0 Kuhn-6 + FairOD Extraction Bridge for Continuous Neural Implicit SDF Grids (.p2msdf)
+struct TrilinearSdfGridField final : p2m::AnalyticField {
+    int N = 0;
+    double B = 1.0;
+    double h = 1.0;
+    const std::vector<double>* vals = nullptr;
+
+    std::string name() const override { return "HyperManifold-SDF"; }
+    double exact_volume() const override { return 0.0; }
+    bool has_sharp_features() const override { return false; }
+    void sample_ground_truth(std::vector<p2m::HermiteSample>&, std::vector<p2m::Vec3d>&) const override {}
+
+    double sdf(const p2m::Vec3d& p) const override {
+        const int N1 = N + 1;
+        double fx = std::clamp((p.x + B) / h, 0.0, static_cast<double>(N) - 1e-9);
+        double fy = std::clamp((p.y + B) / h, 0.0, static_cast<double>(N) - 1e-9);
+        double fz = std::clamp((p.z + B) / h, 0.0, static_cast<double>(N) - 1e-9);
+        int ix = static_cast<int>(fx), iy = static_cast<int>(fy), iz = static_cast<int>(fz);
+        double tx = fx - ix, ty = fy - iy, tz = fz - iz;
+        auto at = [&](int x, int y, int z) -> double {
+            return (*vals)[(static_cast<size_t>(z) * N1 + y) * N1 + x];
+        };
+        double c00 = at(ix, iy, iz) * (1.0 - tx) + at(ix + 1, iy, iz) * tx;
+        double c10 = at(ix, iy + 1, iz) * (1.0 - tx) + at(ix + 1, iy + 1, iz) * tx;
+        double c01 = at(ix, iy, iz + 1) * (1.0 - tx) + at(ix + 1, iy, iz + 1) * tx;
+        double c11 = at(ix, iy + 1, iz + 1) * (1.0 - tx) + at(ix + 1, iy + 1, iz + 1) * tx;
+        double c0 = c00 * (1.0 - ty) + c10 * ty;
+        double c1 = c01 * (1.0 - ty) + c11 * ty;
+        return c0 * (1.0 - tz) + c1 * tz;
+    }
+};
+
+static int run_sdf_grid_mode(const std::string& grid_path,
+                             const std::string& out_obj,
+                             const std::string& out_ply,
+                             const RunnerOptions& opt,
+                             bool skip_audit) {
+    auto t0 = std::chrono::steady_clock::now();
+    std::ifstream is(grid_path, std::ios::binary);
+    if (!is) {
+        std::cerr << "Failed to open SDF grid: " << grid_path << "\n";
+        return 1;
+    }
+    uint32_t magic = 0;
+    int32_t N = 0;
+    double B = 1.0, cx = 0.0, cy = 0.0, cz = 0.0, sc = 1.0;
+    is.read(reinterpret_cast<char*>(&magic), 4);
+    is.read(reinterpret_cast<char*>(&N), 4);
+    is.read(reinterpret_cast<char*>(&B), 8);
+    is.read(reinterpret_cast<char*>(&cx), 8);
+    is.read(reinterpret_cast<char*>(&cy), 8);
+    is.read(reinterpret_cast<char*>(&cz), 8);
+    is.read(reinterpret_cast<char*>(&sc), 8);
+    if (!is || magic != 0x46445332u || N < 8 || N > 512 || !(B > 0.0) || !(sc > 0.0)) {
+        std::cerr << "Invalid .p2msdf header in: " << grid_path << "\n";
+        return 1;
+    }
+    const size_t N1 = static_cast<size_t>(N) + 1;
+    const size_t total = N1 * N1 * N1;
+    std::vector<float> f32(total);
+    is.read(reinterpret_cast<char*>(f32.data()), static_cast<std::streamsize>(total * sizeof(float)));
+    if (!is) {
+        std::cerr << "Truncated .p2msdf payload in: " << grid_path << "\n";
+        return 1;
+    }
+    std::vector<double> gvals(total);
+    for (size_t i = 0; i < total; ++i) gvals[i] = static_cast<double>(f32[i]);
+
+    TrilinearSdfGridField gf;
+    gf.N = N;
+    gf.B = B;
+    gf.h = (2.0 * B) / static_cast<double>(N);
+    gf.vals = &gvals;
+
+    p2m::OctBSPOptions bo;
+    bo.grid_res = N;
+    bo.domain_half = B;
+    bo.precomputed_grid = &gvals;
+    bo.flat_cos_thresh = 2.0;
+    bo.sharp_cos_thresh = -2.0;
+    bo.allow_unconditional_opposite = false;
+    bo.probe_thin_cells = false;
+
+    p2m::OctBSPStats ost{};
+    p2m::TriMesh mesh = p2m::extract_octbsp_contouring(gf, bo, &ost);
+
+    if (opt.prune_dust && mesh.tris.size() > 64) {
+        p2m::prune_tiny_closed_components(mesh, 0.002, 0.005);
+    }
+
+    p2m::SmoothFairingStats fst{};
+    if (opt.use_fair && mesh.tris.size() >= 8) {
+        const double cell_h = (2.0 * B) / static_cast<double>(N);
+        p2m::OdEvalFn eval_fn = [&](const std::vector<p2m::Vec3d>& qpts, std::vector<double>& out_f) {
+            out_f.resize(qpts.size());
+            #pragma omp parallel for schedule(static) if(qpts.size() > 2048)
+            for (int64_t i = 0; i < static_cast<int64_t>(qpts.size()); ++i) {
+                out_f[static_cast<size_t>(i)] = gf.sdf(qpts[static_cast<size_t>(i)]);
+            }
+        };
+        p2m::OdProjectFn proj_fn = [&](const std::vector<p2m::Vec3d>& iv,
+                                       const std::vector<p2m::Vec3d>& dirs,
+                                       double max_sh,
+                                       std::vector<p2m::Vec3d>& ov) {
+            const size_t nv = iv.size();
+            ov = iv;
+            #pragma omp parallel for schedule(static) if(nv > 2048)
+            for (int64_t ii = 0; ii < static_cast<int64_t>(nv); ++ii) {
+                size_t i = static_cast<size_t>(ii);
+                p2m::Vec3d p0 = iv[i], d = dirs[i];
+                double dm = p2m::norm(d);
+                if (dm < 1e-8) continue;
+                p2m::Vec3d dn = d / dm;
+                double f0 = gf.sdf(p0);
+                if (std::abs(f0) < 1e-6) continue;
+                double s_lo = 0.0, f_lo = f0;
+                double dir_s = (f0 > 0.0) ? -1.0 : 1.0;
+                double s_hi = dir_s * std::min(max_sh, 0.5 * cell_h);
+                double f_hi = gf.sdf(p0 + dn * s_hi);
+                if ((f_lo < 0.0) == (f_hi < 0.0)) {
+                    double s_try = dir_s * max_sh;
+                    double f_try = gf.sdf(p0 + dn * s_try);
+                    if ((f_lo < 0.0) != (f_try < 0.0)) { s_lo = s_hi; f_lo = f_hi; s_hi = s_try; f_hi = f_try; }
+                    else continue;
+                }
+                for (int it = 0; it < 6; ++it) {
+                    double sm = 0.5 * (s_lo + s_hi);
+                    double fm = gf.sdf(p0 + dn * sm);
+                    if ((f_lo < 0.0) == (fm < 0.0)) { s_lo = sm; f_lo = fm; }
+                    else { s_hi = sm; f_hi = fm; }
+                }
+                double denom = f_lo - f_hi;
+                double s = (std::abs(denom) > 1e-12) ? (s_lo + (s_hi - s_lo) * std::clamp(f_lo / denom, 0.0, 1.0)) : (0.5 * (s_lo + s_hi));
+                ov[i] = p0 + dn * std::clamp(s, -max_sh, max_sh);
+            }
+        };
+        p2m::SmoothFairingOptions fopt;
+        fopt.flip_passes = opt.fair_flips;
+        fopt.fair_iters = opt.fair_iters;
+        fopt.subdiv_iters = 0;
+        fopt.taubin_post_weight = 0.0;
+        fopt.bilateral_iters = 0;
+        p2m::fair_and_refine_smooth_surface(mesh, cell_h, eval_fn, proj_fn, fopt, &fst);
+    }
+
+    p2m::TopologyAuditResult aud{};
+    if (!skip_audit) aud = p2m::audit_mesh_exact(mesh);
+    else aud.num_tris = mesh.tris.size();
+
+    p2m::NormTransform tf{{cx, cy, cz}, sc};
+    p2m::unnormalize_mesh(mesh, tf);
+
+    if (!out_obj.empty() && !mesh.write_obj(out_obj)) return 1;
+    if (!out_ply.empty() && !mesh.write_ply(out_ply)) return 1;
+
+    double total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    std::cout << std::fixed << std::setprecision(2)
+              << "{\"method\":\"HyperManifold-SDF+Kuhn6" << (fst.applied ? "+FairOD" : "")
+              << "\",\"res\":" << N
+              << ",\"tris\":" << mesh.tris.size()
+              << ",\"verts\":" << mesh.verts.size()
+              << ",\"total_ms\":" << total_ms
+              << ",\"si\":" << aud.self_intersections
+              << ",\"bnd_e\":" << aud.boundary_edges
+              << ",\"nme\":" << aud.non_manifold_edges
+              << ",\"deg\":" << aud.degenerate_tris
+              << ",\"chi\":" << aud.euler_chi
+              << ",\"mean_min_ang\":" << fst.after_q.mean_min_angle_deg
+              << ",\"sliver_pct\":" << fst.after_q.sliver_pct_15deg
+              << "}\n";
+    return 0;
+}
+
 static int run_one_cli(int argc, char** argv) {
-    std::string in_path, out_obj, out_ply;
+    std::string in_path, sdf_grid_path, out_obj, out_ply;
     RunnerOptions opt;
     bool skip_audit = false;
 
@@ -1465,6 +1638,7 @@ static int run_one_cli(int argc, char** argv) {
         std::string a = argv[i];
         try {
             if ((a == "--ply" || a == "--in") && i + 1 < argc) in_path = argv[++i];
+            else if (a == "--sdf-grid" && i + 1 < argc) sdf_grid_path = argv[++i];
             else if (a == "--out" && i + 1 < argc) out_obj = argv[++i];
             else if (a == "--out-ply" && i + 1 < argc) out_ply = argv[++i];
             else if (a == "--res" && i + 1 < argc) opt.grid_N = std::stoi(argv[++i]);
@@ -1537,6 +1711,13 @@ static int run_one_cli(int argc, char** argv) {
             std::cerr << "Invalid argument for " << a << ": " << e.what() << "\n";
             return 1;
         }
+    }
+    if (!sdf_grid_path.empty()) {
+        if (out_obj.empty() && out_ply.empty()) {
+            std::cerr << "Usage: p2m_sota_runner --sdf-grid <in.p2msdf> --out <out.obj> [--smooth]\n";
+            return 1;
+        }
+        return run_sdf_grid_mode(sdf_grid_path, out_obj, out_ply, opt, skip_audit);
     }
     if (in_path.empty() || (out_obj.empty() && out_ply.empty())) {
         std::cerr << "Usage: p2m_sota_runner --in|--ply <in.{ply,las,xyz,bin}> --out <out.obj> [--out-ply <out.ply>] [--res N ...]\n";

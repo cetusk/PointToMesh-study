@@ -1,0 +1,341 @@
+{
+  "lidar_128ch": [
+    {
+      "n_pts": 100000,
+      "rings_in": 64,
+      "rings_det": 64,
+      "ms": 5.6,
+      "mpts_s": 17.86,
+      "tris": 174516,
+      "si": 0,
+      "nme": 0,
+      "deg": 0
+    },
+    {
+      "n_pts": 1000000,
+      "rings_in": 64,
+      "rings_det": 64,
+      "ms": 25.3,
+      "mpts_s": 39.53,
+      "tris": 211874,
+      "si": 0,
+      "nme": 0,
+      "deg": 0
+    },
+    {
+      "n_pts": 2000000,
+      "rings_in": 128,
+      "rings_det": 128,
+      "ms": 49.2,
+      "mpts_s": 40.65,
+      "tris": 452365,
+      "si": 0,
+      "nme": 0,
+      "deg": 0
+    },
+    {
+      "n_pts": 5000000,
+      "rings_in": 128,
+      "rings_det": 128,
+      "ms": 99.4,
+      "mpts_s": 50.3,
+      "tris": 452330,
+      "si": null,
+      "nme": null,
+      "deg": null
+    }
+  ],
+  "thin_plate_polyfit": {
+    "a2_poly_thin_plate_20to1.ply": {
+      "method": "PatchDWG+OD-GWN-CPU+N96",
+      "polyfit_lite": false,
+      "ms": 1168.5,
+      "tris": 108008,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "chi": -4
+    },
+    "a2_poly_arch_l_building.ply": {
+      "method": "PatchDWG+PolyFitLiteBRep+N96",
+      "polyfit_lite": true,
+      "ms": 138.5,
+      "tris": 24,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "chi": 2
+    },
+    "a2_poly_t_building_unseen.ply": {
+      "method": "PatchDWG+PolyFitLiteBRep+N96",
+      "polyfit_lite": true,
+      "ms": 126.5,
+      "tris": 28,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "chi": 2
+    },
+    "a2_real_fandisk.ply": {
+      "method": "PatchDWG+OD-GWN-CPU+N96",
+      "polyfit_lite": false,
+      "ms": 1495.2,
+      "tris": 101404,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "chi": 2
+    },
+    "a2_real_bunny.ply": {
+      "method": "PatchDWG+OD-GWN-CPU+N96",
+      "polyfit_lite": false,
+      "ms": 1728.8,
+      "tris": 125652,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "chi": 2
+    },
+    "a2_poly_rotated_cube.ply": {
+      "method": "PatchDWG+PolyFitLiteBRep+N96",
+      "polyfit_lite": true,
+      "ms": 139.7,
+      "tris": 12,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "chi": 2
+    },
+    "a2_poly_acute_wedge_20deg.ply": {
+      "method": "PatchDWG+PolyFitLiteBRep+N96",
+      "polyfit_lite": true,
+      "ms": 122.6,
+      "tris": 8,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "chi": 2
+    },
+    "a2_poly_u_courtyard.ply": {
+      "method": "PatchDWG+PolyFitLiteBRep+N96",
+      "polyfit_lite": true,
+      "ms": 120.3,
+      "tris": 28,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "chi": 2
+    },
+    "a2_poly_staircase3_unseen.ply": {
+      "method": "PatchDWG+PolyFitLiteBRep+N96",
+      "polyfit_lite": true,
+      "ms": 125.0,
+      "tris": 28,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "chi": 2
+    }
+  },
+  "meshudf_nme_speed": {
+    "mobius_strip": {
+      "old_ms": 68.5,
+      "new_ms": 45.9,
+      "speedup": 1.49,
+      "old_nme": 0,
+      "new_nme": 0,
+      "si": 0,
+      "deg": 0,
+      "tris": 18576,
+      "bit_id": true
+    },
+    "wavy_cloth": {
+      "old_ms": 103.8,
+      "new_ms": 77.4,
+      "speedup": 1.34,
+      "old_nme": 3,
+      "new_nme": 2,
+      "si": 0,
+      "deg": 0,
+      "tris": 35635,
+      "bit_id": true
+    },
+    "t_junction_wall": {
+      "old_ms": 58.6,
+      "new_ms": 55.1,
+      "speedup": 1.06,
+      "old_nme": 1,
+      "new_nme": 1,
+      "si": 0,
+      "deg": 0,
+      "tris": 22499,
+      "bit_id": true
+    },
+    "crossed_sails_unseen": {
+      "old_ms": 80.4,
+      "new_ms": 67.8,
+      "speedup": 1.19,
+      "old_nme": 3,
+      "new_nme": 2,
+      "si": 0,
+      "deg": 0,
+      "tris": 38204,
+      "bit_id": true
+    }
+  },
+  "multicore_cpu_speedup": [
+    {
+      "case": "armadillo_50K_N64",
+      "old_ms": 2510.0,
+      "new_ms": 816.8,
+      "speedup": 3.07,
+      "tris": 36444,
+      "si": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 0
+    },
+    {
+      "case": "armadillo_200K_N64",
+      "old_ms": 7910.0,
+      "new_ms": 1305.2,
+      "speedup": 6.06,
+      "tris": 36416,
+      "si": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 0
+    },
+    {
+      "case": "armadillo_1M_N64",
+      "old_ms": 43510.0,
+      "new_ms": 5149.0,
+      "speedup": 8.45,
+      "tris": 36352,
+      "si": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 0
+    },
+    {
+      "case": "armadillo_1M_N128",
+      "old_ms": 48350.0,
+      "new_ms": 6585.9,
+      "speedup": 7.34,
+      "tris": 149248,
+      "si": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": -4
+    },
+    {
+      "case": "UrbanALS_1M_4x4",
+      "old_ms": 58720.0,
+      "new_ms": 14739.1,
+      "speedup": 3.98,
+      "tris": 237770,
+      "si": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 26
+    },
+    {
+      "case": "UrbanALS_2M_4x4",
+      "old_ms": 108830.0,
+      "new_ms": 18002.0,
+      "speedup": 6.05,
+      "tris": 230485,
+      "si": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": -21
+    },
+    {
+      "case": "bunny_N96_smooth_dec",
+      "old_ms": 6620.0,
+      "new_ms": 5180.1,
+      "speedup": 1.28,
+      "tris": 90660,
+      "si": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 2
+    },
+    {
+      "case": "fertility_N96_sm_dec",
+      "old_ms": 4950.0,
+      "new_ms": 3607.4,
+      "speedup": 1.37,
+      "tris": 55784,
+      "si": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": -6
+    }
+  ],
+  "determinism_7_pipelines": {
+    "1_OD_GWN_FairOD_Peel_Dec": {
+      "method": "PatchDWG+OD-GWN-CPU+N48",
+      "tris": 43280,
+      "si": 0,
+      "nme": 0,
+      "deg": 0,
+      "sha256_identical": true,
+      "sha256_prefix": "d6ee7b475a850f03"
+    },
+    "2_Exact_Convex_BRep": {
+      "method": "PatchDWG+PolyFitLiteBRep+N48",
+      "tris": 12,
+      "si": 0,
+      "nme": 0,
+      "deg": 0,
+      "sha256_identical": true,
+      "sha256_prefix": "e57dbe5ede75072e"
+    },
+    "3_NonConvex_PolyFit_Lite": {
+      "method": "PatchDWG+OD-GWN-CPU+N64",
+      "tris": 45820,
+      "si": 0,
+      "nme": 0,
+      "deg": 0,
+      "sha256_identical": true,
+      "sha256_prefix": "2bd5d9f3fc14423a"
+    },
+    "4_Weingarten_CSG": {
+      "method": "PatchDWG+OD-GWN-CPU+N48",
+      "tris": 93172,
+      "si": 0,
+      "nme": 0,
+      "deg": 0,
+      "sha256_identical": true,
+      "sha256_prefix": "bb2f659ebdb76395"
+    },
+    "5_EdgeCanonical_MeshUDF": {
+      "method": "EdgeCanonical-MeshUDF+N64",
+      "tris": 19568,
+      "si": 0,
+      "nme": 0,
+      "deg": 0,
+      "sha256_identical": true,
+      "sha256_prefix": "ea5d7c80018dd176"
+    },
+    "6_SensorLattice_LiDAR": {
+      "method": "SensorLattice-LiDAR",
+      "tris": 452365,
+      "si": 0,
+      "nme": 0,
+      "deg": 0,
+      "sha256_identical": true,
+      "sha256_prefix": "de87c45c24342208"
+    },
+    "7_Spatial_Tiling_2x2x1": {
+      "method": "Tiled-2x2x1+OD-GWN+N32",
+      "tris": 28686,
+      "si": 0,
+      "nme": 0,
+      "deg": 0,
+      "sha256_identical": true,
+      "sha256_prefix": "63a8fc60cb71d213"
+    }
+  }
+}

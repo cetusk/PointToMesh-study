@@ -977,7 +977,7 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
     // Fires for P in [5..16] high-geometric-coverage planar polyhedra (e.g. L-buildings, L-brackets)
     // with mandatory exact SI=BndE=NME=NMV=Deg=0 + 95th-percentile geometric fidelity gates.
     if (mesh.tris.empty() && opt.use_brep && opt.allow_cad_lock && !is_analytic_csg &&
-        dom_det.size() >= 5 && dom_det.size() <= 16) {
+        dom_det.size() >= 2 && dom_det.size() <= 16) {
         if (auto pf = p2m::try_extract_polyfit_lite(tree, nrm, dom_det, w_iso, disk_alpha_eff, 1.0, &out_st.pf_stats)) {
             mesh = std::move(*pf);
             out_st.used_cad_lock = true;
@@ -1138,15 +1138,17 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         const int N1 = opt.grid_N + 1;
         const double h = 2.0 / opt.grid_N;
         gvals.resize(static_cast<size_t>(N1) * N1 * N1);
-        for (int iz = 0; iz <= opt.grid_N; ++iz)
-            for (int iy = 0; iy <= opt.grid_N; ++iy)
-                for (int ix = 0; ix <= opt.grid_N; ++ix) {
-                    p2m::Vec3d qp{-1.0 + ix * h, -1.0 + iy * h, -1.0 + iz * h};
-                    double wv = opt.use_od
-                        ? tree.eval_point_od(qp, nrm, disk_alpha_eff, 0.5, curv_ptr)
-                        : tree.eval_point(qp, nrm, 0.5, false, false).w;
-                    gvals[(static_cast<size_t>(iz) * N1 + iy) * N1 + ix] = w_iso - wv;
-                }
+        p2m::parallel_for_range(static_cast<size_t>(N1), 16, 2, [&](size_t z0, size_t z1) {
+            for (size_t iz = z0; iz < z1; ++iz)
+                for (int iy = 0; iy <= opt.grid_N; ++iy)
+                    for (int ix = 0; ix <= opt.grid_N; ++ix) {
+                        p2m::Vec3d qp{-1.0 + ix * h, -1.0 + iy * h, -1.0 + static_cast<int>(iz) * h};
+                        double wv = opt.use_od
+                            ? tree.eval_point_od(qp, nrm, disk_alpha_eff, 0.5, curv_ptr)
+                            : tree.eval_point(qp, nrm, 0.5, false, false).w;
+                        gvals[(iz * static_cast<size_t>(N1) + static_cast<size_t>(iy)) * static_cast<size_t>(N1) + static_cast<size_t>(ix)] = w_iso - wv;
+                    }
+        });
 #endif
         p2m::AnalyticPrimitiveVHO avho;
         avho.build(tree, adet.prims);
@@ -1229,16 +1231,17 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         if (opt.use_peel_pinholes && !is_polyhedral_cad && gvals.empty() && eff_cad_N <= 192) {
             const int N1 = eff_cad_N + 1;
             gvals.resize(static_cast<size_t>(N1) * N1 * N1);
-            #pragma omp parallel for schedule(static) if(eff_cad_N >= 48)
-            for (int iz = 0; iz <= eff_cad_N; ++iz)
-                for (int iy = 0; iy <= eff_cad_N; ++iy)
-                    for (int ix = 0; ix <= eff_cad_N; ++ix) {
-                        p2m::Vec3d qp{-1.0 + ix * eff_cell_h, -1.0 + iy * eff_cell_h, -1.0 + iz * eff_cell_h};
-                        double wv = opt.use_od
-                            ? tree.eval_point_od(qp, nrm, disk_alpha_eff, 0.5, curv_ptr)
-                            : tree.eval_point(qp, nrm, 0.5, false, false).w;
-                        gvals[(static_cast<size_t>(iz) * N1 + iy) * N1 + ix] = w_iso - wv;
-                    }
+            p2m::parallel_for_range(static_cast<size_t>(N1), 16, 2, [&](size_t z0, size_t z1) {
+                for (size_t iz = z0; iz < z1; ++iz)
+                    for (int iy = 0; iy <= eff_cad_N; ++iy)
+                        for (int ix = 0; ix <= eff_cad_N; ++ix) {
+                            p2m::Vec3d qp{-1.0 + ix * eff_cell_h, -1.0 + iy * eff_cell_h, -1.0 + static_cast<int>(iz) * eff_cell_h};
+                            double wv = opt.use_od
+                                ? tree.eval_point_od(qp, nrm, disk_alpha_eff, 0.5, curv_ptr)
+                                : tree.eval_point(qp, nrm, 0.5, false, false).w;
+                            gvals[(iz * static_cast<size_t>(N1) + static_cast<size_t>(iy)) * static_cast<size_t>(N1) + static_cast<size_t>(ix)] = w_iso - wv;
+                        }
+            });
             const double w_rad = std::max(1.85 * eff_cell_h, 2.20 * mean_eps);
             out_st.peel_stats = p2m::peel_pinholes_homotopy_exact(gvals, eff_cad_N, 1.0, &tree, w_rad, 2, 0.75);
         }

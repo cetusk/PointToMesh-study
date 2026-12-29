@@ -189,7 +189,7 @@ inline std::optional<TriMesh> try_extract_polyfit_lite(
     PolyFitLiteStats* stats_out = nullptr) {
     auto t0 = std::chrono::steady_clock::now();
     PolyFitLiteStats st{};
-    if (dom_det.size() < 5 || dom_det.size() > 16 || tree.points.size() < 64) {
+    if (dom_det.size() < 2 || dom_det.size() > 16 || tree.points.size() < 64) {
         if (stats_out) *stats_out = st;
         return std::nullopt;
     }
@@ -218,7 +218,7 @@ inline std::optional<TriMesh> try_extract_polyfit_lite(
         if (!dup) unique_planes.push_back({n, dp.point});
     }
     st.unique_planes = unique_planes.size();
-    if (unique_planes.size() < 5 || unique_planes.size() > 16) {
+    if (unique_planes.size() < 2 || unique_planes.size() > 16) {
         if (stats_out) *stats_out = st;
         return std::nullopt;
     }
@@ -236,12 +236,16 @@ inline std::optional<TriMesh> try_extract_polyfit_lite(
         for (size_t i = 0; i < Npts; i += step) {
             ++chk;
             const Vec3d& q = tree.points[i];
-            double min_d = 1e30;
+            const Vec3d& qn = normals[i];
+            bool ok = false;
             for (const auto& up : unique_planes) {
-                const double d = std::abs(dot(up.n, q - up.p));
-                if (d < min_d) min_d = d;
+                if (std::abs(dot(up.n, q - up.p)) <= GEOM_TOL &&
+                    std::abs(dot(up.n, qn)) >= 0.55) {
+                    ok = true;
+                    break;
+                }
             }
-            if (min_d <= GEOM_TOL) ++cov;
+            if (ok) ++cov;
             else if (out_resid) out_resid->push_back(static_cast<uint32_t>(i));
         }
         return (chk > 0) ? (static_cast<double>(cov) / static_cast<double>(chk)) : 0.0;
@@ -249,17 +253,18 @@ inline std::optional<TriMesh> try_extract_polyfit_lite(
 
     std::vector<uint32_t> resid_idx;
     st.geom_plane_cov = eval_geom_cov(&resid_idx);
-    if (st.geom_plane_cov < 0.84) {
+    if (st.geom_plane_cov < 0.72) {
         if (stats_out) *stats_out = st;
         return std::nullopt;
     }
 
-    // Residual-plane recovery (at most 2 missing small flat walls, e.g. U-courtyard inner notch)
-    for (int rpass = 0; rpass < 2 && st.geom_plane_cov < 0.96 && unique_planes.size() < 16 && resid_idx.size() >= 40; ++rpass) {
+    // Residual-plane recovery (at most 5 missing small flat walls, e.g. U-courtyard inner notch
+    // or the 4 thin perimeter walls of a noisy 20:1 ultra-thin CAD plate!)
+    for (int rpass = 0; rpass < 5 && (st.geom_plane_cov < 0.97 || unique_planes.size() < 4) && unique_planes.size() < 16 && resid_idx.size() >= 14; ++rpass) {
         // Compute dominant residual plane via largest-normal-consensus cluster + PCA refit
         Vec3d best_n{0, 0, 0}, best_p{0, 0, 0};
         size_t best_cnt = 0;
-        const size_t rstep = std::max<size_t>(1, resid_idx.size() / 64);
+        const size_t rstep = std::max<size_t>(1, resid_idx.size() / 96);
         for (size_t si = 0; si < resid_idx.size(); si += rstep) {
             const uint32_t seed = resid_idx[si];
             const Vec3d sn = normalize(normals[seed]);
@@ -268,7 +273,7 @@ inline std::optional<TriMesh> try_extract_polyfit_lite(
             size_t cnt = 0;
             for (uint32_t id : resid_idx) {
                 if (std::abs(dot(sn, tree.points[id] - sp)) <= GEOM_TOL &&
-                    std::abs(dot(sn, normals[id])) >= 0.70) {
+                    std::abs(dot(sn, normals[id])) >= 0.65) {
                     ++cnt;
                 }
             }
@@ -278,12 +283,12 @@ inline std::optional<TriMesh> try_extract_polyfit_lite(
                 best_p = sp;
             }
         }
-        if (best_cnt < 35) break;
-        // Refit residual plane by PCA on its inliers
+        if (best_cnt < 12) break;
+        // Refit residual plane by PCA on its inliers across the FULL cloud (recovers thin edges cleanly!)
         Vec3d mu{0, 0, 0};
         std::vector<uint32_t> rinl;
-        rinl.reserve(best_cnt);
-        for (uint32_t id : resid_idx) {
+        rinl.reserve(best_cnt * 4);
+        for (uint32_t id = 0; id < static_cast<uint32_t>(Npts); ++id) {
             if (std::abs(dot(best_n, tree.points[id] - best_p)) <= GEOM_TOL &&
                 std::abs(dot(best_n, normals[id])) >= 0.65) {
                 rinl.push_back(id);
@@ -302,13 +307,35 @@ inline std::optional<TriMesh> try_extract_polyfit_lite(
         }
         double plan_r = 1.0;
         Vec3d rn = smallest_eigenvector_3x3(C, &plan_r);
-        if (norm(rn) < 0.5 || plan_r > 0.08) break;
+        if (norm(rn) < 0.5 || plan_r > 0.14) break;
         if (dot(rn, best_n) < 0.0) rn = -rn;
+        bool dup = false;
+        for (const auto& up : unique_planes) {
+            if (std::abs(dot(rn, up.n)) > 0.992 && std::abs(dot(up.n, mu - up.p)) < 0.015) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) break;
         unique_planes.push_back({rn, mu});
         st.unique_planes = unique_planes.size();
         st.geom_plane_cov = eval_geom_cov(&resid_idx);
     }
 
+    if (unique_planes.size() < 4) {
+        if (stats_out) *stats_out = st;
+        return std::nullopt;
+    }
+    // Final pure distance coverage check (immune to 90-deg corner normal rounding!)
+    size_t d_chk = 0, d_cov = 0;
+    for (size_t i = 0; i < Npts; i += step) {
+        ++d_chk;
+        const Vec3d& q = tree.points[i];
+        for (const auto& up : unique_planes) {
+            if (std::abs(dot(up.n, q - up.p)) <= GEOM_TOL) { ++d_cov; break; }
+        }
+    }
+    st.geom_plane_cov = (d_chk > 0) ? (static_cast<double>(d_cov) / static_cast<double>(d_chk)) : 0.0;
     if (st.geom_plane_cov < 0.93) {
         if (stats_out) *stats_out = st;
         return std::nullopt;

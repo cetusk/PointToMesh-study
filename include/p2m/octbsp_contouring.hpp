@@ -6,6 +6,7 @@
 #include "field.hpp"
 #include "mc_baseline.hpp"
 #include "mesh.hpp"
+#include "parallel_for.hpp"
 
 #include <algorithm>
 #include <array>
@@ -483,10 +484,12 @@ inline TriMesh extract_octbsp_contouring(const AnalyticField& field,
         vals = *opt.precomputed_grid;
     } else {
         vals.resize(static_cast<size_t>(N1) * N1 * N1);
-        for (int iz = 0; iz <= N; ++iz)
-            for (int iy = 0; iy <= N; ++iy)
-                for (int ix = 0; ix <= N; ++ix)
-                    vals[gidx(ix, iy, iz)] = field.sdf(gpos(ix, iy, iz));
+        parallel_for_range(static_cast<size_t>(N1), 16, 2, [&](size_t z0, size_t z1) {
+            for (size_t iz = z0; iz < z1; ++iz)
+                for (int iy = 0; iy <= N; ++iy)
+                    for (int ix = 0; ix <= N; ++ix)
+                        vals[gidx(ix, iy, static_cast<int>(iz))] = field.sdf(gpos(ix, iy, static_cast<int>(iz)));
+        });
     }
 
     // Shared exact quantized edge-crossing cache (ensures adjacent cells see bit-identical crossings!)

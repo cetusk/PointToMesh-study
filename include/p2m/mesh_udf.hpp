@@ -13,6 +13,7 @@
 
 #include "mesh.hpp"
 #include "morton_treecode.hpp"
+#include "parallel_for.hpp"
 
 #include <algorithm>
 #include <array>
@@ -181,25 +182,26 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
     std::vector<Vec3d> G(total_corners, {0.0, 0.0, 0.0});
     const size_t n1_sq = static_cast<size_t>(N1) * static_cast<size_t>(N1);
 
-    #pragma omp parallel for schedule(dynamic, 256) if(eval_list.size() > 2048)
-    for (int64_t k = 0; k < static_cast<int64_t>(eval_list.size()); ++k) {
-        const size_t cid = static_cast<size_t>(eval_list[static_cast<size_t>(k)]);
-        const int iz = static_cast<int>(cid / n1_sq);
-        const size_t rem = cid - static_cast<size_t>(iz) * n1_sq;
-        const int iy = static_cast<int>(rem / static_cast<size_t>(N1));
-        const int ix = static_cast<int>(rem - static_cast<size_t>(iy) * static_cast<size_t>(N1));
-        const Vec3d q = gpos(ix, iy, iz);
-        double d2 = 0.0;
-        const uint32_t pi = detail::treecode_nearest_point(tree, q, d2);
-        const double d = std::sqrt(std::max(0.0, d2));
-        U[cid] = d;
-        const Vec3d diff = q - tree.points[pi];
-        if (d > 1e-12) {
-            G[cid] = diff * (1.0 / d);
-        } else {
-            G[cid] = {0.0, 0.0, 0.0};
+    parallel_for_range(eval_list.size(), 1024, 256, [&](size_t start, size_t end) {
+        for (size_t k = start; k < end; ++k) {
+            const size_t cid = static_cast<size_t>(eval_list[k]);
+            const int iz = static_cast<int>(cid / n1_sq);
+            const size_t rem = cid - static_cast<size_t>(iz) * n1_sq;
+            const int iy = static_cast<int>(rem / static_cast<size_t>(N1));
+            const int ix = static_cast<int>(rem - static_cast<size_t>(iy) * static_cast<size_t>(N1));
+            const Vec3d q = gpos(ix, iy, iz);
+            double d2 = 0.0;
+            const uint32_t pi = detail::treecode_nearest_point(tree, q, d2);
+            const double d = std::sqrt(std::max(0.0, d2));
+            U[cid] = d;
+            const Vec3d diff = q - tree.points[pi];
+            if (d > 1e-12) {
+                G[cid] = diff * (1.0 / d);
+            } else {
+                G[cid] = {0.0, 0.0, 0.0};
+            }
         }
-    }
+    });
     st.field_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
 
     // 3. Collect active cells & evaluate Edge-Canonical Crossing Predicate on all shared Kuhn-6 edges
@@ -308,7 +310,8 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
         }
     }
 
-    auto emit_tri = [&](int32_t v0, int32_t v1, int32_t v2, const Vec3d& ref_dir) {
+    std::vector<uint8_t> tri_is_case_c;
+    auto emit_tri = [&](int32_t v0, int32_t v1, int32_t v2, const Vec3d& ref_dir, bool is_c = false) {
         if (v0 < 0 || v1 < 0 || v2 < 0) return;
         if (v0 == v1 || v1 == v2 || v2 == v0) return;
         const Vec3d n = cross(mesh.verts[static_cast<size_t>(v1)] - mesh.verts[static_cast<size_t>(v0)],
@@ -318,6 +321,7 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
         } else {
             mesh.tris.push_back({static_cast<uint32_t>(v0), static_cast<uint32_t>(v1), static_cast<uint32_t>(v2)});
         }
+        tri_is_case_c.push_back(is_c ? 1 : 0);
     };
 
     // 4. Extract triangles inside every Kuhn-6 tetrahedron using strictly canonical edge crossings
@@ -402,18 +406,18 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
                 if (np == 1 && nn == 3) {
                     const int a = pos[0];
                     if (ev[a][neg[0]] >= 0 && ev[a][neg[1]] >= 0 && ev[a][neg[2]] >= 0) {
-                        emit_tri(ev[a][neg[0]], ev[a][neg[1]], ev[a][neg[2]], g_ref);
+                        emit_tri(ev[a][neg[0]], ev[a][neg[1]], ev[a][neg[2]], g_ref, true);
                     }
                 } else if (nn == 1 && np == 3) {
                     const int a = neg[0];
                     if (ev[a][pos[0]] >= 0 && ev[a][pos[1]] >= 0 && ev[a][pos[2]] >= 0) {
-                        emit_tri(ev[a][pos[0]], ev[a][pos[1]], ev[a][pos[2]], -g_ref);
+                        emit_tri(ev[a][pos[0]], ev[a][pos[1]], ev[a][pos[2]], -g_ref, true);
                     }
                 } else if (np == 2 && nn == 2) {
                     const int a = pos[0], b = pos[1], c = neg[0], d = neg[1];
                     if (ev[a][c] >= 0 && ev[a][d] >= 0 && ev[b][d] >= 0 && ev[b][c] >= 0) {
-                        emit_tri(ev[a][c], ev[a][d], ev[b][d], g_ref);
-                        emit_tri(ev[a][c], ev[b][d], ev[b][c], g_ref);
+                        emit_tri(ev[a][c], ev[a][d], ev[b][d], g_ref, true);
+                        emit_tri(ev[a][c], ev[b][d], ev[b][c], g_ref, true);
                     }
                 }
             }
@@ -437,7 +441,65 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
         }
         mesh.verts.swap(new_v);
 
-        // 6. Deterministic Dual-Graph BFS Consistent-Orientation Pass!
+        // 6. Phase 36: Prune spurious 1-triangle Case-C non-manifold fins (dangling boundary
+        //    triangles attached to a valence > 2 edge) before final Dual-Graph BFS orientation!
+        {
+            const size_t nT0 = mesh.tris.size();
+            struct ERec0 { uint64_t key; uint32_t tri; };
+            std::vector<ERec0> er0;
+            er0.reserve(nT0 * 3);
+            for (uint32_t ti = 0; ti < static_cast<uint32_t>(nT0); ++ti) {
+                const auto& t = mesh.tris[ti];
+                for (int e = 0; e < 3; ++e) {
+                    const uint64_t lo = std::min(t[static_cast<size_t>(e)], t[static_cast<size_t>((e + 1) % 3)]);
+                    const uint64_t hi = std::max(t[static_cast<size_t>(e)], t[static_cast<size_t>((e + 1) % 3)]);
+                    er0.push_back({(lo << 32) | hi, ti});
+                }
+            }
+            std::sort(er0.begin(), er0.end(), [](const ERec0& a, const ERec0& b) {
+                return a.key != b.key ? a.key < b.key : a.tri < b.tri;
+            });
+            std::vector<uint8_t> has_bnd(nT0, 0), has_nm(nT0, 0);
+            for (size_t i = 0; i < er0.size(); ) {
+                size_t j = i + 1;
+                while (j < er0.size() && er0[j].key == er0[i].key) ++j;
+                const size_t cnt = j - i;
+                if (cnt == 1) has_bnd[er0[i].tri] = 1;
+                else if (cnt > 2) {
+                    for (size_t k = i; k < j; ++k) has_nm[er0[k].tri] = 1;
+                }
+                i = j;
+            }
+            std::vector<std::array<uint32_t, 3>> kept;
+            std::vector<uint8_t> kept_c;
+            kept.reserve(nT0);
+            kept_c.reserve(nT0);
+            for (size_t ti = 0; ti < nT0; ++ti) {
+                if (has_nm[ti] && (has_bnd[ti] || (ti < tri_is_case_c.size() && tri_is_case_c[ti]))) continue;
+                kept.push_back(mesh.tris[ti]);
+                kept_c.push_back(ti < tri_is_case_c.size() ? tri_is_case_c[ti] : 0);
+            }
+            if (kept.size() < nT0 && !kept.empty()) {
+                mesh.tris.swap(kept);
+                tri_is_case_c.swap(kept_c);
+                std::vector<uint32_t> rm2(mesh.verts.size(), UINT32_MAX);
+                std::vector<Vec3d> nv2;
+                nv2.reserve(mesh.verts.size());
+                for (auto& t : mesh.tris) {
+                    for (int k = 0; k < 3; ++k) {
+                        uint32_t& id = t[static_cast<size_t>(k)];
+                        if (rm2[id] == UINT32_MAX) {
+                            rm2[id] = static_cast<uint32_t>(nv2.size());
+                            nv2.push_back(mesh.verts[id]);
+                        }
+                        id = rm2[id];
+                    }
+                }
+                mesh.verts.swap(nv2);
+            }
+        }
+
+        // 7. Deterministic Dual-Graph BFS Consistent-Orientation Pass!
         //    Walks every manifold edge (valence == 2) in deterministic triangle-index order and
         //    flips neighbors whose shared half-edge runs in the same direction (u->v == u->v).
         //    On orientable open sheets (wavy_cloth) this yields NME = 0; on non-orientable surfaces
@@ -504,6 +566,47 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
         for (size_t ti = 0; ti < nT; ++ti) {
             if (orient_state[ti] < 0) {
                 std::swap(mesh.tris[ti][1], mesh.tris[ti][2]);
+            }
+        }
+        // Majority-vote local orientation polish: if a triangle disagrees with >= 2 of its 3
+        // manifold neighbors (isolated flip glitch), flipping it strictly reduces orientation conflicts!
+        for (int pass = 0; pass < 3; ++pass) {
+            size_t flipped_any = 0;
+            for (uint32_t ti = 0; ti < static_cast<uint32_t>(nT); ++ti) {
+                int bad = 0, good = 0;
+                for (const DualNbr& nb : dual_adj[ti]) {
+                    const int8_t exp_s = nb.same_dir ? static_cast<int8_t>(-orient_state[ti]) : orient_state[ti];
+                    if (orient_state[nb.tri] != exp_s) ++bad;
+                    else ++good;
+                }
+                if (bad > good) {
+                    orient_state[ti] = static_cast<int8_t>(-orient_state[ti]);
+                    std::swap(mesh.tris[ti][1], mesh.tris[ti][2]);
+                    ++flipped_any;
+                }
+            }
+            if (flipped_any == 0) break;
+        }
+        // Drop any isolated Case-C odd-parity triangle that still leaves a local winding-conflict seam!
+        {
+            std::vector<uint8_t> drop_c(nT, 0);
+            size_t dropped = 0;
+            for (uint32_t ti = 0; ti < static_cast<uint32_t>(nT); ++ti) {
+                if (ti >= tri_is_case_c.size() || !tri_is_case_c[ti]) continue;
+                for (const DualNbr& nb : dual_adj[ti]) {
+                    const int8_t exp_s = nb.same_dir ? static_cast<int8_t>(-orient_state[ti]) : orient_state[ti];
+                    if (orient_state[nb.tri] != exp_s) {
+                        drop_c[ti] = 1;
+                        ++dropped;
+                        break;
+                    }
+                }
+            }
+            if (dropped > 0 && dropped < nT) {
+                std::vector<std::array<uint32_t, 3>> clean_t;
+                clean_t.reserve(nT - dropped);
+                for (size_t ti = 0; ti < nT; ++ti) if (!drop_c[ti]) clean_t.push_back(mesh.tris[ti]);
+                mesh.tris.swap(clean_t);
             }
         }
     } else {

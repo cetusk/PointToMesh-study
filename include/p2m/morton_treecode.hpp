@@ -3,6 +3,7 @@
 #pragma once
 
 #include "exact_plane.hpp"
+#include "parallel_for.hpp"
 
 #include <algorithm>
 #include <array>
@@ -387,13 +388,10 @@ struct MortonTreecode {
         areas.assign(N, 0.0);
         eps.assign(N, 0.0);
         constexpr double PI = 3.14159265358979323846;
-        #pragma omp parallel if(N > 4096)
-        {
+        parallel_for_range(N, 2048, 256, [&](size_t start, size_t end) {
             std::vector<std::pair<double, int32_t>> nbrs;
             nbrs.reserve(static_cast<size_t>(k_area) + 2);
-            #pragma omp for schedule(dynamic, 256)
-            for (int64_t ii = 0; ii < static_cast<int64_t>(N); ++ii) {
-                size_t i = static_cast<size_t>(ii);
+            for (size_t i = start; i < end; ++i) {
                 knn_query(points[i], k_area + 1, nbrs);
                 double r2 = (nbrs.size() >= 2) ? nbrs.back().first : 1e-6;
                 // Local disk area divided by k_area
@@ -401,7 +399,7 @@ struct MortonTreecode {
                 areas[i] = a;
                 eps[i] = std::max(eps_mult * std::sqrt(a / PI), 1e-5 * bbox_size);
             }
-        }
+        });
     }
 
     // Update all multipole moments bottom-up for a given normal vector field (O(N)!)

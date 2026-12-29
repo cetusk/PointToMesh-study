@@ -5,6 +5,7 @@
 #include "field.hpp"
 #include "mesh.hpp"
 #include "morton_treecode.hpp"
+#include "parallel_for.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -77,33 +78,35 @@ inline double run_dwg_jacobi_cpu(MortonTreecode& tree,
 
     for (int it = 0; it < iters; ++it) {
         tree.update_moments(normals);
-        double w_sum = 0.0;
-        for (size_t i = 0; i < N; ++i) {
-            auto ev = tree.eval_point(tree.points[i], normals, theta, true, use_g3r);
-            w_vals[i] = ev.w;
-            w_sum += ev.w;
-            Vec3d g = ev.neg_grad;
-            if (use_g3r) {
-                // Subtract damped tangential Green's 3rd identity residual projected orthogonal to g_hat
-                Vec3d ghat = normalize(g);
-                Vec3d r_tan = ev.g3_res - ghat * dot(ev.g3_res, ghat);
-                double gmag = norm(g);
-                if (gmag > 1e-12) {
-                    // Scale r_tan relative to gmag via inverse local radius (1 / bbox_size)
-                    Vec3d target = normalize(ghat - r_tan * (g3r_beta / std::max(tree.bbox_size, 1e-6)));
-                    next_n[i] = normalize(target * (1.0 - damping) + normals[i] * damping);
+        parallel_for_range(N, 512, 128, [&](size_t start, size_t end) {
+            for (size_t i = start; i < end; ++i) {
+                auto ev = tree.eval_point(tree.points[i], normals, theta, true, use_g3r);
+                w_vals[i] = ev.w;
+                Vec3d g = ev.neg_grad;
+                if (use_g3r) {
+                    // Subtract damped tangential Green's 3rd identity residual projected orthogonal to g_hat
+                    Vec3d ghat = normalize(g);
+                    Vec3d r_tan = ev.g3_res - ghat * dot(ev.g3_res, ghat);
+                    double gmag = norm(g);
+                    if (gmag > 1e-12) {
+                        Vec3d target = normalize(ghat - r_tan * (g3r_beta / std::max(tree.bbox_size, 1e-6)));
+                        next_n[i] = normalize(target * (1.0 - damping) + normals[i] * damping);
+                    } else {
+                        next_n[i] = normals[i];
+                    }
                 } else {
-                    next_n[i] = normals[i];
-                }
-            } else {
-                Vec3d ghat = normalize(g);
-                if (norm(ghat) > 0.5) {
-                    next_n[i] = normalize(ghat * (1.0 - damping) + normals[i] * damping);
-                } else {
-                    next_n[i] = normals[i];
+                    Vec3d ghat = normalize(g);
+                    if (norm(ghat) > 0.5) {
+                        next_n[i] = normalize(ghat * (1.0 - damping) + normals[i] * damping);
+                    } else {
+                        next_n[i] = normals[i];
+                    }
                 }
             }
-        }
+        });
+        // Deterministic sequential reduction in strict index order (bit-identical to 1-thread!)
+        double w_sum = 0.0;
+        for (size_t i = 0; i < N; ++i) w_sum += w_vals[i];
         normals.swap(next_n);
         // Ensure global outward orientation: closed surfaces have mean w(p_i) ~= +0.5 (> 0)
         if (it == iters - 1 && w_sum < 0.0) {
@@ -115,11 +118,13 @@ inline double run_dwg_jacobi_cpu(MortonTreecode& tree,
     // Re-evaluate final median iso-value w_iso
     if (N == 0) return 0.5;
     tree.update_moments(normals);
+    parallel_for_range(N, 512, 128, [&](size_t start, size_t end) {
+        for (size_t i = start; i < end; ++i) {
+            w_vals[i] = tree.eval_point(tree.points[i], normals, theta, false, false).w;
+        }
+    });
     double w_sum = 0.0;
-    for (size_t i = 0; i < N; ++i) {
-        w_vals[i] = tree.eval_point(tree.points[i], normals, theta, false, false).w;
-        w_sum += w_vals[i];
-    }
+    for (size_t i = 0; i < N; ++i) w_sum += w_vals[i];
     if (w_sum < 0.0) {
         for (auto& n : normals) n = -n;
         for (auto& w : w_vals) w = -w;
@@ -148,96 +153,97 @@ inline void bilateral_filter_normals(const MortonTreecode& tree,
     std::vector<std::vector<std::pair<double, int32_t>>> knn;
     if (!use_pre) {
         knn.resize(N);
-        #pragma omp parallel for schedule(dynamic, 256)
-        for (int64_t i = 0; i < static_cast<int64_t>(N); ++i) {
-            tree.knn_query(tree.points[static_cast<size_t>(i)], k_nbr, knn[static_cast<size_t>(i)]);
-        }
+        parallel_for_range(N, 1024, 256, [&](size_t start, size_t end) {
+            for (size_t i = start; i < end; ++i) {
+                tree.knn_query(tree.points[i], k_nbr, knn[i]);
+            }
+        });
     }
 
     // Measure local normal consistency (flat interior points have high consistency, crease points low)
     std::vector<double> flatness(N, 1.0);
-    #pragma omp parallel for schedule(static)
-    for (int64_t ii = 0; ii < static_cast<int64_t>(N); ++ii) {
-        const size_t i = static_cast<size_t>(ii);
-        double s = 0.0;
-        int cnt = 0;
-        if (use_pre) {
-            const int32_t* row = pre_knn_idx->data() + i * static_cast<size_t>(pre_k);
-            for (int m = 0; m < pre_k; ++m) {
-                int32_t j = row[m];
-                if (j < 0 || static_cast<size_t>(j) >= N) continue;
-                s += std::max(0.0, dot(normals[i], normals[static_cast<size_t>(j)]));
-                ++cnt;
+    parallel_for_range(N, 2048, 512, [&](size_t start, size_t end) {
+        for (size_t i = start; i < end; ++i) {
+            double s = 0.0;
+            int cnt = 0;
+            if (use_pre) {
+                const int32_t* row = pre_knn_idx->data() + i * static_cast<size_t>(pre_k);
+                for (int m = 0; m < pre_k; ++m) {
+                    int32_t j = row[m];
+                    if (j < 0 || static_cast<size_t>(j) >= N) continue;
+                    s += std::max(0.0, dot(normals[i], normals[static_cast<size_t>(j)]));
+                    ++cnt;
+                }
+            } else {
+                for (const auto& [d2, j] : knn[i]) {
+                    (void)d2;
+                    s += std::max(0.0, dot(normals[i], normals[static_cast<size_t>(j)]));
+                    ++cnt;
+                }
             }
-        } else {
-            for (const auto& [d2, j] : knn[i]) {
-                (void)d2;
-                s += std::max(0.0, dot(normals[i], normals[static_cast<size_t>(j)]));
-                ++cnt;
-            }
+            flatness[i] = (cnt == 0) ? 1.0 : (s / static_cast<double>(cnt));
         }
-        flatness[i] = (cnt == 0) ? 1.0 : (s / static_cast<double>(cnt));
-    }
+    });
 
     std::vector<Vec3d> next_n(N);
     for (int pass = 0; pass < passes; ++pass) {
-        #pragma omp parallel for schedule(static)
-        for (int64_t ii = 0; ii < static_cast<int64_t>(N); ++ii) {
-            const size_t i = static_cast<size_t>(ii);
-            const Vec3d& pi = tree.points[i];
-            const Vec3d& ni = normals[i];
-            if (use_pre) {
-                const int32_t* row = pre_knn_idx->data() + i * static_cast<size_t>(pre_k);
-                double max_d2 = 0.0;
-                int valid = 0;
-                for (int m = 0; m < pre_k; ++m) {
-                    int32_t j = row[m];
-                    if (j < 0 || static_cast<size_t>(j) >= N) continue;
-                    Vec3d d = tree.points[static_cast<size_t>(j)] - pi;
-                    double d2 = dot(d, d);
-                    if (d2 > max_d2) max_d2 = d2;
-                    ++valid;
+        parallel_for_range(N, 2048, 512, [&](size_t start, size_t end) {
+            for (size_t i = start; i < end; ++i) {
+                const Vec3d& pi = tree.points[i];
+                const Vec3d& ni = normals[i];
+                if (use_pre) {
+                    const int32_t* row = pre_knn_idx->data() + i * static_cast<size_t>(pre_k);
+                    double max_d2 = 0.0;
+                    int valid = 0;
+                    for (int m = 0; m < pre_k; ++m) {
+                        int32_t j = row[m];
+                        if (j < 0 || static_cast<size_t>(j) >= N) continue;
+                        Vec3d d = tree.points[static_cast<size_t>(j)] - pi;
+                        double d2 = dot(d, d);
+                        if (d2 > max_d2) max_d2 = d2;
+                        ++valid;
+                    }
+                    if (valid <= 1) { next_n[i] = ni; continue; }
+                    double sigma_s2 = std::max(max_d2 * 0.5, 1e-12);
+                    double inv_2ss2 = 0.5 / sigma_s2;
+                    Vec3d acc{0, 0, 0};
+                    for (int m = 0; m < pre_k; ++m) {
+                        int32_t j = row[m];
+                        if (j < 0 || static_cast<size_t>(j) >= N) continue;
+                        double nd = dot(ni, normals[static_cast<size_t>(j)]);
+                        if (nd < hard_cos) continue;
+                        Vec3d dv = tree.points[static_cast<size_t>(j)] - pi;
+                        double d2 = dot(dv, dv);
+                        double diff = 1.0 - nd;
+                        double f = flatness[static_cast<size_t>(j)];
+                        double f2 = f * f;
+                        double fw = 0.25 + 0.75 * (f2 * f2);
+                        double w = fw * std::exp(-d2 * inv_2ss2) * std::exp(-(diff * diff) * inv_2sr2);
+                        acc = acc + normals[static_cast<size_t>(j)] * w;
+                    }
+                    Vec3d out = normalize(acc);
+                    next_n[i] = (norm(out) > 0.5) ? out : ni;
+                } else {
+                    const auto& nbrs = knn[i];
+                    if (nbrs.size() <= 1) { next_n[i] = ni; continue; }
+                    double sigma_s2 = std::max(nbrs.back().first * 0.5, 1e-12);
+                    double inv_2ss2 = 0.5 / sigma_s2;
+                    Vec3d acc{0, 0, 0};
+                    for (const auto& [d2, j] : nbrs) {
+                        double nd = dot(ni, normals[static_cast<size_t>(j)]);
+                        if (nd < hard_cos) continue;
+                        double diff = 1.0 - nd;
+                        double f = flatness[static_cast<size_t>(j)];
+                        double f2 = f * f;
+                        double fw = 0.25 + 0.75 * (f2 * f2);
+                        double w = fw * std::exp(-d2 * inv_2ss2) * std::exp(-(diff * diff) * inv_2sr2);
+                        acc = acc + normals[static_cast<size_t>(j)] * w;
+                    }
+                    Vec3d out = normalize(acc);
+                    next_n[i] = (norm(out) > 0.5) ? out : ni;
                 }
-                if (valid <= 1) { next_n[i] = ni; continue; }
-                double sigma_s2 = std::max(max_d2 * 0.5, 1e-12);
-                double inv_2ss2 = 0.5 / sigma_s2;
-                Vec3d acc{0, 0, 0};
-                for (int m = 0; m < pre_k; ++m) {
-                    int32_t j = row[m];
-                    if (j < 0 || static_cast<size_t>(j) >= N) continue;
-                    double nd = dot(ni, normals[static_cast<size_t>(j)]);
-                    if (nd < hard_cos) continue;
-                    Vec3d dv = tree.points[static_cast<size_t>(j)] - pi;
-                    double d2 = dot(dv, dv);
-                    double diff = 1.0 - nd;
-                    double f = flatness[static_cast<size_t>(j)];
-                    double f2 = f * f;
-                    double fw = 0.25 + 0.75 * (f2 * f2);
-                    double w = fw * std::exp(-d2 * inv_2ss2) * std::exp(-(diff * diff) * inv_2sr2);
-                    acc = acc + normals[static_cast<size_t>(j)] * w;
-                }
-                Vec3d out = normalize(acc);
-                next_n[i] = (norm(out) > 0.5) ? out : ni;
-            } else {
-                const auto& nbrs = knn[i];
-                if (nbrs.size() <= 1) { next_n[i] = ni; continue; }
-                double sigma_s2 = std::max(nbrs.back().first * 0.5, 1e-12);
-                double inv_2ss2 = 0.5 / sigma_s2;
-                Vec3d acc{0, 0, 0};
-                for (const auto& [d2, j] : nbrs) {
-                    double nd = dot(ni, normals[static_cast<size_t>(j)]);
-                    if (nd < hard_cos) continue;
-                    double diff = 1.0 - nd;
-                    double f = flatness[static_cast<size_t>(j)];
-                    double f2 = f * f;
-                    double fw = 0.25 + 0.75 * (f2 * f2);
-                    double w = fw * std::exp(-d2 * inv_2ss2) * std::exp(-(diff * diff) * inv_2sr2);
-                    acc = acc + normals[static_cast<size_t>(j)] * w;
-                }
-                Vec3d out = normalize(acc);
-                next_n[i] = (norm(out) > 0.5) ? out : ni;
             }
-        }
+        });
         normals.swap(next_n);
     }
 }
@@ -719,25 +725,27 @@ inline TangentPatchDecomp build_tangent_patches(const MortonTreecode& tree,
                                std::vector<Vec3d>& pca_n) {
         knn.assign(N, {});
         pca_n.assign(N, {1, 0, 0});
-        #pragma omp parallel for schedule(dynamic, 256)
-        for (int32_t i = 0; i < N; ++i) {
-            tree.knn_query(tree.points[i], k_use, knn[i]);
-            const auto& nbrs = knn[i];
-            if (nbrs.size() < 3) continue;
-            Vec3d mean{0, 0, 0};
-            for (const auto& [d2, j] : nbrs) { (void)d2; mean = mean + tree.points[j]; }
-            mean = mean / static_cast<double>(nbrs.size());
-            double C[3][3] = {{0}};
-            for (const auto& [d2, j] : nbrs) {
-                (void)d2;
-                Vec3d d = tree.points[j] - mean;
-                double v[3] = {d.x, d.y, d.z};
-                for (int r = 0; r < 3; ++r)
-                    for (int c = 0; c < 3; ++c)
-                        C[r][c] += v[r] * v[c];
+        parallel_for_range(static_cast<size_t>(N), 1024, 256, [&](size_t start, size_t end) {
+            for (size_t ii = start; ii < end; ++ii) {
+                const int32_t i = static_cast<int32_t>(ii);
+                tree.knn_query(tree.points[i], k_use, knn[i]);
+                const auto& nbrs = knn[i];
+                if (nbrs.size() < 3) continue;
+                Vec3d mean{0, 0, 0};
+                for (const auto& [d2, j] : nbrs) { (void)d2; mean = mean + tree.points[j]; }
+                mean = mean / static_cast<double>(nbrs.size());
+                double C[3][3] = {{0}};
+                for (const auto& [d2, j] : nbrs) {
+                    (void)d2;
+                    Vec3d d = tree.points[j] - mean;
+                    double v[3] = {d.x, d.y, d.z};
+                    for (int r = 0; r < 3; ++r)
+                        for (int c = 0; c < 3; ++c)
+                            C[r][c] += v[r] * v[c];
+                }
+                pca_n[i] = smallest_eigenvector_3x3(C, &out.planarity[i]);
             }
-            pca_n[i] = smallest_eigenvector_3x3(C, &out.planarity[i]);
-        }
+        });
     };
 
     // 1. Reuse GPU-computed k-NN + PCA when provided (80-100x faster on 500K pts!), else CPU!

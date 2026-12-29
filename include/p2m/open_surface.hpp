@@ -21,7 +21,7 @@ struct SensorLatticeMeshOptions {
     double max_edge_len_m = 1.25;    // reject overly long grazing triangles (meters)
     double min_range_m = 1.5;        // exclude ego-vehicle roof reflections
     double max_range_m = 80.0;       // max valid LiDAR range
-    int max_rings = 64;
+    int max_rings = 256;             // Phase 36: supports 16/32/64/128/256-ch rotating LiDARs
 };
 
 struct SensorLatticeMeshStats {
@@ -99,7 +99,7 @@ inline TriMesh reconstruct_lidar_sensor_lattice(const std::vector<Vec3d>& scan_p
             min_e = std::min(min_e, elev[i]);
             max_e = std::max(max_e, elev[i]);
         }
-        num_rings = opt.max_rings;
+        num_rings = std::min(opt.max_rings, 64);
         double span = std::max(max_e - min_e, 1e-6);
         for (size_t i = 0; i < scan_pts.size(); ++i) {
             int r = static_cast<int>((max_e - elev[i]) / span * (num_rings - 1) + 0.5);

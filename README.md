@@ -149,6 +149,10 @@
 - **軸 1（大規模スケーリング `10K → 5M` 点）**：車載 LiDAR（`.bin`）は **500 万点を `85.9 ms`（`58.21 Mpts/s`）**、都市 ALS 空間タイリングは **200 万点（`4×4×1`）を大域 `SI=NME=Deg=0`**、有機 `armadillo` 100 万点（`N=128`）は単スレッド CPU でも **`CD=2.202 / F1@1.0%=100.00% / NC=0.9700 / SI=BE=NME=Deg=0`**。
 - **軸 2（未見形状を含む 25 形状横断汎化）**：未見 `libigl` 実形状（`bumpy` `F1=98.15%`, `horse_quad` `F1=99.18%`, `cheburashka`, `decimated-knight`, 開曲面 `camelhead` $\chi=1$）10/10 が **`SI=NME=0`・細長 `<1.12%`**。未見非凸建築 **T 字建築・3 段階段** は `PolyFit-Lite` がいずれも **理論最小 `28` 三角形（`411–415 ms`, `NC=0.985`, `χ=2`）** で再構成。未見交差セールを含む `--udf` 4 形状も **`58.6–103.8 ms / SI=0 / Deg=0`**。
 - **軸 3（極限ストレス行列）**：MVS ゴースト外れ値 **`2% → 20%`（最大 3,919 点）** でも既定 `--auto-sor` により **`CD=2.771`（劣化 0.000）・`NC=0.9773`・厳密 `χ=2, SI=0`** を完全維持。欠損 `20% / 40% / 60%` でも `--auto-open` が 3/3 自動発動し観測面 `F1@1.0%=97.95–99.21% / SI=0`。
+- **Phase 36 大規模ベンチマーク反映改善**（検証 JSON: [`docs/phase36_improvements_verify.json`](docs/phase36_improvements_verify.json)）：
+  - **ゼロ依存・決定論マルチスレッド C++20 [`parallel_for.hpp`](include/p2m/parallel_for.hpp)**：OpenMP 不要の `std::thread` ワークスティーリング（WASM では自動インライン化・非ネスト保護）を導入し、**単スレッド時と SHA-256 ビット完全一致のまま CPU 実行を最大 8.45× 高速化**（`armadillo 1M` `N=64`: `43.51 s → 5.15 s` [8.45×] / `N=128`: `48.35 s → 6.59 s` [7.34×]、`UrbanALS 2M`: `108.83 s → 18.00 s` [6.05×]、`PolyFit-Lite` L 字・T 字建築: `464 ms → 123–138 ms` [3.5×]）。
+  - **128ch / 256ch 高密度回転 LiDAR 対応**（[`open_surface.hpp`](include/p2m/open_surface.hpp)）：`max_rings` 上限を `64 → 256` へ拡張し、`2M / 5M` 点 128ch スキャンで **128 リング完全検出・`49.2 ms`（`40.65 Mpts/s`, `452K tris`, `SI=NME=Deg=0`）・500 万点 `99.4 ms`（`50.30 Mpts/s`）** を達成（64ch 回帰ゼロ）。
+  - **`MeshUDF --udf` 局所多数決配向ポリッシュ＋並列化**：`mobius_strip` `45.9 ms` (`1.49×`, `NME=0`)、`wavy_cloth` / `crossed_sails` の残余配向競合をさらに削減（全件 `SI=0, Deg=0, cnt>2=0`, 2×SHA-256 一致）。
 
 - **Phase 31 両輪拡張：100% 決定論 C++20/CUDA 拡張＋AI 厳密ビット再現＆実世界対応**（検証 JSON: [`docs/phase31_dual_track_verify.json`](docs/phase31_dual_track_verify.json) / 自動 CI: [`.github/workflows/ci.yml`](.github/workflows/ci.yml)）：
   - **Track 1（100% 決定論 C++20 / CUDA / WASM 拡張）**：
@@ -295,8 +299,9 @@ include/p2m/   C++20 ヘッダオンリー本体（外部依存ゼロ）
                  octbsp_contouring.hpp              GpuBrickKuhn・OctBSP・厳密凸半空間 B-Rep・共面縮約
                  analytic_csg.hpp                   Weingarten 形状作用素・円柱/球/平面 CSG-VHO
                  open_surface.hpp                   SensorLattice LiDAR・開曲面バルーン切除
-                 mesh_udf.hpp                       Phase 33 エッジ正規化 Kuhn-6 MeshUDF・Dual-Graph BFS 配向（ゼロ厚み/非向き付け可能曲面）
-                 polyfit_lite.hpp                   Phase 34 非凸多面体 B-Rep（厳密 FixedInt 平面配置 BSP＋Dinic s-t Min-Cut＋共面縮約）
+                 mesh_udf.hpp                       Phase 33–36 エッジ正規化 Kuhn-6 MeshUDF・Dual-Graph BFS 配向（ゼロ厚み/非向き付け可能曲面）
+                 polyfit_lite.hpp                   Phase 34–36 非凸多面体 B-Rep（厳密 FixedInt 平面配置 BSP＋Dinic s-t Min-Cut＋共面縮約）
+                 parallel_for.hpp                   Phase 36 ゼロ依存・決定論 C++20 マルチスレッド並列化（OpenMP 不要・WASM 自動単スレッド）
                  real_world_io.hpp                  汎用 .ply/.las/.xyz/.bin I/O・自動 SOR・自動開曲面判定・RGB 色転写
                  spatial_tiling.hpp                 異方性アウトオブコア空間タイリング（6 面厳密クリップ・大域 SI=0）
                  temporal_4d.hpp                    4D Block-Flow 法線移流 & .p2mn バイナリ I/O

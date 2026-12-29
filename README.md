@@ -12,7 +12,7 @@
 
 | 時期 | 論文 | 内容 |
 |---|---|---|
-| 2026-12 | [Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | **全 24 頁（A4 2 段組・300 DPI 3D 比較図 10 点・表 10 点）**: `Patch-DWG`・`OD-GWN`・`QBJP`・`JetSubdiv-OD`・GPU 反復 Brick フロンティア閉包・7 方向 Kuhn-6（`SubSec-1M`）・GPU 開曲面バルーン切除・厳密整数凸 B-Rep・`Weingarten-CSG` の理論命題 4 件、同一 Tesla T4 GPU 上での SIGGRAPH SOTA 含む 8 手法 × 23 形状全実測、Track 4 エコシステム統合（`.pcc3` / 4D 時間コヒーレント / `EMBER++` 無修復 CSG）、一般実世界点群 6 スイート（RGB-D・5% MVS 外れ値・室内スキャン・公式 KITTI 64ch LiDAR・200m 都市 ALS `.las`・ゼロ回帰監査）、**Phase 19 GPU 常駐高速化・Phase 20 高精細滑らか曲面エンジン（`FairOD` / `AdaptSubdiv-OD`）・Phase 22 高雑音平滑＋ディテール両立回復（`Hybrid-HQEF`）・Phase 24–28 自己教師あり次元分解＆細部ワースト誤差特化 AI エンジン（`HyperManifold-SDF`：Dual-Space 符号付き空球彫刻＋厳密最近傍 Focal-OHEM `320` 幅 MLP＋選択バイアスゼロの LOO-SURE 2 スケール `49×49 eigh` 彫刻 `1.1–1.8s`＋2 段階狭帯域 `N=320` 厳密 `SI=0` `--sdf-grid`）**、9 項目アブレーション、負の結果・シャノン限界解析を収録 |
+| 2026-12 | [Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | **全 25 頁（A4 2 段組・300 DPI 3D 比較図 11 点・表 10 点）**: `Patch-DWG`・`OD-GWN`・`QBJP`・`JetSubdiv-OD`・GPU 反復 Brick フロンティア閉包・7 方向 Kuhn-6（`SubSec-1M`）・GPU 開曲面バルーン切除・厳密整数凸 B-Rep・`Weingarten-CSG` の理論命題 4 件、同一 Tesla T4 GPU 上での SIGGRAPH SOTA 含む 8 手法 × 23 形状全実測、Track 4 エコシステム統合（`.pcc3` / 4D 時間コヒーレント / `EMBER++` 無修復 CSG）、一般実世界点群 6 スイート（RGB-D・5% MVS 外れ値・室内スキャン・公式 KITTI 64ch LiDAR・200m 都市 ALS `.las`・ゼロ回帰監査）、**Phase 19 GPU 常駐高速化・Phase 20 高精細滑らか曲面エンジン（`FairOD` / `AdaptSubdiv-OD`）・Phase 22/29 高雑音平滑＋1D 細管保護ディテール回復（`Hybrid-HQEF`）・Phase 24–29 自己教師あり汎用高次 AI エンジン（`HyperManifold-SDF`：平面適応帯域＋厳密最近傍 Focal-OHEM＋LOO-SURE 2 スケール `eigh`＋全ノイズ域ゼロ平均 `iso_shift`＋適応粗密 `N=320` 抽出＋異種 6 幾何ファミリー横断監査）**、9 項目アブレーション、負の結果・シャノン限界解析を収録 |
 
 ---
 
@@ -105,6 +105,10 @@
 | | **Phase 28 (`N=320`)** | **`0` / 2** | 8.89 | **0.9164** | 9.62 / **45.4°** | 11.15 / 70.9° | 8.17 / **33.6°** | **+0.00 / 16.6°** |
 
 > **`arm_02` では全 4 細部ワースト指標（`p99`, `Tips/Creases`, `Ultra-Thin 爪`, `Concave 溝`, `Smooth`）すべてで正解法線 Oracle を突破** しつつ厳密 `χ=2, SI=0` を達成。**`bunny_02` でも LOO-SURE により背中の斑点を完全消滅させ（`Smooth90: 22.8° → 11.4°`）、極薄耳縁 `ang90 = 24.1°`（Oracle 比 `-13.9°`）** を達成した。一方、`0.5%–1.0%` 極端雑音では滑らか面・凹溝法線で Oracle を大差で上回るものの、単一形状シャノン限界により極薄先端 `p95` は Oracle に一歩譲る正直な限界も記録している。
+
+- **Phase 29 異種 6 幾何ファミリー横断監査＆5 大汎用改善**（比較図: [`docs/phase29_diverse_generalization.png`](docs/phase29_diverse_generalization.png) / JSON: [`docs/phase29_diverse_generalization.json`](docs/phase29_diverse_generalization.json)）：
+  - Bunny/Armadillo 以外の 6 形状（`fandisk_02`・種数 4 `fertility_g4_03`・鋭棘 `knight_03`・極薄角/尻尾 `cow_03`・0.5% 雑音 `trefoil_knot_05`・90° 貫通穴 `drilled_cube_02`）＋回帰 2 形状（全 8/8 厳密 `SI=BndE=NME=Deg=0`）を検証。
+  - **5 大改善の実測効果**：(1) 平面 4.5× 正則化＋複雑度適応 `max_alpha`＋稜線保護（`fandisk_02` 過去最高 `FtNC=0.9288` / `Thin90: 39.6°→20.3°` / `Smooth90: 9.1°→7.9°`、`knight_03` `Tips p95=4.91` で Oracle `4.97` 突破）、(2) 全ノイズ域連続ゼロ平均 `iso_shift`（8/8 形状で `|bias| <= 0.09`、`trefoil_knot_05` `CD=3.297 / p99=7.27` で Oracle `3.335 / 7.33` 突破）、(3) 適応粗密抽出 `--extract-res 224 --detail` による全 8 形状 **抽出時間 1.7–1.9× 高速化＆三角形数 50% 削減**（`drilled_cube 180→105s`, `knot 87→48s`, `arm_02 48→27s`）、(4) 古典 CUDA `Hybrid-HQEF` への 1D 細管保護逆移植による **`cow_03` 尻尾・角救済（`p99: 33.73 → 12.34`）**、(5) 種数 4 `fertility`（厳密 `χ=-6`）・貫通穴 `drilled_cube` / `knot`（厳密 `χ=0`）完全保持。
 
 ---
 

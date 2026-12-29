@@ -160,6 +160,7 @@ struct RunnerOptions {
     int fair_flips = 2;
     int fair_iters = 2;
     int subdiv_iters = 0;
+    int sdf_extract_res = 0;  // Phase 29: optional coarse base resolution for --sdf-grid adaptive refinement
 };
 
 struct SingleRunStats {
@@ -1523,9 +1524,31 @@ static int run_sdf_grid_mode(const std::string& grid_path,
     gf.vals = &gvals;
 
     p2m::OctBSPOptions bo;
-    bo.grid_res = N;
-    bo.domain_half = B;
-    bo.precomputed_grid = &gvals;
+    std::vector<double> gvals_base;
+    int ext_N = (opt.sdf_extract_res >= 32 && opt.sdf_extract_res < N) ? opt.sdf_extract_res : N;
+    if (ext_N < N) {
+        const size_t eN1 = static_cast<size_t>(ext_N) + 1;
+        gvals_base.resize(eN1 * eN1 * eN1);
+        const double eh = (2.0 * B) / static_cast<double>(ext_N);
+        #pragma omp parallel for schedule(static)
+        for (int64_t iz = 0; iz <= ext_N; ++iz) {
+            double z = -B + iz * eh;
+            for (int64_t iy = 0; iy <= ext_N; ++iy) {
+                double y = -B + iy * eh;
+                size_t row = (static_cast<size_t>(iz) * eN1 + static_cast<size_t>(iy)) * eN1;
+                for (int64_t ix = 0; ix <= ext_N; ++ix) {
+                    gvals_base[row + static_cast<size_t>(ix)] = gf.sdf({-B + ix * eh, y, z});
+                }
+            }
+        }
+        bo.grid_res = ext_N;
+        bo.domain_half = B;
+        bo.precomputed_grid = &gvals_base;
+    } else {
+        bo.grid_res = N;
+        bo.domain_half = B;
+        bo.precomputed_grid = &gvals;
+    }
     bo.flat_cos_thresh = 2.0;
     bo.sharp_cos_thresh = -2.0;
     bo.allow_unconditional_opposite = false;
@@ -1540,7 +1563,7 @@ static int run_sdf_grid_mode(const std::string& grid_path,
 
     p2m::SmoothFairingStats fst{};
     if (opt.use_fair && mesh.tris.size() >= 8) {
-        const double cell_h = (2.0 * B) / static_cast<double>(N);
+        const double cell_h = (2.0 * B) / static_cast<double>(ext_N);
         p2m::OdEvalFn eval_fn = [&](const std::vector<p2m::Vec3d>& qpts, std::vector<double>& out_f) {
             out_f.resize(qpts.size());
             #pragma omp parallel for schedule(static) if(qpts.size() > 2048)
@@ -1588,6 +1611,11 @@ static int run_sdf_grid_mode(const std::string& grid_path,
         fopt.flip_passes = opt.fair_flips;
         fopt.fair_iters = opt.fair_iters;
         fopt.subdiv_iters = opt.subdiv_iters;
+        if (ext_N < N && fopt.subdiv_iters > 0) {
+            fopt.subdiv_curv_deg = 12.0;
+            fopt.subdiv_resid_frac = 0.12 * cell_h;
+            fopt.max_split_frac = 0.35;
+        }
         fopt.taubin_post_weight = 0.0;
         fopt.bilateral_iters = 0;
         p2m::fair_and_refine_smooth_surface(mesh, cell_h, eval_fn, proj_fn, fopt, &fst);
@@ -1639,6 +1667,7 @@ static int run_one_cli(int argc, char** argv) {
         try {
             if ((a == "--ply" || a == "--in") && i + 1 < argc) in_path = argv[++i];
             else if (a == "--sdf-grid" && i + 1 < argc) sdf_grid_path = argv[++i];
+            else if (a == "--extract-res" && i + 1 < argc) opt.sdf_extract_res = std::stoi(argv[++i]);
             else if (a == "--out" && i + 1 < argc) out_obj = argv[++i];
             else if (a == "--out-ply" && i + 1 < argc) out_ply = argv[++i];
             else if (a == "--res" && i + 1 < argc) opt.grid_N = std::stoi(argv[++i]);

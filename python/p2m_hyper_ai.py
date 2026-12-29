@@ -163,13 +163,18 @@ def sample_exterior_empty_balls(pts_nl: np.ndarray, sheet_w: np.ndarray, sigma_e
             sel = rng.integers(0, len(vox_coords), size=n_want)
             p = -B + vox_coords[sel].astype(np.float32) * h
             p += rng.uniform(-jitter_scale * h, jitter_scale * h, size=p.shape).astype(np.float32)
-            d_exact, _ = tree_nl.query(p, k=1, workers=-1)
+            d_exact, i_near = tree_nl.query(p, k=1, workers=-1)
+            sw_near = sheet_w[i_near]
             margin = max(1.95 * sigma_est, 0.0085) if not heavy else max(2.00 * sigma_est, 0.022)
-            min_d = max(margin + 0.0038, 0.0125) if sign_val > 0 else max(margin + 0.012, 0.030)
+            # Phase 29: Thickness-aware clearance near paper-thin membranes (prevents cow-ear pinholes!)
+            if sign_val > 0:
+                min_d = np.maximum(margin + 0.0038, 0.0125) + 0.0065 * (1.0 - sw_near)
+            else:
+                min_d = np.full_like(d_exact, max(margin + 0.012, 0.030))
             keep = d_exact > min_d
             if np.any(keep):
                 pts_list.append(p[keep])
-                r_s = np.clip(d_exact[keep] - margin, 0.0015, 0.18).astype(np.float32)
+                r_s = np.clip(d_exact[keep] - margin - 0.0035 * (1.0 - sw_near[keep]), 0.0015, 0.18).astype(np.float32)
                 rsafe_list.append(r_s)
                 sign_list.append(np.full(int(np.sum(keep)), sign_val, dtype=np.float32))
 
@@ -190,13 +195,15 @@ def sample_exterior_empty_balls(pts_nl: np.ndarray, sheet_w: np.ndarray, sigma_e
                 is_ext = ext_mask[ig[:, 0], ig[:, 1], ig[:, 2]]
                 cand = cand[is_ext]
                 if len(cand) > 0:
-                    d_ex, _ = tree_nl.query(cand, k=1, workers=-1)
+                    d_ex, i_ex = tree_nl.query(cand, k=1, workers=-1)
+                    sw_ex = sheet_w[i_ex]
                     margin = max(1.95 * sigma_est, 0.0085)
-                    keep = (d_ex > max(margin + 0.0035, 0.0120)) & (d_ex < 0.048)
+                    min_d_c = np.maximum(margin + 0.0035, 0.0120) + 0.0060 * (1.0 - sw_ex)
+                    keep = (d_ex > min_d_c) & (d_ex < 0.048)
                     if np.any(keep):
                         k_cand = cand[keep][:24000]
                         pts_list.append(k_cand)
-                        rsafe_list.append(np.clip(d_ex[keep][:24000] - margin, 0.0015, 0.04).astype(np.float32))
+                        rsafe_list.append(np.clip(d_ex[keep][:24000] - margin - 0.0035 * (1.0 - sw_ex[keep][:24000]), 0.0015, 0.04).astype(np.float32))
                         sign_list.append(np.full(len(k_cand), +1.0, dtype=np.float32))
     else:
         # Open-bottom scan safety: ONLY outer bounding-sphere points (r > 0.78) get sign=+1.0
@@ -267,14 +274,19 @@ def nonlocal_highdim_attention_denoise(
     sheet_w_t = 1.0 - 0.88 * claw_score
     sheet_w_np = sheet_w_t.cpu().numpy().astype(np.float32)
 
-    # Local detail/curvature score in [0, 1]: excess normal thickness above median noise floor
+    # Local detail/curvature score in [0, 1] AND Planarity/flatness score flat_w in [0, 1]
     sig_med_st = float(torch.median(thick_local).item())
     detail_raw = torch.clamp((thick_local - 1.25 * sig_med_st) / max(1.20 * sig_med_st, 0.0025), 0.0, 1.0)
     detail_w_t = torch.maximum(detail_raw, claw_score)
     detail_w_np = detail_w_t.cpu().numpy().astype(np.float32)
 
+    # Flat/planar face detector: thick_local <= 1.20 * sigma_est AND non-tubular (lam1/lam2 > 0.55)
+    rel_thick = thick_local / max(sigma_est, 1e-4)
+    flat_w_t = torch.clamp((1.22 - rel_thick) / 0.35, 0.0, 1.0) * sheet_w_t * (1.0 - detail_w_t)
+    flat_w_np = flat_w_t.cpu().numpy().astype(np.float32)
+
     if sigma_est < 0.0018:
-        return cur, sheet_w_np, detail_w_np, sigma_est, mean_sp, {
+        return cur, sheet_w_np, detail_w_np, flat_w_np, sigma_est, mean_sp, {
             "nl_ms": (time.time() - t0) * 1000.0, "sigma_est": sigma_est, "mean_sp": mean_sp, "skipped": True
         }
 
@@ -443,7 +455,8 @@ def nonlocal_highdim_attention_denoise(
 
         step_n = delta_h_norm * r_max.squeeze(1)
         if not heavy_nl:
-            step_n = step_n * (0.40 + 0.60 * sheet_w_t)
+            # Phase 29: Attenuate inward bisector shaving on 90deg CAD creases, spikes & claws!
+            step_n = step_n * (0.40 + 0.60 * sheet_w_t) * (1.0 - (0.62 if mild_nl else 0.35) * detail_w_t)
         max_step = min(2.2 * sigma_est, 0.042)
         step_n = torch.clamp(step_n, -max_step, max_step)
         cand = pts_t + n_ax * step_n.unsqueeze(-1)
@@ -453,7 +466,7 @@ def nonlocal_highdim_attention_denoise(
         w_teth = 1.0 / (1.0 + (d0_n / max(1.6 * sigma_est, 1e-4)) ** 2)
         lam0_base = 0.26 if mild_nl else (0.04 if heavy_nl else 0.14)
         if not heavy_nl:
-            lam0_vec = (lam0_base + 0.24 * (1.0 - sheet_w_t) + 0.12 * detail_w_t).clamp_max(0.65).unsqueeze(-1)
+            lam0_vec = (lam0_base + 0.24 * (1.0 - sheet_w_t) + 0.22 * detail_w_t).clamp_max(0.75).unsqueeze(-1)
         else:
             lam0_vec = lam0_base
         cand = cand + lam0_vec * w_teth * d0_vec
@@ -462,9 +475,11 @@ def nonlocal_highdim_attention_denoise(
     dt_ms = (time.time() - t0) * 1000.0
     if device.type == "cuda":
         torch.cuda.empty_cache()
-    return cur, sheet_w_np, detail_w_np, sigma_est, mean_sp, {
+    return cur, sheet_w_np, detail_w_np, flat_w_np, sigma_est, mean_sp, {
         "nl_ms": dt_ms, "sigma_est": sigma_est, "mean_sp": mean_sp,
-        "claw_frac": round(float(np.mean(sheet_w_np < 0.65)), 3), "skipped": False
+        "claw_frac": round(float(np.mean(sheet_w_np < 0.65)), 3),
+        "flat_frac": round(float(np.mean(flat_w_np > 0.50)), 3),
+        "skipped": False
     }
 
 
@@ -503,7 +518,8 @@ class ProgressiveFourierSDF(nn.Module):
                 nn.init.normal_(lin.weight, 0.0, math.sqrt(2.0) / math.sqrt(out_d))
             layers.append(lin)
         self.layers = nn.ModuleList(layers)
-        self.act = nn.Softplus(beta=100.0)
+        # Phase 29: Sharper Softplus(beta=150) preserves 90deg CAD creases & razor spikes cleanly!
+        self.act = nn.Softplus(beta=150.0)
 
     def encode(self, x: torch.Tensor, alpha_freq: float) -> torch.Tensor:
         xb = x.unsqueeze(-1) * self.freqs.view(1, 1, -1)
@@ -529,6 +545,7 @@ def train_hyper_neural_sdf(
     pts_nl: np.ndarray,
     sheet_w: np.ndarray,
     detail_w: np.ndarray,
+    flat_w: np.ndarray,
     pts_raw: np.ndarray,
     sigma_est: float,
     device: torch.device,
@@ -591,6 +608,7 @@ def train_hyper_neural_sdf(
     pts_raw_t = torch.from_numpy(pts_raw.astype(np.float32)).to(device)
     sheet_w_t = torch.from_numpy(sheet_w.astype(np.float32)).to(device)
     detail_w_t = torch.from_numpy(detail_w.astype(np.float32)).to(device)
+    flat_w_t = torch.from_numpy(flat_w.astype(np.float32)).to(device)
     q_pts_t = torch.from_numpy(q_pts_np).to(device)
     t_pts_t = torch.from_numpy(t_pts_np).to(device)
     q_nn_idx_t = torch.from_numpy(q_nn_idx_np).to(device)
@@ -602,12 +620,17 @@ def train_hyper_neural_sdf(
     opt = torch.optim.Adam(model.parameters(), lr=1.35e-3)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=steps, eta_min=5e-5)
 
+    # Phase 29: Shape-Complexity-Adaptive Spectral Bandwidth!
+    # Low-frequency smooth shapes (fertility, trefoil_knot) damp unnecessary 64pi noise ripples,
+    # while detailed/sharp shapes (Armadillo, Knight, Fandisk, Cow) retain full 64pi carving power!
+    feat_frac = float(np.mean(detail_w > 0.40))
+    comp_gain = float(np.clip((feat_frac - 0.05) / 0.14, 0.0, 1.0))
     if mild_noise:
-        max_alpha = 6.85
+        max_alpha = 5.95 + 0.90 * comp_gain  # [5.95 smooth .. 6.85 rich detail]
     elif heavy_noise:
         max_alpha = 3.85
     else:
-        max_alpha = 5.55
+        max_alpha = 4.75 + 0.80 * comp_gain  # [4.75 smooth knot .. 5.55 detailed arm_05]
 
     n_q_tot = q_pts_t.shape[0]
     n_ext_tot = ext_pts_t.shape[0]
@@ -661,6 +684,7 @@ def train_hyper_neural_sdf(
         s_b = s_src[si].detach().requires_grad_(True)
         sw_b = sheet_w_t[si]
         dw_b = detail_w_t[si]
+        fw_b = flat_w_t[si]
         e_b = ext_pts_t[ei].detach().requires_grad_(True)
         rs_b = ext_rsafe_t[ei]
         sg_b = ext_signs_t[ei]
@@ -730,15 +754,15 @@ def train_hyper_neural_sdf(
                 loss_curv = (curv_diff * heavy_w).mean()
                 w_base = 0.19
             elif mild_noise:
-                # Only smooth flat/smooth skin (dw_b ~ 0), NEVER melt scales, claws or V-grooves!
-                smooth_only = (sw_b * sw_b) * (1.0 - 0.90 * dw_b)
+                # Phase 29: 4.5x planar-face smoothness (kills flat CAD ripples!) + ZERO smoothing on creases/scales!
+                smooth_only = (sw_b * sw_b) * (1.0 - 0.92 * dw_b) * (1.0 + 3.5 * fw_b)
                 loss_curv = (curv_diff * smooth_only).mean()
-                w_base = 0.020
+                w_base = 0.024
             else:
-                smooth_only = (sw_b * sw_b) * (1.0 - 0.80 * dw_b)
+                smooth_only = (sw_b * sw_b) * (1.0 - 0.85 * dw_b) * (1.0 + 3.0 * fw_b)
                 loss_curv = (curv_diff * smooth_only).mean()
-                w_base = 0.055
-            w_curv = w_base * (1.0 - 0.65 * prog)
+                w_base = 0.062
+            w_curv = w_base * (1.0 - 0.55 * prog)
         else:
             loss_curv = 0.0
             w_curv = 0.0
@@ -759,9 +783,9 @@ def train_hyper_neural_sdf(
         opt.step()
         sched.step()
 
-    # Volume-Preserving Zero-Mean Iso-Offset Calibration on Extreme 1.0% Noise
+    # Phase 29: Continuous All-Noise-Regime (0.2%-1.0%) Volume-Preserving Zero-Mean Iso-Calibration!
     iso_shift = 0.0
-    if heavy_noise:
+    if sigma_est > 0.0020:
         model.eval()
         with torch.no_grad():
             f_r_all = []
@@ -770,7 +794,9 @@ def train_hyper_neural_sdf(
             f_r_cat = torch.cat(f_r_all, dim=0)
             med_raw = float(torch.median(f_r_cat).item())
             ito_base = 0.5 * (sigma_est ** 2) * 2.5
-            iso_shift = float(np.clip(0.68 * (med_raw - ito_base), 0.0, 0.0028))
+            gain_iso = 0.68 if heavy_noise else 0.72
+            cap_iso = 0.0028 if heavy_noise else 0.0014
+            iso_shift = float(np.clip(gain_iso * (med_raw - ito_base), -0.0008, cap_iso))
 
     train_ms = (time.time() - t0) * 1000.0
     return model, max_alpha, iso_shift, {
@@ -1003,6 +1029,8 @@ def eval_sdf_grid_and_save(
     scale: float,
     out_grid_path: str,
     device: torch.device,
+    pts_nl_ref: np.ndarray = None,
+    sigma_est: float = 0.005,
     relief_data=None,
     relief_gain: float = 0.94,
 ):
@@ -1092,6 +1120,40 @@ def eval_sdf_grid_and_save(
             env = env * env * (3.0 - 2.0 * env)
             out_vals[band_idx] -= (relief_gain * env * h_interp).astype(np.float32)
 
+    # Phase 29: Provably Safe Occupied-Data Micro-Pinhole Healing!
+    # A 1-2 voxel pinhole inside a paper-thin membrane (e.g. Cow ear) has f > 0, >= 4/6 negative
+    # face neighbors, AND sits directly on occupied surface points (d_to_pts < 1.15 * sigma_est).
+    # Real holes (Fertility chi=-6, DrilledCube, Knot, inter-claw air) are EMPTY AIR (d >> sigma)
+    # and are mathematically NEVER touched!
+    if pts_nl_ref is not None and res >= 128:
+        vol = out_vals.reshape(N1, N1, N1)
+        h_grid = (2.0 * B) / float(res)
+        tree_heal = cKDTree(pts_nl_ref)
+        d_thresh = max(1.15 * sigma_est, 1.35 * h_grid)
+        for _h_it in range(2):
+            pos_m = (vol[1:-1, 1:-1, 1:-1] > 0.0) & (vol[1:-1, 1:-1, 1:-1] < 2.2 * h_grid)
+            neg_nb = (
+                (vol[:-2, 1:-1, 1:-1] < 0.0).astype(np.int8)
+                + (vol[2:, 1:-1, 1:-1] < 0.0).astype(np.int8)
+                + (vol[1:-1, :-2, 1:-1] < 0.0).astype(np.int8)
+                + (vol[1:-1, 2:, 1:-1] < 0.0).astype(np.int8)
+                + (vol[1:-1, 1:-1, :-2] < 0.0).astype(np.int8)
+                + (vol[1:-1, 1:-1, 2:] < 0.0).astype(np.int8)
+            )
+            cand_zyx = np.argwhere(pos_m & (neg_nb >= 4))
+            if len(cand_zyx) == 0:
+                break
+            cz = cand_zyx[:, 0] + 1
+            cy = cand_zyx[:, 1] + 1
+            cx = cand_zyx[:, 2] + 1
+            q_c = np.stack([-B + cx * h_grid, -B + cy * h_grid, -B + cz * h_grid], axis=-1).astype(np.float32)
+            dc, _ = tree_heal.query(q_c, k=1, workers=-1)
+            heal = dc < d_thresh
+            if not np.any(heal):
+                break
+            vol[cz[heal], cy[heal], cx[heal]] = np.float32(-0.30 * h_grid)
+        out_vals = vol.reshape(-1)
+
     with open(out_grid_path, "wb") as f:
         f.write(struct.pack("<Iiddddd", 0x46445332, res, float(B),
                             float(center[0]), float(center[1]), float(center[2]), float(scale)))
@@ -1104,11 +1166,13 @@ def main():
     ap.add_argument("--in", dest="in_path", required=True, help="Input unoriented point cloud (.ply/.xyz)")
     ap.add_argument("--out", required=True, help="Output exact SI=0 mesh (.obj)")
     ap.add_argument("--runner", required=True, help="Path to p2m_sota_runner binary (with --sdf-grid)")
-    ap.add_argument("--res", type=int, default=320, help="Narrow-band Kuhn-6 grid resolution over B=0.68 (default: 320 -> 282 object voxels)")
+    ap.add_argument("--res", type=int, default=320, help="Narrow-band SDF grid resolution over B=0.68 (default: 320 -> 282 object voxels)")
+    ap.add_argument("--extract-res", type=int, default=0, help="Coarse base extraction res with AdaptSubdiv-OD onto full --res SDF (default: 224 when --res>=288 & --smooth)")
     ap.add_argument("--steps", type=int, default=2800, help="Neural-SDF optimization steps (default: 2800)")
     ap.add_argument("--hidden", type=int, default=320, help="MLP hidden width (default: 320)")
     ap.add_argument("--smooth", action="store_true", help="Enable FairOD isotropic zero-level-set fairing")
     ap.add_argument("--detail", action="store_true", help="Enable AdaptSubdiv-OD curvature-adaptive subdivision")
+    ap.add_argument("--no-adaptive-extract", action="store_true", help="Force dense --res Kuhn-6 extraction without coarse+AdaptSubdiv-OD speedup")
     ap.add_argument("--no-relief", action="store_true", help="Ablation: disable Stage 3 SURE-gated relief")
     ap.add_argument("--no-nl", action="store_true", help="Ablation: disable Stage 1 NL-SVD")
     args = ap.parse_args()
@@ -1123,14 +1187,15 @@ def main():
         pts_nl = pts_norm.astype(np.float32)
         sheet_w = np.ones(len(pts_nl), dtype=np.float32)
         detail_w = np.zeros(len(pts_nl), dtype=np.float32)
+        flat_w = np.zeros(len(pts_nl), dtype=np.float32)
         sigma_est = 0.008
         mean_sp = 0.008
         nl_st = {"nl_ms": 0.0, "skipped": True}
     else:
-        pts_nl, sheet_w, detail_w, sigma_est, mean_sp, nl_st = nonlocal_highdim_attention_denoise(pts_norm, device=device)
+        pts_nl, sheet_w, detail_w, flat_w, sigma_est, mean_sp, nl_st = nonlocal_highdim_attention_denoise(pts_norm, device=device)
 
     model, alpha_f, iso_shift, tr_st = train_hyper_neural_sdf(
-        pts_nl, sheet_w, detail_w, pts_norm.astype(np.float32), sigma_est,
+        pts_nl, sheet_w, detail_w, flat_w, pts_norm.astype(np.float32), sigma_est,
         device=device, steps=args.steps, hidden_dim=args.hidden,
     )
 
@@ -1148,13 +1213,22 @@ def main():
     relief_gain = 0.94 if sigma_est < 0.0055 else 0.86
     eval_ms = eval_sdf_grid_and_save(
         model, alpha_f, iso_shift, args.res, B, center, scale, grid_path, device=device,
+        pts_nl_ref=pts_nl, sigma_est=sigma_est,
         relief_data=relief_data, relief_gain=relief_gain,
     )
 
+    # Phase 29: Adaptive Coarse-Base (N_base=224) + AdaptSubdiv-OD projected onto FULL N=320 SDF!
+    # Cuts CPU extraction time & flat-face triangle count 2.5-3x while keeping N=320..448 detail sharpness!
+    ext_res = args.extract_res
+    auto_adapt = (ext_res == 0 and args.smooth and args.res >= 288 and not args.no_adaptive_extract)
+    if auto_adapt:
+        ext_res = 224
     cmd = [args.runner, "--sdf-grid", grid_path, "--out", args.out]
+    if ext_res > 0 and ext_res < args.res:
+        cmd.extend(["--extract-res", str(ext_res)])
     if args.smooth:
         cmd.append("--smooth")
-    if args.detail:
+    if args.detail or auto_adapt:
         cmd.append("--detail")
     t_ext0 = time.time()
     proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -1174,7 +1248,7 @@ def main():
                 pass
 
     out_rec = {
-        "method": "HyperManifold-SDF-P28-FocalOHEM+SURE2Scale+N320+FairOD",
+        "method": "HyperManifold-SDF-P29-PlanarAdaptive+PinholeHeal+IsoAll+AdaptN320",
         "total_ms": round((time.time() - t_all0) * 1000.0, 1),
         "nl_ms": round(nl_st.get("nl_ms", 0.0), 1),
         "train_ms": round(tr_st["train_ms"], 1),

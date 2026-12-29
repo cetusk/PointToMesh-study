@@ -2024,11 +2024,15 @@ __global__ void kernel_chord_hqef_fp32(
     }
     if (W < 1e-12) { out_pts[i] = pif; return; }
 
+    // Phase 29: 1D thin-tube / sharp-spike protection (prevents shearing skinny tails, horns & spikes!)
+    double same_frac = static_cast<double>(valid) / static_cast<double>(K > 0 ? K : 1);
+    double thin_guard = fmin(fmax((same_frac - 0.18) / 0.36, 0.12), 1.0);
     double d0x = p0f.x - pix, d0y = p0f.y - piy, d0z = p0f.z - piz;
     double d0n = d0x * nix + d0y * niy + d0z * niz;
     double w_tether = 1.0 / (1.0 + d0n * d0n * inv_cauchy2);
-    double lam0 = fmax(1e-6, lambda0_frac * W * w_tether);
-    double lam_reg = fmax(lam0, 0.015 * W);
+    double lam0_eff = lambda0_frac * (1.0 + 3.5 * (1.0 - thin_guard));
+    double lam0 = fmax(1e-6, lam0_eff * W * w_tether);
+    double lam_reg = fmax(lam0, (0.015 + 0.08 * (1.0 - thin_guard)) * W);
     M00 += lam_reg; M11 += lam_reg; M22 += lam_reg;
     b0 += lam0 * d0x; b1 += lam0 * d0y; b2 += lam0 * d0z;
 
@@ -2041,9 +2045,9 @@ __global__ void kernel_chord_hqef_fp32(
     double c12 = -(M00 * M12 - M01 * M02);
     double c22 = M00 * M11 - M01 * M01;
     double inv_det = 1.0 / det;
-    double xx = (c00 * b0 + c01 * b1 + c02 * b2) * inv_det;
-    double xy = (c01 * b0 + c11 * b1 + c12 * b2) * inv_det;
-    double xz = (c02 * b0 + c12 * b1 + c22 * b2) * inv_det;
+    double xx = (c00 * b0 + c01 * b1 + c02 * b2) * inv_det * thin_guard;
+    double xy = (c01 * b0 + c11 * b1 + c12 * b2) * inv_det * thin_guard;
+    double xz = (c02 * b0 + c12 * b1 + c22 * b2) * inv_det * thin_guard;
     double xm = sqrt(xx * xx + xy * xy + xz * xz);
     if (!isfinite(xm)) { out_pts[i] = pif; return; }
     double max_step = 0.65 * scale;

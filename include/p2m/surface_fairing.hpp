@@ -45,6 +45,8 @@ struct SmoothFairingOptions {
     double subdiv_curv_deg = 13.0;   // Vertex normal angle threshold for adaptive edge split
     double subdiv_resid_frac = 0.015;// |f(midpoint)| threshold for adaptive edge split
     double max_split_frac = 0.45;    // Cap fraction of edges split per adaptive pass
+    bool enable_crease_snap = false; // Phase 30: Exact-SI=0 Strict-f=0 Dual-Sheet QEF Crease-Snap Subdivision
+    double crease_snap_deg = 36.0;   // Minimum sheet-to-sheet angle for sharp crease snapping
 };
 
 struct SmoothFairingStats {
@@ -54,6 +56,7 @@ struct SmoothFairingStats {
     size_t rolled_back_verts = 0;
     size_t split_edges = 0;
     size_t subdiv_added_tris = 0;
+    size_t crease_snapped_edges = 0;
     double proj_ms = 0.0;
     double total_ms = 0.0;
     MeshQualityMetrics before_q{};
@@ -68,6 +71,8 @@ using OdProjectFn = std::function<void(const std::vector<Vec3d>&,
                                        std::vector<Vec3d>&)>;
 // EvalFn(query_pts, out_fvals) -> evaluates f(x) = w_iso - W_OD(x)
 using OdEvalFn = std::function<void(const std::vector<Vec3d>&, std::vector<double>&)>;
+// GradFn(query_pts, out_unit_grads) -> evaluates unit SDF gradient at query_pts
+using OdGradFn = std::function<void(const std::vector<Vec3d>&, std::vector<Vec3d>&)>;
 
 inline MeshQualityMetrics compute_mesh_quality(const TriMesh& mesh, bool with_dihedral = false) {
     MeshQualityMetrics mq{};
@@ -844,7 +849,11 @@ inline size_t adaptive_subdivide_od_exact(TriMesh& mesh,
                                           double resid_thresh,
                                           double max_split_frac,
                                           size_t& out_added_tris,
-                                          double& out_proj_ms) {
+                                          double& out_proj_ms,
+                                          const OdGradFn* grad_fn = nullptr,
+                                          bool enable_crease_snap = false,
+                                          double crease_snap_deg = 36.0,
+                                          size_t* out_crease_snapped = nullptr) {
     const size_t nv0 = mesh.verts.size();
     const size_t nt0 = mesh.tris.size();
     if (nv0 < 4 || nt0 < 4) return 0;
@@ -869,9 +878,10 @@ inline size_t adaptive_subdivide_od_exact(TriMesh& mesh,
                             [](const UEdge& a, const UEdge& b) { return a.key == b.key; }),
                 edges.end());
 
-    const double min_edge_len = 0.25 * cell_h;
+    const double min_edge_len = (enable_crease_snap ? 0.20 : 0.25) * cell_h;
     const double curv_cos = std::cos(curv_deg * 3.14159265358979323846 / 180.0);
     const double soft_curv_cos = std::cos((curv_deg * 0.55) * 3.14159265358979323846 / 180.0);
+    const double crease_probe_cos = std::cos(14.0 * 3.14159265358979323846 / 180.0);
 
     // Pre-select candidate edges where surface bends noticeably
     std::vector<size_t> cand_eidx;
@@ -885,7 +895,7 @@ inline size_t adaptive_subdivide_od_exact(TriMesh& mesh,
         double elen = norm(mesh.verts[v] - mesh.verts[u]);
         if (elen < min_edge_len) continue;
         double nd = dot(vn[u], vn[v]);
-        if (nd < soft_curv_cos) {
+        if (nd < soft_curv_cos || (enable_crease_snap && nd < crease_probe_cos)) {
             cand_eidx.push_back(ei);
             cand_mids.push_back((mesh.verts[u] + mesh.verts[v]) * 0.5);
         }
@@ -900,17 +910,99 @@ inline size_t adaptive_subdivide_od_exact(TriMesh& mesh,
         out_proj_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - te0).count();
     }
 
-    struct ScoredEdge { double score; size_t ei; };
+    // Phase 30: Exact-SI=0 Strict-f=0 Dual-Sheet QEF Crease-Snap Detection
+    // Eliminates 45-deg Kuhn-6 bevels on sharp C^0 Tropical creases while staying strictly on f=0!
+    std::unordered_map<size_t, Vec3d> crease_snap_target;
+    if (enable_crease_snap && grad_fn && *grad_fn && project_fn) {
+        const size_t nc = cand_eidx.size();
+        const double cs_cos = std::cos(crease_snap_deg * 3.14159265358979323846 / 180.0);
+        std::vector<Vec3d> raw_a(nc), raw_b(nc), dir_a(nc), dir_b(nc), q_a(nc), q_b(nc), n_a(nc), n_b(nc);
+        for (size_t k = 0; k < nc; ++k) {
+            const auto& e = edges[cand_eidx[k]];
+            const Vec3d& pu = mesh.verts[e.u];
+            const Vec3d& pv = mesh.verts[e.v];
+            Vec3d duv = pv - pu;
+            raw_a[k] = pu - duv * 0.65;
+            raw_b[k] = pv + duv * 0.65;
+            dir_a[k] = vn[e.u];
+            dir_b[k] = vn[e.v];
+        }
+        auto tc0 = std::chrono::steady_clock::now();
+        project_fn(raw_a, dir_a, 0.55 * cell_h, q_a);
+        project_fn(raw_b, dir_b, 0.55 * cell_h, q_b);
+        (*grad_fn)(q_a, n_a);
+        (*grad_fn)(q_b, n_b);
+
+        std::vector<size_t> qef_k;
+        std::vector<Vec3d> qef_pts, qef_bis, qef_star;
+        std::vector<double> qef_sq, qef_L;
+        qef_k.reserve(nc / 4);
+        for (size_t k = 0; k < nc; ++k) {
+            const auto& e = edges[cand_eidx[k]];
+            const Vec3d& pu = mesh.verts[e.u];
+            const Vec3d& pv = mesh.verts[e.v];
+            double L = norm(pv - pu);
+            if (L < 1e-12) continue;
+            Vec3d na = n_a[k], nb = n_b[k];
+            double mna = norm(na), mnb = norm(nb);
+            if (mna < 0.5 || mnb < 0.5) continue;
+            na = na / mna; nb = nb / mnb;
+            double c = dot(na, nb);
+            // Sharp 36..117 deg crease (explicitly rejects opposite faces of paper-thin sheets c <= -0.45!)
+            if (c >= cs_cos || c <= -0.45) continue;
+            if (std::abs(dot(na, pu - q_a[k])) > 0.32 * L || std::abs(dot(nb, pv - q_b[k])) > 0.32 * L) continue;
+            Vec3d m0 = (pu + pv) * 0.5;
+            double dA = dot(na, q_a[k] - m0);
+            double dB = dot(nb, q_b[k] - m0);
+            double den = 1.0 - c * c;
+            if (den < 0.20) continue;
+            double alpha = (dA - c * dB) / den;
+            double beta  = (dB - c * dA) / den;
+            Vec3d xq = m0 + na * alpha + nb * beta;
+            double sq = norm(xq - m0);
+            if (sq < 0.06 * L || sq > std::min(0.95 * L, 1.35 * cell_h)) continue;
+            Vec3d bis = normalize(na + nb);
+            if (norm(bis) < 0.5) continue;
+            qef_k.push_back(k);
+            qef_pts.push_back(xq);
+            qef_bis.push_back(bis);
+            qef_sq.push_back(sq);
+            qef_L.push_back(L);
+        }
+        if (!qef_pts.empty()) {
+            project_fn(qef_pts, qef_bis, 0.75 * cell_h, qef_star);
+            crease_snap_target.reserve(qef_pts.size() * 2);
+            for (size_t j = 0; j < qef_pts.size(); ++j) {
+                size_t k = qef_k[j];
+                size_t ei = cand_eidx[k];
+                const Vec3d& m0 = cand_mids[k];
+                const Vec3d& xs = qef_star[j];
+                double err_sdf = norm(xs - qef_pts[j]);
+                double pull = norm(xs - m0);
+                // Exact SDF-fidelity sharpness gate: accepts ONLY true sharp C^0 Tropical creases on f=0!
+                if (err_sdf <= 0.48 * qef_sq[j] && pull >= 0.08 * qef_L[j] &&
+                    pull <= std::min(0.68 * qef_L[j], 1.00 * cell_h)) {
+                    crease_snap_target.emplace(ei, xs);
+                }
+            }
+        }
+        out_proj_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tc0).count();
+    }
+
+    struct ScoredEdge { double score; size_t ei; bool is_crease; };
     std::vector<ScoredEdge> to_split;
     to_split.reserve(cand_eidx.size());
     for (size_t k = 0; k < cand_eidx.size(); ++k) {
         size_t ei = cand_eidx[k];
+        bool is_cs = (crease_snap_target.find(ei) != crease_snap_target.end());
         uint32_t u = edges[ei].u, v = edges[ei].v;
         double nd = dot(vn[u], vn[v]);
         double res = (k < fvals.size()) ? std::abs(fvals[k]) : 0.0;
-        if (nd < curv_cos || res > resid_thresh) {
+        if (is_cs) {
+            to_split.push_back({10.0 + (1.0 - nd), ei, true});
+        } else if (nd < curv_cos || res > resid_thresh) {
             double sc = (1.0 - nd) + 2.0 * res;
-            to_split.push_back({sc, ei});
+            to_split.push_back({sc, ei, false});
         }
     }
     if (to_split.empty()) return 0;
@@ -922,10 +1014,11 @@ inline size_t adaptive_subdivide_od_exact(TriMesh& mesh,
         to_split.resize(max_splits);
     }
 
-    // 2. Project all split midpoints onto the exact smooth OD-GWN zero level set!
+    // 2. Project all split midpoints onto the exact smooth OD-GWN/SDF zero level set (or QEF sharp crease!)
     const size_t ns = to_split.size();
     std::vector<Vec3d> lin_mids(ns), mid_dirs(ns), proj_mids(ns);
     std::vector<double> edge_lens(ns);
+    std::vector<uint8_t> split_is_crease(ns, 0);
     std::unordered_map<uint64_t, uint32_t> edge_mid_vid;
     edge_mid_vid.reserve(ns * 2);
 
@@ -936,6 +1029,7 @@ inline size_t adaptive_subdivide_od_exact(TriMesh& mesh,
         mid_dirs[k] = (norm(d) > 0.5) ? d : vn[e.u];
         edge_lens[k] = norm(mesh.verts[e.v] - mesh.verts[e.u]);
         edge_mid_vid.emplace(e.key, static_cast<uint32_t>(nv0 + k));
+        if (to_split[k].is_crease) split_is_crease[k] = 1;
     }
 
     auto tp0 = std::chrono::steady_clock::now();
@@ -946,7 +1040,7 @@ inline size_t adaptive_subdivide_od_exact(TriMesh& mesh,
     }
     out_proj_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tp0).count();
 
-    // Clamp each midpoint displacement to <= 0.30 * edge_len to guarantee clean triangle shapes
+    // Clamp each midpoint displacement to guarantee clean triangle shapes
     TriMesh sub;
     sub.verts = mesh.verts;
     sub.verts.resize(nv0 + ns);
@@ -956,9 +1050,12 @@ inline size_t adaptive_subdivide_od_exact(TriMesh& mesh,
 
     for (size_t k = 0; k < ns; ++k) {
         base_mids[k] = lin_mids[k];
-        Vec3d sh = proj_mids[k] - lin_mids[k];
+        Vec3d target = split_is_crease[k] ? crease_snap_target[to_split[k].ei] : proj_mids[k];
+        Vec3d sh = target - lin_mids[k];
         double sm = norm(sh);
-        double cap = std::min(0.30 * edge_lens[k], 0.35 * cell_h);
+        double cap = split_is_crease[k]
+            ? std::min(0.68 * edge_lens[k], 1.00 * cell_h)
+            : std::min(0.30 * edge_lens[k], 0.35 * cell_h);
         if (!std::isfinite(sh.x) || !std::isfinite(sh.y) || !std::isfinite(sh.z)) sh = {0, 0, 0};
         else if (sm > cap) sh = sh * (cap / sm);
         sub.verts[nv0 + k] = lin_mids[k] + sh;
@@ -1041,7 +1138,10 @@ inline size_t adaptive_subdivide_od_exact(TriMesh& mesh,
         const auto& t = sub.tris[ti];
         Vec3d cr = cross(sub.verts[t[1]] - sub.verts[t[0]], sub.verts[t[2]] - sub.verts[t[0]]);
         double a2 = norm(cr);
-        bool bad_t = (a2 < 1e-12) || (dot(cr / a2, parent_n[ti]) < 0.25) ||
+        bool has_cs = false;
+        for (int k = 0; k < 3; ++k) if (t[k] >= nv0 && split_is_crease[t[k] - nv0]) has_cs = true;
+        double min_dot = has_cs ? 0.14 : 0.25;
+        bool bad_t = (a2 < 1e-12) || (dot(cr / a2, parent_n[ti]) < min_dot) ||
                      is_collinear_fast(t, sub.verts, sub_exact);
         if (bad_t) {
             for (int k = 0; k < 3; ++k) {
@@ -1091,6 +1191,11 @@ inline size_t adaptive_subdivide_od_exact(TriMesh& mesh,
     }
 
     if (!subdiv_safe) return 0;
+    if (out_crease_snapped) {
+        size_t kept_cs = 0;
+        for (size_t k = 0; k < ns; ++k) if (split_is_crease[k] && !mid_reverted[k]) ++kept_cs;
+        *out_crease_snapped += kept_cs;
+    }
     out_added_tris += (sub.tris.size() - nt0);
     mesh = std::move(sub);
     exact_v = std::move(sub_exact);
@@ -1369,7 +1474,8 @@ inline void fair_and_refine_smooth_surface(TriMesh& mesh,
                                            const OdEvalFn& eval_fn,
                                            const OdProjectFn& project_fn,
                                            const SmoothFairingOptions& opt,
-                                           SmoothFairingStats* stats = nullptr) {
+                                           SmoothFairingStats* stats = nullptr,
+                                           const OdGradFn* grad_fn = nullptr) {
     auto t0 = std::chrono::steady_clock::now();
     SmoothFairingStats st{};
     if (mesh.tris.size() < 8 || mesh.verts.size() < 4 ||
@@ -1413,7 +1519,8 @@ inline void fair_and_refine_smooth_surface(TriMesh& mesh,
         size_t nsplit = detail_fair::adaptive_subdivide_od_exact(
             mesh, exact_v, cur_h, eval_fn, project_fn,
             crease_cos, opt.subdiv_curv_deg, opt.subdiv_resid_frac, opt.max_split_frac,
-            st.subdiv_added_tris, st.proj_ms);
+            st.subdiv_added_tris, st.proj_ms,
+            grad_fn, opt.enable_crease_snap, opt.crease_snap_deg, &st.crease_snapped_edges);
         st.split_edges += nsplit;
         if (nsplit == 0) break;
         cur_h *= 0.55;

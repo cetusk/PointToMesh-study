@@ -160,7 +160,8 @@ struct RunnerOptions {
     int fair_flips = 2;
     int fair_iters = 2;
     int subdiv_iters = 0;
-    int sdf_extract_res = 0;  // Phase 29: optional coarse base resolution for --sdf-grid adaptive refinement
+    int sdf_extract_res = 0;      // Phase 29: optional coarse base resolution for --sdf-grid adaptive refinement
+    bool use_crease_snap = false; // Phase 30: Exact-SI=0 Strict-f=0 Dual-Sheet QEF Crease-Snap Subdivision
 };
 
 struct SingleRunStats {
@@ -1618,7 +1619,23 @@ static int run_sdf_grid_mode(const std::string& grid_path,
         }
         fopt.taubin_post_weight = 0.0;
         fopt.bilateral_iters = 0;
-        p2m::fair_and_refine_smooth_surface(mesh, cell_h, eval_fn, proj_fn, fopt, &fst);
+        fopt.enable_crease_snap = opt.use_crease_snap;
+        p2m::OdGradFn grad_fn = [&](const std::vector<p2m::Vec3d>& qpts, std::vector<p2m::Vec3d>& out_g) {
+            out_g.resize(qpts.size());
+            const double d = 0.80 * gf.h;
+            #pragma omp parallel for schedule(static) if(qpts.size() > 2048)
+            for (int64_t i = 0; i < static_cast<int64_t>(qpts.size()); ++i) {
+                const p2m::Vec3d& p = qpts[static_cast<size_t>(i)];
+                double gx = gf.sdf({p.x + d, p.y, p.z}) - gf.sdf({p.x - d, p.y, p.z});
+                double gy = gf.sdf({p.x, p.y + d, p.z}) - gf.sdf({p.x, p.y - d, p.z});
+                double gz = gf.sdf({p.x, p.y, p.z + d}) - gf.sdf({p.x, p.y, p.z - d});
+                p2m::Vec3d g{gx, gy, gz};
+                double gm = p2m::norm(g);
+                out_g[static_cast<size_t>(i)] = (gm > 1e-12) ? (g / gm) : p2m::Vec3d{0, 0, 0};
+            }
+        };
+        p2m::fair_and_refine_smooth_surface(mesh, cell_h, eval_fn, proj_fn, fopt, &fst,
+                                            opt.use_crease_snap ? &grad_fn : nullptr);
     }
 
     p2m::TopologyAuditResult aud{};
@@ -1645,6 +1662,7 @@ static int run_sdf_grid_mode(const std::string& grid_path,
               << ",\"chi\":" << aud.euler_chi
               << ",\"mean_min_ang\":" << fst.after_q.mean_min_angle_deg
               << ",\"sliver_pct\":" << fst.after_q.sliver_pct_15deg
+              << ",\"crease_snapped\":" << fst.crease_snapped_edges
               << "}\n";
     return 0;
 }
@@ -1713,6 +1731,7 @@ static int run_one_cli(int argc, char** argv) {
             else if (a == "--fair-iters" && i + 1 < argc) { opt.use_fair = true; opt.fair_iters = std::clamp(std::stoi(argv[++i]), 0, 5); }
             else if (a == "--fair-flips" && i + 1 < argc) { opt.use_fair = true; opt.fair_flips = std::clamp(std::stoi(argv[++i]), 0, 4); }
             else if (a == "--detail") { opt.use_fair = true; opt.subdiv_iters = std::max(opt.subdiv_iters, 1); }
+            else if (a == "--crease-snap") { opt.use_fair = true; opt.use_crease_snap = true; opt.subdiv_iters = std::max(opt.subdiv_iters, 1); }
             else if (a == "--subdiv" && i + 1 < argc) { opt.use_fair = true; opt.subdiv_iters = std::clamp(std::stoi(argv[++i]), 0, 2); }
             else if (a == "--sor") sor_mode = 2;
             else if (a == "--auto-sor") sor_mode = 1;

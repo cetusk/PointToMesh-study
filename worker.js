@@ -1,11 +1,11 @@
-// PointToMesh-study Phase 31 WebAssembly Worker
+// PointToMesh-study Phase 32 WebAssembly Worker
 // Runs 100% locally off main thread (zero COOP/COEP required).
-// Includes Phase 20-31 Deterministic Exact-SI=0 Surface Engine
-// (Closed-form OD-GWN, Hybrid-HQEF, FairOD, BilateralFair-SI0, AdaptSubdiv-OD,
-//  HomotopyPeel-3D, CreaseSnap-QEF, Decimate-SI0)
+// Includes Phase 20-32 Deterministic Exact-SI=0 Surface Engine
+// (Closed-form OD-GWN, 1D-ThinGuard Hybrid-HQEF, FairOD, BilateralFair-SI0, AdaptSubdiv-OD,
+//  Winding-Safe HomotopyPeel-3D, CreaseSnap-QEF, Decimate-SI0)
 // plus native .ply / .las (1.0-1.4 RGB) / .bin (KITTI LiDAR) / .xyz / .obj ingestion,
 // Auto-SOR, Auto-Open, SensorLattice LiDAR, SI=0 spatial tiling, RGB transfer & binary .ply export.
-const WASM_VER = 'p31';
+const WASM_VER = 'p32';
 importScripts('./wasm/p2m_wasm.js?v=' + WASM_VER);
 
 let wasmReady = null;

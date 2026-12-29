@@ -8,6 +8,16 @@
 
 ---
 
+## アルゴリズム解説動画（100% 実中間状態トレース・1:51）
+
+[![PointToMesh-study アルゴリズム解説動画（クリックでブラウザ再生）](docs/p2m_algorithm_walkthrough_poster.jpg)](https://cetusk.github.io/PointToMesh-study/walkthrough.html)
+
+- **ブラウザで今すぐ再生（チャプター付）**: [https://cetusk.github.io/PointToMesh-study/walkthrough.html](https://cetusk.github.io/PointToMesh-study/walkthrough.html)
+- **リポジトリ内 MP4 直接ファイル**: [docs/p2m_algorithm_walkthrough.mp4](docs/p2m_algorithm_walkthrough.mp4)（1280×720 / 30 fps / 110.9 s / 11.8 MB）
+- 無向生点群（25,000 点）→ 粗密 RG 超点（`41 → 187`）→ `Patch-DWG` 反復＆単一パッチ多数決スナップ（`93.50% → 99.83%`）→ 150 枚の実 `OD-GWN` 巻き数断面＆3 層 Brick 閉包（`529 + 1,052 + 21`）→ 実 1 セルの `Kuhn-6` 6 四面体分割 → `FairOD`（細長三角形 `20.37% → 1.81%`）→ `AdaptSubdiv-OD + CreaseSnap` → `Decimate-SI0` 4 パス縮約（`85,444` 面・全段 `SI=0 / BndE=0 / NME=0 / Deg=0`）までを、すべて C++20 本番ヘッダの実出力データのみから描画しています。
+
+---
+
 ## 論文
 
 | 時期 | 論文 | 内容 |

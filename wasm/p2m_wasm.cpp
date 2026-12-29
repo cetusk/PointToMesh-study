@@ -372,10 +372,15 @@ P2M_EXPORT int p2m_wasm_reconstruct_v20(int res, int open_mode, double open_mult
         args.push_back("1");
     } else if (fair_mode >= 2) {
         args.push_back("--detail");
+        args.push_back("--crease-snap");
         args.push_back("--fair-flips");
         args.push_back("2");
         args.push_back("--fair-iters");
         args.push_back("1");
+        if (fair_mode >= 3) {
+            args.push_back("--peel-pinholes");
+            args.push_back("--decimate");
+        }
     } else {
         args.push_back("--no-fair");
     }

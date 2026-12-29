@@ -36,6 +36,7 @@ import struct
 import subprocess
 import tempfile
 import time
+os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 import numpy as np
 from scipy.spatial import cKDTree
 from scipy.ndimage import distance_transform_edt, label as cc_label
@@ -43,6 +44,41 @@ from scipy.ndimage import distance_transform_edt, label as cc_label
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+
+def configure_determinism(seed: int, strict: bool) -> None:
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    if strict:
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+        try:
+            torch.use_deterministic_algorithms(True, warn_only=True)
+        except Exception:
+            pass
+
+
+def statistical_outlier_removal_np(pts: np.ndarray, auto_only: bool = True, sigma_mult: float = 2.5, k: int = 12):
+    """Robust Median/MAD Statistical Outlier Removal (matching C++ Phase 18 --auto-sor / --sor)."""
+    N = len(pts)
+    if N < k + 8:
+        return pts, {"sor_trig": False, "sor_removed": 0}
+    tree = cKDTree(pts)
+    dk, _ = tree.query(pts, k=min(k + 1, N), workers=-1)
+    md = dk[:, 1:].mean(axis=1)
+    med = float(np.median(md))
+    mad = float(np.median(np.abs(md - med))) * 1.4826
+    q99 = float(np.quantile(md, 0.99))
+    tail_ratio = q99 / max(med, 1e-12)
+    if auto_only and tail_ratio < 3.2:
+        return pts, {"sor_trig": False, "sor_removed": 0, "tail_ratio": round(tail_ratio, 2)}
+    thresh = med + sigma_mult * max(mad, 0.15 * med)
+    keep = md <= thresh
+    if int(keep.sum()) < max(32, int(0.5 * N)):
+        return pts, {"sor_trig": False, "sor_removed": 0}
+    return pts[keep], {"sor_trig": True, "sor_removed": int(N - keep.sum()), "tail_ratio": round(tail_ratio, 2)}
 
 
 def load_points(path: str) -> np.ndarray:
@@ -624,7 +660,7 @@ class TropicalMultiSheetSDF(nn.Module):
 
 def train_hyper_neural_sdf(pts_nl, sheet_w, detail_w, flat_w, pts_raw, sigma_est,
                            device, steps=2200, batch_size=3584, hidden_dim=320,
-                           n_od=None, shield_data=None, eval_wn_fn=None, ext_bundle=None):
+                           n_od=None, shield_data=None, eval_wn_fn=None, ext_bundle=None, seed=42):
     t0 = time.time()
     N = pts_nl.shape[0]
     mild_noise = sigma_est < 0.0055
@@ -635,7 +671,7 @@ def train_hyper_neural_sdf(pts_nl, sheet_w, detail_w, flat_w, pts_raw, sigma_est
     d_loc, _ = tree_nl.query(pts_nl, k=16, workers=-1)
     r_loc = np.maximum(d_loc[:, -1].astype(np.float32), 0.0028 if mild_noise else 0.0036)
 
-    rng = np.random.default_rng(42)
+    rng = np.random.default_rng(seed)
     n_q = max(180000, min(320000, N * 6))
     if not heavy_noise:
         p_samp = 1.0 + 1.2 * (1.0 - sheet_w) + 0.9 * detail_w
@@ -1193,13 +1229,26 @@ def main():
     ap.add_argument("--no-harmonic-shield", action="store_true", help="Ablation: disable Stage-0 OD-GWN Winding Shield")
     ap.add_argument("--no-relief", action="store_true", help="Ablation: disable Stage 3 SURE-gated relief")
     ap.add_argument("--no-nl", action="store_true", help="Ablation: disable Stage 1 NL-SVD")
+    ap.add_argument("--deterministic", action="store_true", help="Enable strict deterministic cuBLAS/PyTorch execution")
+    ap.add_argument("--seed", type=int, default=42, help="Random seed (default: 42)")
+    ap.add_argument("--decimate", action="store_true", help="Enable deterministic Exact-SI=0 flat/smooth half-edge decimation")
+    ap.add_argument("--decimate-ang", type=float, default=2.2, help="Max normal rotation (deg) for --decimate (default: 2.2)")
+    ap.add_argument("--auto-sor", action="store_true", help="Auto Statistical Outlier Removal for noisy MVS clouds")
+    ap.add_argument("--sor", action="store_true", help="Force Statistical Outlier Removal")
+    ap.add_argument("--open", dest="open_mode", action="store_true", help="Open-surface scan mode (trim unsupported balloons)")
+    ap.add_argument("--auto-open", action="store_true", help="Auto-detect and trim open-surface balloons")
+    ap.add_argument("--out-ply", default="", help="Optional binary PLY mesh export (with RGB vertex color transfer)")
     args = ap.parse_args()
 
+    configure_determinism(args.seed, args.deterministic)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    rng = np.random.default_rng(123)
+    rng = np.random.default_rng(args.seed + 81)
     t_all0 = time.time()
 
     pts_world = load_points(args.in_path)
+    sor_st = {"sor_trig": False, "sor_removed": 0}
+    if args.sor or args.auto_sor:
+        pts_world, sor_st = statistical_outlier_removal_np(pts_world, auto_only=(not args.sor))
     pts_norm, center, scale = normalize_points(pts_world)
 
     if args.no_nl:
@@ -1214,7 +1263,7 @@ def main():
         pts_nl, sheet_w, detail_w, flat_w, sigma_est, mean_sp, nl_st = nonlocal_highdim_attention_denoise(pts_norm, device=device)
 
     # Compute provable 3D BFS exterior/interior grid FIRST so Stage-0 Harmonic Shield is 100% cross-verified!
-    ext_pts_np, ext_rsafe_np, ext_signs_np, bfs_grid, ext_st = sample_exterior_empty_balls(pts_nl, sheet_w, sigma_est, np.random.default_rng(42))
+    ext_pts_np, ext_rsafe_np, ext_signs_np, bfs_grid, ext_st = sample_exterior_empty_balls(pts_nl, sheet_w, sigma_est, np.random.default_rng(args.seed))
     if args.no_harmonic_shield:
         n_od, shield_data, eval_wn_fn, s0_st = None, None, None, {"s0_ms": 0.0, "ok": False}
     else:
@@ -1226,7 +1275,7 @@ def main():
         pts_nl, sheet_w, detail_w, flat_w, pts_norm.astype(np.float32), sigma_est,
         device=device, steps=args.steps, hidden_dim=args.hidden,
         n_od=n_od, shield_data=shield_data, eval_wn_fn=eval_wn_fn,
-        ext_bundle=(ext_pts_np, ext_rsafe_np, ext_signs_np, ext_st),
+        ext_bundle=(ext_pts_np, ext_rsafe_np, ext_signs_np, ext_st), seed=args.seed,
     )
 
     if args.no_relief:
@@ -1253,6 +1302,14 @@ def main():
     )
 
     cmd = [args.runner, "--sdf-grid", grid_path, "--out", args.out]
+    if args.open_mode or args.auto_open or args.out_ply:
+        cmd.extend(["--in", args.in_path])
+    if args.out_ply:
+        cmd.extend(["--out-ply", args.out_ply])
+    if args.open_mode:
+        cmd.append("--open")
+    elif args.auto_open:
+        cmd.append("--auto-open")
     if ext_res > 0 and ext_res < args.res:
         cmd.extend(["--extract-res", str(ext_res)])
     if args.smooth:
@@ -1261,6 +1318,8 @@ def main():
         cmd.append("--detail")
     if args.smooth and not args.no_crease_snap:
         cmd.append("--crease-snap")
+    if args.decimate:
+        cmd.extend(["--decimate", "--decimate-ang", str(args.decimate_ang)])
 
     t_ext0 = time.time()
     proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -1295,6 +1354,10 @@ def main():
         "grid_eval_ms": round(eval_ms, 1),
         "n_healed": n_healed,
         "crease_snapped": runner_json.get("crease_snapped", 0),
+        "decimated_edges": runner_json.get("decimated_edges", 0),
+        "open_trimmed": runner_json.get("open_trimmed", 0),
+        "sor_removed": sor_st.get("sor_removed", 0),
+        "deterministic": bool(args.deterministic),
         "extract_ms": round(ext_ms, 1),
         "sigma_est": round(sigma_est, 5),
         "max_alpha": round(alpha_f, 2),

@@ -17,6 +17,7 @@
 
 #include "p2m/analytic_csg.hpp"
 #include "p2m/harmonic_dwg.hpp"
+#include "p2m/homotopy_peel.hpp"
 #include "p2m/hybrid_crease.hpp"
 #include "p2m/io_pointcloud.hpp"
 #include "p2m/octbsp_contouring.hpp"
@@ -162,6 +163,9 @@ struct RunnerOptions {
     int subdiv_iters = 0;
     int sdf_extract_res = 0;      // Phase 29: optional coarse base resolution for --sdf-grid adaptive refinement
     bool use_crease_snap = false; // Phase 30: Exact-SI=0 Strict-f=0 Dual-Sheet QEF Crease-Snap Subdivision
+    bool use_decimate = false;    // Phase 31: Deterministic Exact-SI=0 Flat/Smooth Half-Edge Decimation
+    double decimate_ang_deg = 2.2;// Max triangle normal rotation on flat collapse
+    bool use_peel_pinholes = false;// Phase 31: Deterministic C++20 Top-Down Homotopy Pinhole Peeling
 };
 
 struct SingleRunStats {
@@ -202,6 +206,7 @@ struct SingleRunStats {
     bool use_legacy_sparse = false;
     bool used_curv = false;
     p2m::SmoothFairingStats fair_stats{};
+    p2m::HomotopyPeelStats peel_stats{};
     int reported_N = 64;
     p2m::NormTransform tf{};
     bool has_normalized_mesh = false;
@@ -909,6 +914,7 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
     const bool use_direct_gpu_sparse =
 #ifdef P2M_HAS_CUDA
         use_ctx && opt.use_gpu_sparse && opt.use_od && !opt.use_mls &&
+        (!opt.use_peel_pinholes || opt.grid_N > 192) &&
         (!is_analytic_csg && !is_polyhedral_cad && !is_hybrid_cad_organic) &&
         (opt.force_sparse || opt.grid_N >= 128);
 #else
@@ -916,6 +922,7 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
 #endif
     const bool use_legacy_sparse =
         (!use_direct_gpu_sparse) &&
+        (!opt.use_peel_pinholes || opt.grid_N > 192) &&
         (!is_analytic_csg && !is_polyhedral_cad && !is_hybrid_cad_organic) &&
         (opt.force_sparse || opt.grid_N >= 192);
     out_st.use_direct_gpu_sparse = use_direct_gpu_sparse;
@@ -1121,6 +1128,10 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         } else if (opt.use_od) {
             if (use_ctx) gpu_ctx.eval_od_gwn_grid(eff_cad_N, 1.0, w_iso, 0.5, gvals, &out_st.gpu_grid_ms);
             else p2m::eval_od_gwn_grid_cuda(tree, nrm, eff_cad_N, 1.0, w_iso, 0.5, disk_alpha_eff, gvals, &out_st.gpu_grid_ms, curv_ptr);
+            if (opt.use_peel_pinholes && !is_polyhedral_cad && !gvals.empty()) {
+                const double w_rad = std::max(1.85 * eff_cell_h, 2.20 * mean_eps);
+                out_st.peel_stats = p2m::peel_pinholes_homotopy_exact(gvals, eff_cad_N, 1.0, &tree, w_rad, 2, 0.75);
+            }
             std::vector<uint64_t> ekeys;
             std::vector<p2m::Vec3d> ea, eb;
             std::vector<double> efa, et;
@@ -1140,6 +1151,24 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
             for (size_t i = 0; i < ekeys.size(); ++i) edge_t_map.emplace(ekeys[i], et[i]);
         }
 #endif
+
+        // CPU/WASM fallback dense grid + deterministic Top-Down Homotopy Peeling when requested!
+        if (opt.use_peel_pinholes && !is_polyhedral_cad && gvals.empty() && eff_cad_N <= 192) {
+            const int N1 = eff_cad_N + 1;
+            gvals.resize(static_cast<size_t>(N1) * N1 * N1);
+            #pragma omp parallel for schedule(static) if(eff_cad_N >= 48)
+            for (int iz = 0; iz <= eff_cad_N; ++iz)
+                for (int iy = 0; iy <= eff_cad_N; ++iy)
+                    for (int ix = 0; ix <= eff_cad_N; ++ix) {
+                        p2m::Vec3d qp{-1.0 + ix * eff_cell_h, -1.0 + iy * eff_cell_h, -1.0 + iz * eff_cell_h};
+                        double wv = opt.use_od
+                            ? tree.eval_point_od(qp, nrm, disk_alpha_eff, 0.5, curv_ptr)
+                            : tree.eval_point(qp, nrm, 0.5, false, false).w;
+                        gvals[(static_cast<size_t>(iz) * N1 + iy) * N1 + ix] = w_iso - wv;
+                    }
+            const double w_rad = std::max(1.85 * eff_cell_h, 2.20 * mean_eps);
+            out_st.peel_stats = p2m::peel_pinholes_homotopy_exact(gvals, eff_cad_N, 1.0, &tree, w_rad, 2, 0.75);
+        }
 
         p2m::PointCloudGwnField gf;
         gf.field_name = "sota_run";
@@ -1426,9 +1455,41 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
                 fopt.bilateral_sigma_n = heavy_n ? 0.36 : 0.26;
                 fopt.bilateral_anchor_w = heavy_n ? 0.05 : 0.10;
             }
-            fopt.subdiv_iters = 0;
+            if (!opt.use_crease_snap || heavy_n) fopt.subdiv_iters = 0;
         }
-        p2m::fair_and_refine_smooth_surface(mesh, fair_h, eval_fn, proj_fn, fopt, &out_st.fair_stats);
+        // Phase 31: Wire deterministic Strict-f=0 CreaseSnap-QEF & Exact-SI=0 Decimate into Classical OD-GWN!
+        fopt.enable_crease_snap = opt.use_crease_snap && !(out_st.used_qbjp && out_st.noise_ratio > 0.50);
+        fopt.enable_decimate = opt.use_decimate;
+        fopt.decimate_ang_deg = opt.decimate_ang_deg;
+        p2m::OdGradFn grad_fn = [&](const std::vector<p2m::Vec3d>& qpts, std::vector<p2m::Vec3d>& out_g) {
+            const size_t nq = qpts.size();
+            out_g.assign(nq, {0, 0, 0});
+            if (nq == 0) return;
+            const double d = std::max(1e-5, std::min(0.45 * fair_h, 1.10 * mean_eps));
+            std::vector<p2m::Vec3d> probe(nq * 6);
+            for (size_t i = 0; i < nq; ++i) {
+                const auto& p = qpts[i];
+                probe[i * 6 + 0] = {p.x + d, p.y, p.z};
+                probe[i * 6 + 1] = {p.x - d, p.y, p.z};
+                probe[i * 6 + 2] = {p.x, p.y + d, p.z};
+                probe[i * 6 + 3] = {p.x, p.y - d, p.z};
+                probe[i * 6 + 4] = {p.x, p.y, p.z + d};
+                probe[i * 6 + 5] = {p.x, p.y, p.z - d};
+            }
+            std::vector<double> fv;
+            eval_fn(probe, fv);
+            for (size_t i = 0; i < nq; ++i) {
+                p2m::Vec3d g{
+                    fv[i * 6 + 0] - fv[i * 6 + 1],
+                    fv[i * 6 + 2] - fv[i * 6 + 3],
+                    fv[i * 6 + 4] - fv[i * 6 + 5]
+                };
+                double gm = p2m::norm(g);
+                out_g[i] = (gm > 1e-12) ? (g / gm) : p2m::Vec3d{0, 0, 0};
+            }
+        };
+        p2m::fair_and_refine_smooth_surface(mesh, fair_h, eval_fn, proj_fn, fopt, &out_st.fair_stats,
+                                            fopt.enable_crease_snap ? &grad_fn : nullptr);
     }
 
     out_st.contour_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_cont0).count();
@@ -1483,6 +1544,7 @@ struct TrilinearSdfGridField final : p2m::AnalyticField {
 };
 
 static int run_sdf_grid_mode(const std::string& grid_path,
+                             const std::string& ref_cloud_path,
                              const std::string& out_obj,
                              const std::string& out_ply,
                              const RunnerOptions& opt,
@@ -1620,6 +1682,8 @@ static int run_sdf_grid_mode(const std::string& grid_path,
         fopt.taubin_post_weight = 0.0;
         fopt.bilateral_iters = 0;
         fopt.enable_crease_snap = opt.use_crease_snap;
+        fopt.enable_decimate = opt.use_decimate;
+        fopt.decimate_ang_deg = opt.decimate_ang_deg;
         p2m::OdGradFn grad_fn = [&](const std::vector<p2m::Vec3d>& qpts, std::vector<p2m::Vec3d>& out_g) {
             out_g.resize(qpts.size());
             const double d = 0.80 * gf.h;
@@ -1638,12 +1702,45 @@ static int run_sdf_grid_mode(const std::string& grid_path,
                                             opt.use_crease_snap ? &grad_fn : nullptr);
     }
 
+    // Phase 31: Optional Open-Surface Balloon Trimming & RGB Color Transfer on --sdf-grid using --in ref cloud!
+    size_t open_trimmed_tris = 0;
+    bool auto_open_trig = false;
+    p2m::NormTransform tf{{cx, cy, cz}, sc};
+    p2m::PointCloudData ref_cloud;
+    bool has_ref_cloud = (!ref_cloud_path.empty() && p2m::load_point_cloud_auto(ref_cloud_path, ref_cloud) && ref_cloud.pts.size() >= 4);
+    if (has_ref_cloud && (opt.open_mode || opt.auto_open) && !mesh.tris.empty()) {
+        std::vector<p2m::Vec3d> rpts_norm(ref_cloud.pts.size());
+        for (size_t i = 0; i < ref_cloud.pts.size(); ++i) {
+            rpts_norm[i] = (ref_cloud.pts[i] - tf.center) / tf.scale;
+        }
+        p2m::MortonTreecode rtree;
+        rtree.build(rpts_norm, 16, 12);
+        rtree.estimate_areas_and_eps(8, 1.05);
+        double r_eps = 0.0;
+        for (double e : rtree.eps) r_eps += e;
+        r_eps /= static_cast<double>(std::max<size_t>(1, rtree.eps.size()));
+        const double max_supp = std::max(opt.open_mult * r_eps, 1.8 * (2.0 * B / static_cast<double>(ext_N)));
+        bool do_trim = opt.open_mode;
+        if (!do_trim && opt.auto_open) {
+            p2m::AutoOpenStats ao{};
+            if (p2m::detect_open_surface_balloon(mesh, rtree, max_supp, &ao)) {
+                do_trim = true;
+                auto_open_trig = true;
+            }
+        }
+        if (do_trim) {
+            mesh = p2m::trim_open_surface_balloons(mesh, rtree, max_supp, &open_trimmed_tris);
+        }
+    }
+
     p2m::TopologyAuditResult aud{};
     if (!skip_audit) aud = p2m::audit_mesh_exact(mesh);
     else aud.num_tris = mesh.tris.size();
 
-    p2m::NormTransform tf{{cx, cy, cz}, sc};
     p2m::unnormalize_mesh(mesh, tf);
+    if (has_ref_cloud && ref_cloud.colors.size() == ref_cloud.pts.size() && !ref_cloud.colors.empty() && !mesh.verts.empty()) {
+        p2m::transfer_vertex_colors(mesh, ref_cloud.pts, ref_cloud.colors, 3);
+    }
 
     if (!out_obj.empty() && !mesh.write_obj(out_obj)) return 1;
     if (!out_ply.empty() && !mesh.write_ply(out_ply)) return 1;
@@ -1663,6 +1760,9 @@ static int run_sdf_grid_mode(const std::string& grid_path,
               << ",\"mean_min_ang\":" << fst.after_q.mean_min_angle_deg
               << ",\"sliver_pct\":" << fst.after_q.sliver_pct_15deg
               << ",\"crease_snapped\":" << fst.crease_snapped_edges
+              << ",\"decimated_edges\":" << fst.decimated_edges
+              << ",\"open_trimmed\":" << open_trimmed_tris
+              << ",\"auto_open_trig\":" << (auto_open_trig ? "true" : "false")
               << "}\n";
     return 0;
 }
@@ -1732,6 +1832,9 @@ static int run_one_cli(int argc, char** argv) {
             else if (a == "--fair-flips" && i + 1 < argc) { opt.use_fair = true; opt.fair_flips = std::clamp(std::stoi(argv[++i]), 0, 4); }
             else if (a == "--detail") { opt.use_fair = true; opt.subdiv_iters = std::max(opt.subdiv_iters, 1); }
             else if (a == "--crease-snap") { opt.use_fair = true; opt.use_crease_snap = true; opt.subdiv_iters = std::max(opt.subdiv_iters, 1); }
+            else if (a == "--decimate") { opt.use_fair = true; opt.use_decimate = true; }
+            else if (a == "--decimate-ang" && i + 1 < argc) { opt.use_fair = true; opt.use_decimate = true; opt.decimate_ang_deg = std::clamp(std::stod(argv[++i]), 0.5, 10.0); }
+            else if (a == "--peel-pinholes") { opt.use_peel_pinholes = true; }
             else if (a == "--subdiv" && i + 1 < argc) { opt.use_fair = true; opt.subdiv_iters = std::clamp(std::stoi(argv[++i]), 0, 2); }
             else if (a == "--sor") sor_mode = 2;
             else if (a == "--auto-sor") sor_mode = 1;
@@ -1765,7 +1868,7 @@ static int run_one_cli(int argc, char** argv) {
             std::cerr << "Usage: p2m_sota_runner --sdf-grid <in.p2msdf> --out <out.obj> [--smooth]\n";
             return 1;
         }
-        return run_sdf_grid_mode(sdf_grid_path, out_obj, out_ply, opt, skip_audit);
+        return run_sdf_grid_mode(sdf_grid_path, in_path, out_obj, out_ply, opt, skip_audit);
     }
     if (in_path.empty() || (out_obj.empty() && out_ply.empty())) {
         std::cerr << "Usage: p2m_sota_runner --in|--ply <in.{ply,las,xyz,bin}> --out <out.obj> [--out-ply <out.ply>] [--res N ...]\n";
@@ -1959,6 +2062,9 @@ static int run_one_cli(int argc, char** argv) {
               << ",\"fair_ms\":" << std::setprecision(1) << st.fair_stats.total_ms
               << ",\"fair_flips\":" << st.fair_stats.flipped_edges
               << ",\"fair_subdiv\":" << st.fair_stats.subdiv_added_tris
+              << ",\"crease_snapped\":" << st.fair_stats.crease_snapped_edges
+              << ",\"decimated_edges\":" << st.fair_stats.decimated_edges
+              << ",\"peel_healed\":" << st.peel_stats.healed_voxels
               << ",\"min_ang\":" << std::setprecision(2) << st.fair_stats.after_q.min_angle_deg
               << ",\"mean_min_ang\":" << st.fair_stats.after_q.mean_min_angle_deg
               << ",\"sliver_pct\":" << st.fair_stats.after_q.sliver_pct_15deg

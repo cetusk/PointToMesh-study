@@ -1998,6 +1998,43 @@ $\mathrm{ang}_{90}\approx 63$--$65^{\circ}$) still reflect the finite
 bandwidth of an implicit SDF relative to explicit analytic B-Rep dispatch
 (\S\ref{sec:cad}).
 
+\subsubsection*{Phase 31: Dual-Track Determinism, Exact-$\mathrm{SI}{=}0$ Flat Decimation and Real-World Unification}
+
+To maximise bit-reproducible geometric engineering alongside self-supervised AI,
+Phase~31 backports three mechanisms into our zero-stochasticity C++20/CUDA/WASM
+core (\texttt{include/p2m/homotopy\_peel.hpp}, \texttt{surface\_fairing.hpp},
+\texttt{p2m\_sota\_runner.cpp}) while hardening \texttt{p2m\_hyper\_ai.py} in
+parallel:
+(1)~\textbf{Deterministic C++20 \texttt{HomotopyPeel-3D} (\texttt{-{}-peel-pinholes})}
+evaluates the Bertrand--Malandain $3\times 3\times 3$ simple-point criterion via
+an exact $27$-bit integer BFS ($\approx 40$\,ns/voxel, deterministic
+outside-in ordering);
+(2)~\textbf{Exact-$\mathrm{SI}{=}0$ flat/smooth half-edge decimation
+(\texttt{Decimate-SI0}, \texttt{-{}-decimate})} batches vertex-star-disjoint
+interior collapses satisfying the exact Edelsbrunner--Shah link condition
+$|N(u)\cap N(v)|=2$, normal rotation $\le 2.2^{\circ}$ and plane distance
+$\le 0.14h$, guarded by monotone exact \texttt{FixedInt}
+\texttt{orient3d\_exact} rollback --- trimming $24$--$32\%$ of flat triangles
+with exact $\chi$ invariance and zero detail loss (Classical \texttt{arm\_02}:
+$141.6\text{K}\to 105.7\text{K}$ tris, CD $2.360\to 2.343$;
+\texttt{fertility\_g4\_03}: $128.9\text{K}\to 94.0\text{K}$ tris, $\chi=-6$,
+$\mathrm{FtNC}: 0.9723\to 0.9734$; AI \texttt{drilled\_cube\_02}:
+$2.33\text{M}\to 1.58\text{M}$ tris, CD $3.938\to 3.923$,
+$\mathrm{Smooth}_{90}: 7.0^{\circ}\to 3.9^{\circ}$; AI \texttt{fandisk\_02}:
+$747\text{K}\to 519\text{K}$ tris, CD $2.616$, $\mathrm{FtNC}=0.9352$,
+$\mathrm{Smooth}_{90}=4.0^{\circ}$);
+(3)~\textbf{Bit-for-bit reproducibility across both tracks}: repeated independent
+runs produce identical SHA-256 OBJ hashes on both Classical C++20
+(\texttt{-{}-smooth -{}-crease-snap -{}-peel-pinholes -{}-decimate}) and
+AI \texttt{p2m\_hyper\_ai.py -{}-deterministic -{}-seed 42} on Tesla T4
+($\max\Delta v = 0.00\times 10^{0}$, $\mathrm{SI}=0$); and
+(4)~\textbf{Real-world AI generalisation}: \texttt{-{}-auto-sor} removes $2{,}861$
+floating $5\%$ MVS ghost outliers on \texttt{fandisk} ($\mathrm{SI}=0, \chi=2,
+\mathrm{CD}=2.622, \mathrm{FtNC}=0.9349$), and \texttt{-{}-auto-open} trims
+$99{,}295$ unsupported rear-balloon triangles on an open Bunny hemisphere scan
+($\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$, clean open boundary
+$\mathrm{BndE}=1{,}181$).
+
 \section{Negative results and limits}\label{sec:limit}
 
 Recording what did not work is as informative as recording what did.

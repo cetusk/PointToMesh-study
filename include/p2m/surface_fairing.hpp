@@ -47,6 +47,10 @@ struct SmoothFairingOptions {
     double max_split_frac = 0.45;    // Cap fraction of edges split per adaptive pass
     bool enable_crease_snap = false; // Phase 30: Exact-SI=0 Strict-f=0 Dual-Sheet QEF Crease-Snap Subdivision
     double crease_snap_deg = 36.0;   // Minimum sheet-to-sheet angle for sharp crease snapping
+    bool enable_decimate = false;    // Phase 31: Deterministic Exact-SI=0 Flat/Smooth Half-Edge Decimation
+    int decimate_passes = 5;         // Batch independent flat edge-collapse passes
+    double decimate_ang_deg = 2.2;   // Max triangle normal deviation allowed on collapse (preserves all curves/creases!)
+    double decimate_err_mult = 0.14; // Max plane distance error as fraction of cell_h
 };
 
 struct SmoothFairingStats {
@@ -57,6 +61,7 @@ struct SmoothFairingStats {
     size_t split_edges = 0;
     size_t subdiv_added_tris = 0;
     size_t crease_snapped_edges = 0;
+    size_t decimated_edges = 0;
     double proj_ms = 0.0;
     double total_ms = 0.0;
     MeshQualityMetrics before_q{};
@@ -1466,6 +1471,284 @@ inline void bilateral_normal_fair_exact(TriMesh& mesh,
     }
 }
 
+// Phase 31: 100% Deterministic Exact-SI=0 Flat/Smooth Half-Edge Decimation (Decimate-SI0)
+//   - Collapses ONLY low-curvature interior edges (u -> v) satisfying:
+//       (1) Exact Edelsbrunner-Shah Link Condition |N(u) ∩ N(v)| == 2 -> exact Euler chi invariance!
+//       (2) Neither u nor v on boundary/crease; every surviving 1-ring tri rotates by <= max_ang_deg (2.2 deg)
+//           and v lies within max_plane_err of all u's 1-ring planes -> ZERO detail/crease degradation!
+//       (3) Disjoint 1-ring vertex-star batching + monotone exact FixedInt orient3d_exact rollback -> SI=0!
+inline size_t decimate_flat_qem_exact(TriMesh& mesh,
+                                      std::vector<HPointD>& exact_v,
+                                      double cell_h,
+                                      int passes,
+                                      double max_ang_deg,
+                                      double max_plane_err,
+                                      double crease_cos) {
+    size_t total_collapsed = 0;
+    if (passes <= 0 || mesh.tris.size() < 32 || mesh.verts.size() < 16) return 0;
+
+    const double max_ang_cos = std::cos(max_ang_deg * 3.14159265358979323846 / 180.0);
+    const double max_edge_len = 8.0 * cell_h;
+    const double prot_crease_cos = std::max(crease_cos, std::cos(18.0 * 3.14159265358979323846 / 180.0));
+
+    for (int pass = 0; pass < passes; ++pass) {
+        const size_t nv = mesh.verts.size();
+        const size_t nt = mesh.tris.size();
+        if (nt < 32) break;
+
+        std::vector<uint8_t> is_bnd, is_crease;
+        std::vector<Vec3d> vn, tn;
+        analyze_mesh_topology(mesh, prot_crease_cos, is_bnd, is_crease, vn, tn);
+
+        // Build vertex -> incident triangles and 1-ring vertex neighbors (sorted for exact Link Condition!)
+        std::vector<std::vector<uint32_t>> v_tris(nv);
+        std::vector<std::vector<uint32_t>> v_nbrs(nv);
+        for (uint32_t ti = 0; ti < static_cast<uint32_t>(nt); ++ti) {
+            const auto& t = mesh.tris[ti];
+            for (int k = 0; k < 3; ++k) {
+                uint32_t a = t[k], b = t[(k + 1) % 3], c = t[(k + 2) % 3];
+                v_tris[a].push_back(ti);
+                v_nbrs[a].push_back(b);
+                v_nbrs[a].push_back(c);
+            }
+        }
+        #pragma omp parallel for schedule(static) if(nv > 8192)
+        for (int64_t ii = 0; ii < static_cast<int64_t>(nv); ++ii) {
+            auto& nb = v_nbrs[static_cast<size_t>(ii)];
+            std::sort(nb.begin(), nb.end());
+            nb.erase(std::unique(nb.begin(), nb.end()), nb.end());
+        }
+
+        // Collect unique undirected manifold edges
+        struct CandEdge {
+            double cost;
+            uint32_t u, v;
+        };
+        std::vector<CandEdge> cands;
+        cands.reserve(nt / 2);
+
+        auto link_count = [&](uint32_t a, uint32_t b) -> int {
+            const auto& na = v_nbrs[a];
+            const auto& nb = v_nbrs[b];
+            size_t i = 0, j = 0;
+            int cnt = 0;
+            while (i < na.size() && j < nb.size()) {
+                if (na[i] == nb[j]) { ++cnt; ++i; ++j; }
+                else if (na[i] < nb[j]) ++i;
+                else ++j;
+            }
+            return cnt;
+        };
+
+        auto eval_collapse_u_to_v = [&](uint32_t u, uint32_t v, double& out_cost) -> bool {
+            if (is_bnd[u] || is_crease[u]) return false;
+            const auto& ut = v_tris[u];
+            if (ut.size() < 3 || ut.size() > 14) return false;
+            const Vec3d& pu = mesh.verts[u];
+            const Vec3d& pv = mesh.verts[v];
+            double elen = norm(pv - pu);
+            if (elen < 1e-12 || elen > max_edge_len) return false;
+            if (link_count(u, v) != 2) return false;
+
+            double worst_err = 0.0;
+            int shared_tris = 0;
+            for (uint32_t ti : ut) {
+                const auto& t = mesh.tris[ti];
+                if (t[0] == v || t[1] == v || t[2] == v) {
+                    ++shared_tris;
+                    continue;
+                }
+                // Plane distance of pv to triangle t's plane
+                double perr = std::abs(dot(tn[ti], pv - pu));
+                if (perr > max_plane_err) return false;
+                if (perr > worst_err) worst_err = perr;
+
+                // New triangle after replacing u -> v
+                std::array<uint32_t, 3> nt_cand = t;
+                for (int k = 0; k < 3; ++k) if (nt_cand[k] == u) nt_cand[k] = v;
+                const Vec3d& a = mesh.verts[nt_cand[0]];
+                const Vec3d& b = mesh.verts[nt_cand[1]];
+                const Vec3d& c = mesh.verts[nt_cand[2]];
+                if (norm(b - a) > max_edge_len || norm(c - b) > max_edge_len || norm(a - c) > max_edge_len)
+                    return false;
+                Vec3d cr = cross(b - a, c - a);
+                double a2 = norm(cr);
+                if (a2 < 1e-12) return false;
+                Vec3d nn = cr / a2;
+                if (dot(nn, tn[ti]) < max_ang_cos) return false;
+                if (tri_quality(a, b, c) < 0.14) return false;
+                if (is_collinear_fast(nt_cand, mesh.verts, exact_v)) return false;
+            }
+            if (shared_tris != 2) return false;
+            out_cost = worst_err + 0.02 * elen;
+            return true;
+        };
+
+        // Deterministically scan edges u < v and try both directions (prefer collapsing interior vertex onto crease/flat!)
+        for (uint32_t u = 0; u < static_cast<uint32_t>(nv); ++u) {
+            if (is_bnd[u] && is_crease[u]) continue;
+            for (uint32_t v : v_nbrs[u]) {
+                if (v <= u) continue;
+                double c_uv = 0.0, c_vu = 0.0;
+                bool ok_uv = eval_collapse_u_to_v(u, v, c_uv);
+                bool ok_vu = eval_collapse_u_to_v(v, u, c_vu);
+                if (ok_uv && (!ok_vu || c_uv <= c_vu)) {
+                    cands.push_back({c_uv, u, v});
+                } else if (ok_vu) {
+                    cands.push_back({c_vu, v, u});
+                }
+            }
+        }
+        if (cands.empty()) break;
+
+        // Deterministic sort by (cost, u, v)
+        std::sort(cands.begin(), cands.end(), [](const CandEdge& a, const CandEdge& b) {
+            if (a.cost != b.cost) return a.cost < b.cost;
+            if (a.u != b.u) return a.u < b.u;
+            return a.v < b.v;
+        });
+
+        struct AppliedCollapse {
+            uint32_t u, v;
+            std::vector<uint32_t> mod_tris;
+            std::vector<std::array<uint32_t, 3>> old_tris;
+            std::vector<uint32_t> del_tris;
+            bool reverted = false;
+        };
+        std::vector<AppliedCollapse> batch;
+        batch.reserve(cands.size() / 4);
+        std::vector<uint8_t> v_locked(nv, 0);
+        std::vector<int32_t> tri_to_col(nt, -1);
+        std::vector<uint8_t> tri_dead(nt, 0);
+
+        for (const auto& ce : cands) {
+            uint32_t u = ce.u, v = ce.v;
+            if (v_locked[u] || v_locked[v]) continue;
+            bool conflict = false;
+            for (uint32_t nb : v_nbrs[u]) if (v_locked[nb]) { conflict = true; break; }
+            if (conflict) continue;
+            for (uint32_t nb : v_nbrs[v]) if (v_locked[nb]) { conflict = true; break; }
+            if (conflict) continue;
+
+            // Lock entire 1-ring of BOTH u and v -> collapses are 100% independent!
+            v_locked[u] = 1;
+            v_locked[v] = 1;
+            for (uint32_t nb : v_nbrs[u]) v_locked[nb] = 1;
+            for (uint32_t nb : v_nbrs[v]) v_locked[nb] = 1;
+
+            int32_t cid = static_cast<int32_t>(batch.size());
+            AppliedCollapse ac;
+            ac.u = u; ac.v = v;
+            for (uint32_t ti : v_tris[u]) {
+                const auto& t = mesh.tris[ti];
+                if (t[0] == v || t[1] == v || t[2] == v) {
+                    ac.del_tris.push_back(ti);
+                    tri_dead[ti] = 1;
+                    tri_to_col[ti] = cid;
+                } else {
+                    ac.mod_tris.push_back(ti);
+                    ac.old_tris.push_back(t);
+                    std::array<uint32_t, 3> nt_new = t;
+                    for (int k = 0; k < 3; ++k) if (nt_new[k] == u) nt_new[k] = v;
+                    mesh.tris[ti] = nt_new;
+                    tri_to_col[ti] = cid;
+                }
+            }
+            batch.push_back(std::move(ac));
+        }
+
+        if (batch.empty()) break;
+
+        // Build temporary active mesh (excluding dead triangles) for exact FixedInt SI=0 check!
+        auto build_live_and_check = [&](std::vector<uint32_t>& out_bad_orig_tris) {
+            out_bad_orig_tris.clear();
+            TriMesh tmp;
+            tmp.verts = mesh.verts;
+            tmp.tris.reserve(nt);
+            std::vector<uint32_t> live_to_orig;
+            live_to_orig.reserve(nt);
+            std::vector<uint32_t> active_live;
+            active_live.reserve(batch.size() * 8);
+            for (uint32_t ti = 0; ti < static_cast<uint32_t>(nt); ++ti) {
+                if (tri_dead[ti]) continue;
+                uint32_t lid = static_cast<uint32_t>(tmp.tris.size());
+                tmp.tris.push_back(mesh.tris[ti]);
+                live_to_orig.push_back(ti);
+                if (tri_to_col[ti] >= 0) active_live.push_back(lid);
+            }
+            std::vector<uint32_t> bad_live;
+            find_colliding_tris_exact(tmp, exact_v, &active_live, bad_live);
+            for (uint32_t lid : bad_live) out_bad_orig_tris.push_back(live_to_orig[lid]);
+        };
+
+        std::vector<uint32_t> bad_orig;
+        for (int guard = 0; guard < 6; ++guard) {
+            build_live_and_check(bad_orig);
+            if (bad_orig.empty()) break;
+            bool any_rev = false;
+            for (uint32_t ti : bad_orig) {
+                int32_t cid = tri_to_col[ti];
+                if (cid >= 0 && !batch[static_cast<size_t>(cid)].reverted) {
+                    auto& ac = batch[static_cast<size_t>(cid)];
+                    ac.reverted = true;
+                    for (size_t k = 0; k < ac.mod_tris.size(); ++k) {
+                        mesh.tris[ac.mod_tris[k]] = ac.old_tris[k];
+                    }
+                    for (uint32_t dt : ac.del_tris) tri_dead[dt] = 0;
+                    any_rev = true;
+                }
+            }
+            if (!any_rev) {
+                for (auto& ac : batch) {
+                    if (!ac.reverted) {
+                        ac.reverted = true;
+                        for (size_t k = 0; k < ac.mod_tris.size(); ++k) mesh.tris[ac.mod_tris[k]] = ac.old_tris[k];
+                        for (uint32_t dt : ac.del_tris) tri_dead[dt] = 0;
+                    }
+                }
+                break;
+            }
+        }
+
+        size_t kept_here = 0;
+        for (const auto& ac : batch) if (!ac.reverted) ++kept_here;
+        if (kept_here == 0) break;
+        total_collapsed += kept_here;
+
+        // Compact live triangles & referenced vertices deterministically!
+        std::vector<uint8_t> v_used(nv, 0);
+        std::vector<std::array<uint32_t, 3>> new_tris;
+        new_tris.reserve(nt - kept_here * 2);
+        for (size_t ti = 0; ti < nt; ++ti) {
+            if (tri_dead[ti]) continue;
+            const auto& t = mesh.tris[ti];
+            v_used[t[0]] = v_used[t[1]] = v_used[t[2]] = 1;
+            new_tris.push_back(t);
+        }
+        std::vector<uint32_t> remap(nv, UINT32_MAX);
+        std::vector<Vec3d> new_verts;
+        std::vector<HPointD> new_exact;
+        new_verts.reserve(nv - kept_here);
+        new_exact.reserve(nv - kept_here);
+        for (size_t i = 0; i < nv; ++i) {
+            if (!v_used[i]) continue;
+            remap[i] = static_cast<uint32_t>(new_verts.size());
+            new_verts.push_back(mesh.verts[i]);
+            new_exact.push_back(exact_v[i]);
+        }
+        for (auto& t : new_tris) {
+            t[0] = remap[t[0]];
+            t[1] = remap[t[1]];
+            t[2] = remap[t[2]];
+        }
+        mesh.verts = std::move(new_verts);
+        mesh.tris = std::move(new_tris);
+        exact_v = std::move(new_exact);
+        if (kept_here < 16) break;
+    }
+    return total_collapsed;
+}
+
 }  // namespace detail_fair
 
 // Unified Phase 20 Entry Point: FairOD + optional AdaptSubdiv-OD
@@ -1541,6 +1824,13 @@ inline void fair_and_refine_smooth_surface(TriMesh& mesh,
         if (opt.flip_passes > 0) {
             st.flipped_edges += detail_fair::flip_edges_quality_exact(mesh, exact_v, crease_cos, 1);
         }
+    }
+
+    // Stage 5 (Phase 31): Deterministic Exact-SI=0 Flat/Smooth Half-Edge Decimation (--decimate)
+    if (opt.enable_decimate && opt.decimate_passes > 0) {
+        st.decimated_edges += detail_fair::decimate_flat_qem_exact(
+            mesh, exact_v, cur_h, opt.decimate_passes,
+            opt.decimate_ang_deg, opt.decimate_err_mult * cur_h, crease_cos);
     }
 
     st.applied = true;

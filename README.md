@@ -4,7 +4,7 @@
 
 指標の順は、厳密位相（`SI=0 / BndE=0 / NME=0 / Deg=0`）を前提に **速度 → 幾何精度（CD / ECD / F1 / NC）→ ポリゴン簡潔性**。
 
-> **ブラウザ版 3D リアルタイム再構成＆厳密位相監査スタジオ（GitHub Pages / WebAssembly v22）**: [https://cetusk.github.io/PointToMesh-study/](https://cetusk.github.io/PointToMesh-study/) — 実際の C++20 `PointToMesh-study` 再構成エンジン（Phase 20–22 `OD-GWN` + `Hybrid-HQEF` ゼロ収縮ディテール保持デノイズ + `FairOD` / アンカー付き `BilateralFair-SI0` + `AdaptSubdiv-OD` 曲率適応細分化）と `FixedInt` `orient3d_exact` 監査器を WebAssembly にコンパイルし、12 種の無向プリセット点群や手元の `.ply` / `.las` / `.bin` / `.xyz` / `.obj` のローカル再構成・曲面品質切替・分割 3D 比較・厳密位相監査・`.obj`/`.ply` 書き出しをブラウザ内で完結して検証できます。
+> **ブラウザ版 3D リアルタイム再構成＆厳密位相監査スタジオ（GitHub Pages / WebAssembly v31）**: [https://cetusk.github.io/PointToMesh-study/](https://cetusk.github.io/PointToMesh-study/) — 実際の C++20 `PointToMesh-study` 再構成エンジン（Phase 20–31 `OD-GWN` + 1D 細管保護 `Hybrid-HQEF` + `FairOD` / アンカー付き `BilateralFair-SI0` + `AdaptSubdiv-OD` + 厳密 `SI=0` `CreaseSnap-QEF` / `HomotopyPeel-3D` / `Decimate-SI0`）と `FixedInt` `orient3d_exact` 監査器を WebAssembly にコンパイルし、12 種の無向プリセット点群や手元の `.ply` / `.las` / `.bin` / `.xyz` / `.obj` のローカル再構成・曲面品質切替・分割 3D 比較・厳密位相監査・`.obj`/`.ply` 書き出しをブラウザ内で完結して検証できます。
 
 ---
 
@@ -12,7 +12,7 @@
 
 | 時期 | 論文 | 内容 |
 |---|---|---|
-| 2026-12 | [Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | **全 27 頁（A4 2 段組・高精細 3D 比較図 15 点・表 11 点）**: `Patch-DWG`・`OD-GWN`・`QBJP`・`JetSubdiv-OD`・GPU 反復 Brick フロンティア閉包・7 方向 Kuhn-6（`SubSec-1M`）・GPU 開曲面バルーン切除・厳密整数凸 B-Rep・`Weingarten-CSG` の理論命題 4 件、同一 Tesla T4 GPU 上での SIGGRAPH SOTA 含む 8 手法 × 23 形状全実測、Track 4 エコシステム統合（`.pcc3` / 4D 時間コヒーレント / `EMBER++` 無修復 CSG）、一般実世界点群 6 スイート（RGB-D・5% MVS 外れ値・室内スキャン・公式 KITTI 64ch LiDAR・200m 都市 ALS `.las`・ゼロ回帰監査）、**Phase 19 GPU 常駐高速化・Phase 20 高精細滑らか曲面エンジン（`FairOD` / `AdaptSubdiv-OD`）・Phase 22/29 高雑音平滑＋1D 細管保護ディテール回復（`Hybrid-HQEF`）・Phase 24–30 自己教師あり `Harmonic-Tropical SDF` AI（4 葉 Tropical Min-Max 陰関数＋4 点正四面体 FD 勾配＋平面適応 L1-TV＋BFS 相互検証済み Stage-0 調和巻き数シールド＋Top-Down 単純点ピーリング＋C++ 厳密 `SI=0` `CreaseSnap-QEF` 共形細分化 `--crease-snap`）**、9 項目アブレーション、負の結果・シャノン限界解析を収録 |
+| 2026-12 | [Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | **全 28 頁（A4 2 段組・高精細 3D 比較図 15 点・表 12 点）**: `Patch-DWG`・`OD-GWN`・`QBJP`・`JetSubdiv-OD`・GPU 反復 Brick フロンティア閉包・7 方向 Kuhn-6（`SubSec-1M`）・GPU 開曲面バルーン切除・厳密整数凸 B-Rep・`Weingarten-CSG` の理論命題 4 件、同一 Tesla T4 GPU 上での SIGGRAPH SOTA 含む 8 手法 × 23 形状全実測、Track 4 エコシステム統合（`.pcc3` / 4D 時間コヒーレント / `EMBER++` 無修復 CSG）、一般実世界点群 6 スイート（RGB-D・5% MVS 外れ値・室内スキャン・公式 KITTI 64ch LiDAR・200m 都市 ALS `.las`・ゼロ回帰監査）、**Phase 19 GPU 常駐高速化・Phase 20 高精細滑らか曲面エンジン（`FairOD` / `AdaptSubdiv-OD`）・Phase 22/29 高雑音平滑＋1D 細管保護ディテール回復（`Hybrid-HQEF`）・Phase 24–30 自己教師あり `Harmonic-Tropical SDF` AI・Phase 31 デュアルトラック（100% 決定論的 C++20/CUDA/WASM 拡張 `HomotopyPeel-3D` / `CreaseSnap-QEF` / `Decimate-SI0` ＋ AI モード `--deterministic --seed` SHA-256 ビット完全再現・`--decimate` / `--auto-sor` / `--auto-open` / `--out-ply`）**、9 項目アブレーション、負の結果・シャノン限界解析を収録 |
 
 ---
 
@@ -105,6 +105,16 @@
 | | **Phase 28 (`N=320`)** | **`0` / 2** | 8.89 | **0.9164** | 9.62 / **45.4°** | 11.15 / 70.9° | 8.17 / **33.6°** | **+0.00 / 16.6°** |
 
 > **`arm_02` では全 4 細部ワースト指標（`p99`, `Tips/Creases`, `Ultra-Thin 爪`, `Concave 溝`, `Smooth`）すべてで正解法線 Oracle を突破** しつつ厳密 `χ=2, SI=0` を達成。**`bunny_02` でも LOO-SURE により背中の斑点を完全消滅させ（`Smooth90: 22.8° → 11.4°`）、極薄耳縁 `ang90 = 24.1°`（Oracle 比 `-13.9°`）** を達成した。一方、`0.5%–1.0%` 極端雑音では滑らか面・凹溝法線で Oracle を大差で上回るものの、単一形状シャノン限界により極薄先端 `p95` は Oracle に一歩譲る正直な限界も記録している。
+
+- **Phase 31 両輪拡張：100% 決定論 C++20/CUDA 拡張＋AI 厳密ビット再現＆実世界対応**（検証 JSON: [`docs/phase31_dual_track_verify.json`](docs/phase31_dual_track_verify.json) / 自動 CI: [`.github/workflows/ci.yml`](.github/workflows/ci.yml)）：
+  - **Track 1（100% 決定論 C++20 / CUDA / WASM 拡張）**：
+    - `HomotopyPeel-3D`（[`include/p2m/homotopy_peel.hpp`](include/p2m/homotopy_peel.hpp), `--peel-pinholes`）：27-bit 整数 BFS による決定的 Top-Down 単純点ピーリングを C++20 へ高速逆移植。
+    - `Decimate-SI0`（[`include/p2m/surface_fairing.hpp`](include/p2m/surface_fairing.hpp), `--decimate`）：厳密 Link Condition $|N(u)\cap N(v)|=2$＋法線回転 $\le 2.2^\circ$＋`FixedInt orient3d_exact` ロールバック付き平坦半辺縮約により、全 5 形状で三角形数を **24–29% 削減**・$\chi$ 完全不変・`SI=0`・精度向上（`arm_02 CD 2.360→2.343`, `fertility FtNC 0.9723→0.9734`）。
+    - 古典 `OD-GWN` 経路への `--crease-snap` 直接統合および WebAssembly スタジオ同期（`WASM v31`）。2 回連続実行で **SHA-256 ビット完全一致（`bitwise_identical = True`）** を実証。
+  - **Track 2（AI モード並行強化）**：
+    - `--deterministic --seed 42` により Tesla T4 GPU 上でも **2 回連続 SHA-256 ビット完全一致（`bitwise = True, max_v2v_diff = 0.00e+00`）** を実証。
+    - `--decimate` により `drilled_cube_02` を `2.33M → 1.58M tris`（`-32%`, `CD 3.938→3.923`, `Smooth90 7.0°→3.9°`）、`fandisk_02` を `747K → 519K tris`（`-31%`, `CD 2.616`, `FtNC 0.9352`, `Smooth90 4.0°`）へ省ポリゴン化。
+    - 実世界対応：`--auto-sor` が 5% MVS 浮遊外れ値 `2,861` 点を自動除去（`SI=0, chi=2, CD=2.622`）、`--auto-open` が開曲面背面バルーン `99,295` 枚を自動切除（`SI=0, NME=0`）。
 
 - **Phase 30 革新アーキテクチャ刷新：`Harmonic-Tropical SDF` + Top-Down 単純点ピーリング + C++ 厳密 `SI=0` `CreaseSnap-QEF`**（6 ファミリー比較図: [`docs/phase30_harmonic_tropical.png`](docs/phase30_harmonic_tropical.png) / JSON: [`docs/phase30_harmonic_tropical.json`](docs/phase30_harmonic_tropical.json)）：
   - 単一滑らか MLP の $C^\infty$ 限界と Kuhn-6 の 45° 面取り限界を打破するため、4 反復の研究開発ループ（3D 三重線形特徴グリッドのブロック劣化・単純膨張閉包の V 溝潰れ・`f=0` 外 QEF のスパイク等をすべて定量検証・棄却）を経て 4 つの革新要素を統合：

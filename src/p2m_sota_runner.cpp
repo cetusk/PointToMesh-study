@@ -553,7 +553,11 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         out_st.noise_ratio = p2m::estimate_normal_noise_ratio(
             tree, nrm, have_cpu_knn ? &gpu_knn_idx : nullptr, have_cpu_knn ? 14 : 0);
         if (out_st.noise_ratio > 0.16 && pts.size() <= 120000) {
-            const bool heavy_noise = (out_st.noise_ratio > 0.50);
+            // Phase 32: Scale-aware heavy-noise guard! Dense 0.2-0.3% clouds (cow_03, arm_02, fertility)
+            // have small mean_eps (~0.005) so relative noise_ratio reaches 0.58-0.72 even though absolute
+            // noise sigma = noise_ratio * mean_eps is only ~0.0035. Require BOTH relative > 0.50 AND
+            // absolute > 0.0060 so only genuine heavy 0.7-1.0% noise triggers k=60 Cauchy-QBJP!
+            const bool heavy_noise = (out_st.noise_ratio > 0.50) && (out_st.noise_ratio * mean_eps > 0.0060);
             if (opt.use_legacy_qbjp) {
                 std::vector<p2m::Vec3d> denoised_pts;
 #ifdef P2M_HAS_CUDA
@@ -914,7 +918,7 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
     const bool use_direct_gpu_sparse =
 #ifdef P2M_HAS_CUDA
         use_ctx && opt.use_gpu_sparse && opt.use_od && !opt.use_mls &&
-        (!opt.use_peel_pinholes || opt.grid_N > 192) &&
+        (!opt.use_peel_pinholes || opt.grid_N > 320) &&
         (!is_analytic_csg && !is_polyhedral_cad && !is_hybrid_cad_organic) &&
         (opt.force_sparse || opt.grid_N >= 128);
 #else
@@ -922,9 +926,8 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
 #endif
     const bool use_legacy_sparse =
         (!use_direct_gpu_sparse) &&
-        (!opt.use_peel_pinholes || opt.grid_N > 192) &&
         (!is_analytic_csg && !is_polyhedral_cad && !is_hybrid_cad_organic) &&
-        (opt.force_sparse || opt.grid_N >= 192);
+        (opt.force_sparse || opt.grid_N >= 192 || (opt.use_peel_pinholes && opt.grid_N >= 128));
     out_st.use_direct_gpu_sparse = use_direct_gpu_sparse;
     out_st.use_legacy_sparse = use_legacy_sparse;
     out_st.reported_N = use_direct_gpu_sparse ? (std::max(16, (opt.grid_N + 3) / 4) * 4) : opt.grid_N;
@@ -957,7 +960,10 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         const int Nc1 = Nc + 1;
         std::vector<double> cvals;
         double t_cg = 0.0, t_fg = 0.0;
-        if (opt.use_od) p2m::eval_od_gwn_grid_cuda(tree, nrm, Nc, 1.0, w_iso, 0.5, disk_alpha_eff, cvals, &t_cg, curv_ptr);
+        if (opt.use_od) {
+            if (use_ctx) gpu_ctx.eval_od_gwn_grid(Nc, 1.0, w_iso, 0.5, cvals, &t_cg);
+            else p2m::eval_od_gwn_grid_cuda(tree, nrm, Nc, 1.0, w_iso, 0.5, disk_alpha_eff, cvals, &t_cg, curv_ptr);
+        }
         else p2m::eval_gwn_grid_cuda(tree, nrm, Nc, 1.0, w_iso, 0.5, cvals, &t_cg, true);
 
         auto cgidx = [Nc1](int ix, int iy, int iz) -> size_t {
@@ -1011,9 +1017,24 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
                 }
         out_st.sparse_corners = query_pts.size();
         std::vector<double> fvals;
-        if (opt.use_od) p2m::eval_od_gwn_points_cuda(tree, nrm, query_pts, w_iso, 0.5, disk_alpha_eff, fvals, &t_fg, curv_ptr);
+        if (opt.use_od) {
+            if (use_ctx) gpu_ctx.eval_od_gwn_points(query_pts, w_iso, 0.5, fvals, &t_fg);
+            else p2m::eval_od_gwn_points_cuda(tree, nrm, query_pts, w_iso, 0.5, disk_alpha_eff, fvals, &t_fg, curv_ptr);
+        }
         else p2m::eval_gwn_points_cuda(tree, nrm, query_pts, w_iso, 0.5, fvals, &t_fg);
         out_st.gpu_grid_ms = t_cg + t_fg;
+
+        // Phase 32: Sparse Narrow-Band HomotopyPeel-3D directly on N=128..320 GPU sparse corners!
+        std::vector<uint8_t> peeled_corner(fvals.size(), 0);
+        if (opt.use_peel_pinholes && !is_polyhedral_cad && N_eff <= 320) {
+            std::vector<double> fvals_before = fvals;
+            const double w_rad = std::max(2.10 * fh, 2.40 * mean_eps);
+            out_st.peel_stats = p2m::peel_pinholes_sparse_exact(
+                N_eff, Nc, 1.0, cvals, corner_id_map, fvals, &tree, w_rad, 2, 0.75);
+            for (size_t i = 0; i < fvals.size(); ++i) {
+                if ((fvals_before[i] >= 0.0) && (fvals[i] < 0.0)) peeled_corner[i] = 1u;
+            }
+        }
 
         static constexpr int CUBE_EDGES[12][2] = {
             {0,1},{2,3},{4,5},{6,7}, {0,2},{1,3},{4,6},{5,7}, {0,4},{1,5},{2,6},{3,7}
@@ -1026,12 +1047,21 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         std::vector<uint64_t> ekeys;
         std::vector<p2m::Vec3d> ea, eb;
         std::vector<double> efa, et;
+        std::unordered_map<uint64_t, double> edge_t_map;
         auto try_edge = [&](uint32_t u, uint32_t v) {
             double fu = fvals[u], fv = fvals[v];
             if ((fu < 0.0) == (fv < 0.0)) return;
             uint64_t lo = std::min(u, v), hi = std::max(u, v);
             uint64_t ek = (lo << 32) | hi;
             if (!seen_e.emplace(ek, 1).second) return;
+            if (peeled_corner[u] || peeled_corner[v]) {
+                // Healed pinhole edge: use exact linear zero-crossing so unhealed OD-GWN bisection never undoes healing!
+                double fl = (u < v) ? fu : fv;
+                double fh_v = (u < v) ? fv : fu;
+                double t_lin = std::clamp(fl / (fl - fh_v), 0.05, 0.95);
+                edge_t_map.emplace(ek, t_lin);
+                return;
+            }
             ekeys.push_back(ek);
             if (u < v) { ea.push_back(query_pts[u]); eb.push_back(query_pts[v]); efa.push_back(fu); }
             else { ea.push_back(query_pts[v]); eb.push_back(query_pts[u]); efa.push_back(fv); }
@@ -1047,10 +1077,12 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
             for (int e = 0; e < 12; ++e) try_edge(cid[CUBE_EDGES[e][0]], cid[CUBE_EDGES[e][1]]);
             for (int d = 0; d < 7; ++d) try_edge(cid[DIAGS[d][0]], cid[DIAGS[d][1]]);
         }
-        if (opt.use_od) p2m::bisect_od_gwn_edges_cuda(tree, nrm, w_iso, 0.5, disk_alpha_eff, ea, eb, efa, et, &out_st.gpu_edge_ms, curv_ptr);
+        if (opt.use_od) {
+            if (use_ctx) gpu_ctx.bisect_od_gwn_edges(w_iso, 0.5, ea, eb, efa, et, &out_st.gpu_edge_ms);
+            else p2m::bisect_od_gwn_edges_cuda(tree, nrm, w_iso, 0.5, disk_alpha_eff, ea, eb, efa, et, &out_st.gpu_edge_ms, curv_ptr);
+        }
         else p2m::bisect_gwn_edges_cuda(tree, nrm, w_iso, 0.5, ea, eb, efa, et, &out_st.gpu_edge_ms);
-        std::unordered_map<uint64_t, double> edge_t_map;
-        edge_t_map.reserve(ekeys.size() * 2);
+        edge_t_map.reserve(edge_t_map.size() + ekeys.size() * 2);
         for (size_t i = 0; i < ekeys.size(); ++i) edge_t_map.emplace(ekeys[i], et[i]);
         mesh = p2m::extract_sparse_narrowband_kuhn_mt(N_eff, 1.0, 1024, fine_cells, corner_id_map, fvals, edge_t_map);
     } else
@@ -1442,7 +1474,7 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         fopt.subdiv_iters = (mesh.tris.size() > 350000) ? 0 : opt.subdiv_iters;
         fopt.taubin_post_weight = 0.0;
         if (out_st.used_qbjp) {
-            const bool heavy_n = (out_st.noise_ratio > 0.50);
+            const bool heavy_n = (out_st.noise_ratio > 0.50) && (out_st.noise_ratio * mean_eps > 0.0060);
             if (opt.use_legacy_qbjp) {
                 // Phase 21 legacy settings (for reproducible A/B comparison)
                 fopt.bilateral_iters = heavy_n ? 12 : 6;
@@ -1457,8 +1489,9 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
             }
             if (!opt.use_crease_snap || heavy_n) fopt.subdiv_iters = 0;
         }
-        // Phase 31: Wire deterministic Strict-f=0 CreaseSnap-QEF & Exact-SI=0 Decimate into Classical OD-GWN!
-        fopt.enable_crease_snap = opt.use_crease_snap && !(out_st.used_qbjp && out_st.noise_ratio > 0.50);
+        // Phase 31-32: Wire deterministic Strict-f=0 CreaseSnap-QEF & Exact-SI=0 Decimate into Classical OD-GWN!
+        const bool is_heavy_for_cs = out_st.used_qbjp && (out_st.noise_ratio > 0.50) && (out_st.noise_ratio * mean_eps > 0.0060);
+        fopt.enable_crease_snap = opt.use_crease_snap && !is_heavy_for_cs;
         fopt.enable_decimate = opt.use_decimate;
         fopt.decimate_ang_deg = opt.decimate_ang_deg;
         p2m::OdGradFn grad_fn = [&](const std::vector<p2m::Vec3d>& qpts, std::vector<p2m::Vec3d>& out_g) {
@@ -1671,8 +1704,8 @@ static int run_sdf_grid_mode(const std::string& grid_path,
             }
         };
         p2m::SmoothFairingOptions fopt;
-        fopt.flip_passes = opt.fair_flips;
-        fopt.fair_iters = opt.fair_iters;
+        fopt.flip_passes = (mesh.tris.size() > 600000) ? std::min(opt.fair_flips, 1) : opt.fair_flips;
+        fopt.fair_iters = (mesh.tris.size() > 600000) ? std::min(opt.fair_iters, 1) : opt.fair_iters;
         fopt.subdiv_iters = opt.subdiv_iters;
         if (ext_N < N && fopt.subdiv_iters > 0) {
             fopt.subdiv_curv_deg = 12.0;

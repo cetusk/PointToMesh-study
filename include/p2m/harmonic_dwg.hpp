@@ -1673,12 +1673,16 @@ inline void denoise_chord_hqef_step_cpu(const MortonTreecode& tree,
             }
             if (W < 1e-12) continue;
 
+            // Phase 32: Port Phase 29 1D thin-tube / sharp-spike protection to CPU/WASM!
+            double same_frac = static_cast<double>(valid) / static_cast<double>(K > 0 ? K : 1);
+            double thin_guard = std::clamp((same_frac - 0.18) / 0.36, 0.12, 1.0);
             // Huber-damped P0 data-fidelity tether (keeps inliers sharp, frees 3-sigma outliers!)
             Vec3d d0 = p0 - pi;
             double d0n = dot(d0, ni);
             double w_tether = 1.0 / (1.0 + (d0n * d0n) * inv_cauchy2);
-            double lam0 = std::max(1e-6, lambda0_frac * W * w_tether);
-            double lam_reg = std::max(lam0, 0.015 * W);
+            double lam0_eff = lambda0_frac * (1.0 + 3.5 * (1.0 - thin_guard));
+            double lam0 = std::max(1e-6, lam0_eff * W * w_tether);
+            double lam_reg = std::max(lam0, (0.015 + 0.08 * (1.0 - thin_guard)) * W);
             M[0][0] += lam_reg; M[1][1] += lam_reg; M[2][2] += lam_reg;
             b[0] += lam0 * d0.x; b[1] += lam0 * d0.y; b[2] += lam0 * d0.z;
 
@@ -1693,9 +1697,9 @@ inline void denoise_chord_hqef_step_cpu(const MortonTreecode& tree,
             double c22 = M[0][0] * M[1][1] - M[0][1] * M[1][0];
             double inv_det = 1.0 / det;
             Vec3d x{
-                (c00 * b[0] + c01 * b[1] + c02 * b[2]) * inv_det,
-                (c01 * b[0] + c11 * b[1] + c12 * b[2]) * inv_det,
-                (c02 * b[0] + c12 * b[1] + c22 * b[2]) * inv_det
+                (c00 * b[0] + c01 * b[1] + c02 * b[2]) * inv_det * thin_guard,
+                (c01 * b[0] + c11 * b[1] + c12 * b[2]) * inv_det * thin_guard,
+                (c02 * b[0] + c12 * b[1] + c22 * b[2]) * inv_det * thin_guard
             };
             double xm = norm(x);
             if (!std::isfinite(xm)) continue;

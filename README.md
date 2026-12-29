@@ -4,7 +4,7 @@
 
 指標の順は、厳密位相（`SI=0 / BndE=0 / NME=0 / Deg=0`）を前提に **速度 → 幾何精度（CD / ECD / F1 / NC）→ ポリゴン簡潔性**。
 
-> **ブラウザ版 3D リアルタイム再構成＆厳密位相監査スタジオ（GitHub Pages / WebAssembly v31）**: [https://cetusk.github.io/PointToMesh-study/](https://cetusk.github.io/PointToMesh-study/) — 実際の C++20 `PointToMesh-study` 再構成エンジン（Phase 20–31 `OD-GWN` + 1D 細管保護 `Hybrid-HQEF` + `FairOD` / アンカー付き `BilateralFair-SI0` + `AdaptSubdiv-OD` + 厳密 `SI=0` `CreaseSnap-QEF` / `HomotopyPeel-3D` / `Decimate-SI0`）と `FixedInt` `orient3d_exact` 監査器を WebAssembly にコンパイルし、12 種の無向プリセット点群や手元の `.ply` / `.las` / `.bin` / `.xyz` / `.obj` のローカル再構成・曲面品質切替・分割 3D 比較・厳密位相監査・`.obj`/`.ply` 書き出しをブラウザ内で完結して検証できます。
+> **ブラウザ版 3D リアルタイム再構成＆厳密位相監査スタジオ（GitHub Pages / WebAssembly v32）**: [https://cetusk.github.io/PointToMesh-study/](https://cetusk.github.io/PointToMesh-study/) — 実際の C++20 `PointToMesh-study` 再構成エンジン（Phase 20–32 `OD-GWN` + 1D 細管保護 `Hybrid-HQEF` + `FairOD` / アンカー付き `BilateralFair-SI0` + `AdaptSubdiv-OD` + 厳密 `SI=0` `CreaseSnap-QEF` / 巻き数場対応 `HomotopyPeel-3D` / `Decimate-SI0`）と `FixedInt` `orient3d_exact` 監査器を WebAssembly にコンパイルし、12 種の無向プリセット点群や手元の `.ply` / `.las` / `.bin` / `.xyz` / `.obj` のローカル再構成・曲面品質切替・分割 3D 比較・厳密位相監査・`.obj`/`.ply` 書き出しをブラウザ内で完結して検証できます。
 
 ---
 
@@ -12,7 +12,7 @@
 
 | 時期 | 論文 | 内容 |
 |---|---|---|
-| 2026-12 | [Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | **全 28 頁（A4 2 段組・高精細 3D 比較図 15 点・表 12 点）**: `Patch-DWG`・`OD-GWN`・`QBJP`・`JetSubdiv-OD`・GPU 反復 Brick フロンティア閉包・7 方向 Kuhn-6（`SubSec-1M`）・GPU 開曲面バルーン切除・厳密整数凸 B-Rep・`Weingarten-CSG` の理論命題 4 件、同一 Tesla T4 GPU 上での SIGGRAPH SOTA 含む 8 手法 × 23 形状全実測、Track 4 エコシステム統合（`.pcc3` / 4D 時間コヒーレント / `EMBER++` 無修復 CSG）、一般実世界点群 6 スイート（RGB-D・5% MVS 外れ値・室内スキャン・公式 KITTI 64ch LiDAR・200m 都市 ALS `.las`・ゼロ回帰監査）、**Phase 19 GPU 常駐高速化・Phase 20 高精細滑らか曲面エンジン（`FairOD` / `AdaptSubdiv-OD`）・Phase 22/29 高雑音平滑＋1D 細管保護ディテール回復（`Hybrid-HQEF`）・Phase 24–30 自己教師あり `Harmonic-Tropical SDF` AI・Phase 31 デュアルトラック（100% 決定論的 C++20/CUDA/WASM 拡張 `HomotopyPeel-3D` / `CreaseSnap-QEF` / `Decimate-SI0` ＋ AI モード `--deterministic --seed` SHA-256 ビット完全再現・`--decimate` / `--auto-sor` / `--auto-open` / `--out-ply`）**、9 項目アブレーション、負の結果・シャノン限界解析を収録 |
+| 2026-12 | [Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | **全 28 頁（A4 2 段組・高精細 3D 比較図 15 点・表 12 点）**: `Patch-DWG`・`OD-GWN`・`QBJP`・`JetSubdiv-OD`・GPU 反復 Brick フロンティア閉包・7 方向 Kuhn-6（`SubSec-1M`）・GPU 開曲面バルーン切除・厳密整数凸 B-Rep・`Weingarten-CSG` の理論命題 4 件、同一 Tesla T4 GPU 上での SIGGRAPH SOTA 含む 8 手法 × 23 形状全実測、Track 4 エコシステム統合（`.pcc3` / 4D 時間コヒーレント / `EMBER++` 無修復 CSG）、一般実世界点群 6 スイート、**Phase 19–30 高精細滑らか曲面・自己教師あり `Harmonic-Tropical SDF` AI・Phase 31–32 デュアルトラック（100% 決定論 C++20/CUDA/WASM 疎狭帯域 `N=256` `HomotopyPeel-3D` / `Decimate-SI0` / 1D 細管保護 ＋ `4×` 高速決定論 AI `--fast --deterministic` ＋ 実測スキャン横断検証）**、9 項目アブレーション、負の結果・シャノン限界解析を収録 |
 
 ---
 
@@ -105,6 +105,11 @@
 | | **Phase 28 (`N=320`)** | **`0` / 2** | 8.89 | **0.9164** | 9.62 / **45.4°** | 11.15 / 70.9° | 8.17 / **33.6°** | **+0.00 / 16.6°** |
 
 > **`arm_02` では全 4 細部ワースト指標（`p99`, `Tips/Creases`, `Ultra-Thin 爪`, `Concave 溝`, `Smooth`）すべてで正解法線 Oracle を突破** しつつ厳密 `χ=2, SI=0` を達成。**`bunny_02` でも LOO-SURE により背中の斑点を完全消滅させ（`Smooth90: 22.8° → 11.4°`）、極薄耳縁 `ang90 = 24.1°`（Oracle 比 `-13.9°`）** を達成した。一方、`0.5%–1.0%` 極端雑音では滑らか面・凹溝法線で Oracle を大差で上回るものの、単一形状シャノン限界により極薄先端 `p95` は Oracle に一歩譲る正直な限界も記録している。
+
+- **Phase 32 3 トラック同時拡張：疎狭帯域 `N=256` 決定論ピーリング＋AI `4×` 高速化（`--fast`）＋実測スキャン横断実証**（検証 JSON: [`docs/phase32_all3_tracks.json`](docs/phase32_all3_tracks.json)）：
+  - **Track 1（決定論 C++20/CUDA/WASM `N=128/256`）**：境界スキャッタ方式により巻き数場 `OD-GWN` でも機能する `HomotopyPeel-3D` と、高解像度 `N=256` 疎狭帯域ピーリング（`peel_pinholes_sparse_exact`、`12.4–28.0 s`、`N=256` でも **2× SHA-256 ビット完全一致**）、CPU/WASM 版 1D 細管保護 `Chord-HQEF`、絶対雑音ガード（$\mathrm{nr}\cdot\bar{\varepsilon}>0.006$）を導入。古典 CUDA のみで **`arm_02` `N=256` `CD=2.288 / FtNC=0.8969`（正解法線 Oracle `0.8927` 突破）・`Smooth90=14.1°`**、`fertility_g4_03` `9.16 s / chi=-6 / CD=2.515`、`fandisk_02` `10.32 s / chi=2 / Smooth90=4.2°`、`bunny_10` ピンホール `54/246` ボクセル修復（全件 `SI=0`）を達成。
+  - **Track 2（AI `4×` 高速決定論モード `--fast --deterministic`）**：冗長な表面 forward を 4 点正四面体平均で再利用＋fused CUDA Adam＋Tensor-Core 最適化 `W=256, L=6, 1100 steps` により、T4 学習時間を **`85–100 s → 18.1–26.7 s`（3.6–5.0× 高速化）** かつ **2× SHA-256 ビット完全一致（`max_v2v=0.0`）** を実証。全 6 ファミリー `SI=0` で **`bunny_10` 歴代最高 `CD=3.293 / chi=2 / FtNC=0.9189 / Smooth90=14.9°`（計 `58.1 s`）**、**`fertility_g4_03` 歴代最高 `FtNC=0.9748 / CD=2.542 / chi=-6 / Smooth90=8.3°`（計 `51.7 s`）**、**`cow_03` `CD=2.278 / p99=5.34 / chi=2`（計 `49.6 s`）** を記録。
+  - **Track 3（実測スキャン 4 スイート横断比較）**：実カラー RGB-D（196K）および Redwood 室内スキャン（199K）で Track 1 GPU が **`1.85 s` / `2.04 s`・`SI=NME=0`・`F1@0.5%=95.45% / 95.12%`**（`Open3D SPSR` `15.87 s / SI=49`・`16.49 s / SI=125` を **8.1–8.6× 高速・完全無欠陥**で圧倒）、Track 2 `--fast` AI も `SI=NME=0 / F1@0.5%=95.63% / 95.02%`・RGB 出力達成。実測 Eagle レーザースキャン（797K, `N=256`）は **`13.06 s / SI=0 / CD=1.601 / F1@0.5%=98.15%`**、極薄角 `cow_03`＋5% MVS ゴースト外れ値でも AI `--fast --auto-sor` が `3,397` 点を自動除去し **`48.8 s / SI=0 / chi=2 / CD=2.295 / Thin95=4.87`** を達成。
 
 - **Phase 31 両輪拡張：100% 決定論 C++20/CUDA 拡張＋AI 厳密ビット再現＆実世界対応**（検証 JSON: [`docs/phase31_dual_track_verify.json`](docs/phase31_dual_track_verify.json) / 自動 CI: [`.github/workflows/ci.yml`](.github/workflows/ci.yml)）：
   - **Track 1（100% 決定論 C++20 / CUDA / WASM 拡張）**：

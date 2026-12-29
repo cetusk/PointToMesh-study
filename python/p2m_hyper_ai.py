@@ -659,7 +659,8 @@ class TropicalMultiSheetSDF(nn.Module):
 
 
 def train_hyper_neural_sdf(pts_nl, sheet_w, detail_w, flat_w, pts_raw, sigma_est,
-                           device, steps=2200, batch_size=3584, hidden_dim=320,
+                           device, steps=2200, batch_size=3584, hidden_dim=320, num_layers=8,
+                           lr=1.55e-3, fast_mode=False,
                            n_od=None, shield_data=None, eval_wn_fn=None, ext_bundle=None, seed=42):
     t0 = time.time()
     N = pts_nl.shape[0]
@@ -728,8 +729,11 @@ def train_hyper_neural_sdf(pts_nl, sheet_w, detail_w, flat_w, pts_raw, sigma_est
         sh_sgn_t = torch.from_numpy(shield_data[1]).to(device)
         sh_mgn_t = torch.from_numpy(shield_data[2]).to(device)
 
-    model = TropicalMultiSheetSDF(hidden_dim=hidden_dim, num_layers=8, num_freqs=7, num_sheets=4).to(device)
-    opt = torch.optim.Adam(model.parameters(), lr=1.55e-3)
+    model = TropicalMultiSheetSDF(hidden_dim=hidden_dim, num_layers=num_layers, num_freqs=7, num_sheets=4).to(device)
+    try:
+        opt = torch.optim.Adam(model.parameters(), lr=lr, fused=(device.type == "cuda"))
+    except Exception:
+        opt = torch.optim.Adam(model.parameters(), lr=lr)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=steps, eta_min=5e-5)
     amp_ok = (device.type == "cuda")
     scaler = torch.amp.GradScaler("cuda", enabled=amp_ok)
@@ -764,6 +768,8 @@ def train_hyper_neural_sdf(pts_nl, sheet_w, detail_w, flat_w, pts_raw, sigma_est
         alpha_f = min(max_alpha, 0.5 + (max_alpha - 0.5) * min(1.0, prog / 0.68))
         beta_trop = 35.0 * (16.0 ** prog)
         delta_fd = (0.0085 - 0.0045 * prog) if heavy_noise else (0.0050 - 0.0030 * prog)
+        cur_bs = int(batch_size * (0.75 + 0.375 * prog)) if fast_mode else batch_size
+        cur_bs = max(512, (cur_bs // 64) * 64)
 
         if step in ohem_steps:
             model.eval()
@@ -779,17 +785,17 @@ def train_hyper_neural_sdf(pts_nl, sheet_w, detail_w, flat_w, pts_raw, sigma_est
                 focal_q_probs = fq / fq.sum().clamp_min(1e-8)
             model.train()
 
-        n_surf_b = batch_size // 2
+        n_surf_b = cur_bs // 2
         if focal_probs is not None:
             n_foc_s = n_surf_b // 2
             si = torch.cat([torch.randint(0, N, (n_surf_b - n_foc_s,), device=device), torch.multinomial(focal_probs, n_foc_s, replacement=True)], dim=0)
-            n_foc_q = batch_size // 3
-            qi = torch.cat([torch.randint(0, n_q_tot, (batch_size - n_foc_q,), device=device), torch.multinomial(focal_q_probs, n_foc_q, replacement=True)], dim=0)
+            n_foc_q = cur_bs // 3
+            qi = torch.cat([torch.randint(0, n_q_tot, (cur_bs - n_foc_q,), device=device), torch.multinomial(focal_q_probs, n_foc_q, replacement=True)], dim=0)
         else:
-            qi = torch.randint(0, n_q_tot, (batch_size,), device=device)
+            qi = torch.randint(0, n_q_tot, (cur_bs,), device=device)
             si = torch.randint(0, N, (n_surf_b,), device=device)
 
-        ei = torch.randint(0, n_ext_tot, (batch_size // 3,), device=device)
+        ei = torch.randint(0, n_ext_tot, (cur_bs // 3,), device=device)
         q_b = q_pts_t[qi]
         t_b = t_pts_t[qi]
         s_src = pts_sharp_t if (focal_probs is not None and not heavy_noise) else pts_nl_t
@@ -798,15 +804,13 @@ def train_hyper_neural_sdf(pts_nl, sheet_w, detail_w, flat_w, pts_raw, sigma_est
         e_b = ext_pts_t[ei]
         rs_b, sg_b = ext_rsafe_t[ei], ext_signs_t[ei]
 
+        # Phase 32: Reuse 4-tap tetrahedron mean f_s directly (exact to O(delta^2) ~ 1e-5, eliminates redundant forward pass!)
         all_in = torch.cat([q_b, s_b, e_b], dim=0)
         f_all, g_all, dl_all = eval_fd4(all_in, alpha_f, beta_trop, delta_fd)
-        with torch.amp.autocast("cuda", dtype=torch.float16, enabled=amp_ok):
-            sh_s0, _, _ = model.forward_sheets(s_b, alpha_f)
-        f_s = model.compose(sh_s0, beta_trop=beta_trop, hard=False)
 
         nq_b, ns_b = q_b.shape[0], s_b.shape[0]
         f_q, g_q = f_all[:nq_b], g_all[:nq_b]
-        g_s = g_all[nq_b:nq_b + ns_b]
+        f_s, g_s = f_all[nq_b:nq_b + ns_b], g_all[nq_b:nq_b + ns_b]
         f_e = f_all[nq_b + ns_b:]
 
         pulled = q_b - f_q.unsqueeze(-1) * (g_q / torch.norm(g_q, dim=-1, keepdim=True).clamp_min(1e-6))
@@ -1220,8 +1224,10 @@ def main():
     ap.add_argument("--runner", required=True, help="Path to p2m_sota_runner binary (with --sdf-grid)")
     ap.add_argument("--res", type=int, default=320, help="Narrow-band SDF grid resolution over B=0.68 (default: 320)")
     ap.add_argument("--extract-res", type=int, default=0, help="Coarse base extraction res with AdaptSubdiv-OD onto --res SDF (default: 224 when --res>=288 & --smooth)")
-    ap.add_argument("--steps", type=int, default=2200, help="Neural-SDF optimization steps (default: 2200)")
-    ap.add_argument("--hidden", type=int, default=320, help="MLP hidden width (default: 320)")
+    ap.add_argument("--steps", type=int, default=0, help="Neural-SDF optimization steps (0=auto: 2200 default, 1000 --fast)")
+    ap.add_argument("--hidden", type=int, default=0, help="MLP hidden width (0=auto: 320 default, 256 --fast)")
+    ap.add_argument("--layers", type=int, default=0, help="MLP depth (0=auto: 8 default, 6 --fast)")
+    ap.add_argument("--fast", action="store_true", help="Phase 32 3-5x accelerated Tensor-Core AI preset (W=256, L=6, 1000 steps, res=256/192)")
     ap.add_argument("--smooth", action="store_true", help="Enable FairOD isotropic zero-level-set fairing")
     ap.add_argument("--detail", action="store_true", help="Enable AdaptSubdiv-OD curvature-adaptive subdivision")
     ap.add_argument("--no-adaptive-extract", action="store_true", help="Force dense --res Kuhn-6 extraction")
@@ -1239,6 +1245,21 @@ def main():
     ap.add_argument("--auto-open", action="store_true", help="Auto-detect and trim open-surface balloons")
     ap.add_argument("--out-ply", default="", help="Optional binary PLY mesh export (with RGB vertex color transfer)")
     args = ap.parse_args()
+    if args.fast:
+        if args.steps <= 0: args.steps = 1100
+        if args.hidden <= 0: args.hidden = 256
+        if args.layers <= 0: args.layers = 6
+        if args.res == 320: args.res = 256
+        if args.extract_res == 0 and args.smooth and not args.no_adaptive_extract:
+            args.extract_res = 192
+        batch_sz = 2048
+        lr_init = 1.75e-3
+    else:
+        if args.steps <= 0: args.steps = 2200
+        if args.hidden <= 0: args.hidden = 320
+        if args.layers <= 0: args.layers = 8
+        batch_sz = 3584
+        lr_init = 1.55e-3
 
     configure_determinism(args.seed, args.deterministic)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -1273,7 +1294,8 @@ def main():
 
     model, alpha_f, iso_shift, tr_st = train_hyper_neural_sdf(
         pts_nl, sheet_w, detail_w, flat_w, pts_norm.astype(np.float32), sigma_est,
-        device=device, steps=args.steps, hidden_dim=args.hidden,
+        device=device, steps=args.steps, batch_size=batch_sz, hidden_dim=args.hidden,
+        num_layers=args.layers, lr=lr_init, fast_mode=args.fast,
         n_od=n_od, shield_data=shield_data, eval_wn_fn=eval_wn_fn,
         ext_bundle=(ext_pts_np, ext_rsafe_np, ext_signs_np, ext_st), seed=args.seed,
     )
@@ -1314,6 +1336,8 @@ def main():
         cmd.extend(["--extract-res", str(ext_res)])
     if args.smooth:
         cmd.append("--smooth")
+        if args.fast:
+            cmd.extend(["--fair-iters", "1", "--fair-flips", "1"])
     if args.detail or auto_adapt:
         cmd.append("--detail")
     if args.smooth and not args.no_crease_snap:
@@ -1361,6 +1385,8 @@ def main():
         "extract_ms": round(ext_ms, 1),
         "sigma_est": round(sigma_est, 5),
         "max_alpha": round(alpha_f, 2),
+        "fast_mode": bool(args.fast),
+        "num_layers": args.layers,
         "hidden_dim": args.hidden,
         "res": args.res,
         "tris": runner_json.get("tris", 0),

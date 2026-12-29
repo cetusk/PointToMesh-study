@@ -142,6 +142,14 @@
 | **P4B: 一般二次曲面** (`exact_cone_30deg`) | Ours P32（修正前） | 6.02 s | 83.7K | 3.819 | 74.95% | `0` / `108` | 18 (2) | 線織曲面（円錐）を 22 接平面に誤分割し `VHO-LockCAD` が誤発動したバグを発見・線織ガードで完全修正（`+8.92 pts`・厳密 $\chi=2$） |
 | | **Ours P33（修正後）** | 11.59 s | 149.9K | **3.197** | **83.87%** | **`0 / 0`** | **`2`** (2) | |
 
+### 8. 大規模スケーリング・未見汎化・極限ロバスト性ベンチマーク（Phase 35・全 62 ケース）
+
+最新 v1.0（Phase 34）を 4 直交軸・全 62 ケース（最大 **500 万点**・未見 10 形状以上・全 7 C++20 パイプライン）で通し検証し、独立監査器 `p2m_audit_obj` で **監査済み 61/61（100%）`SI=0 / Deg=0`**・**全 7/7 パイプライン 2×SHA-256 ビット完全一致** を実証した（詳細: [`docs/phase35_large_scale_benchmark.md`](docs/phase35_large_scale_benchmark.md) / JSON: [`docs/phase35_large_scale_benchmark.json`](docs/phase35_large_scale_benchmark.json)）。
+
+- **軸 1（大規模スケーリング `10K → 5M` 点）**：車載 LiDAR（`.bin`）は **500 万点を `85.9 ms`（`58.21 Mpts/s`）**、都市 ALS 空間タイリングは **200 万点（`4×4×1`）を大域 `SI=NME=Deg=0`**、有機 `armadillo` 100 万点（`N=128`）は単スレッド CPU でも **`CD=2.202 / F1@1.0%=100.00% / NC=0.9700 / SI=BE=NME=Deg=0`**。
+- **軸 2（未見形状を含む 25 形状横断汎化）**：未見 `libigl` 実形状（`bumpy` `F1=98.15%`, `horse_quad` `F1=99.18%`, `cheburashka`, `decimated-knight`, 開曲面 `camelhead` $\chi=1$）10/10 が **`SI=NME=0`・細長 `<1.12%`**。未見非凸建築 **T 字建築・3 段階段** は `PolyFit-Lite` がいずれも **理論最小 `28` 三角形（`411–415 ms`, `NC=0.985`, `χ=2`）** で再構成。未見交差セールを含む `--udf` 4 形状も **`58.6–103.8 ms / SI=0 / Deg=0`**。
+- **軸 3（極限ストレス行列）**：MVS ゴースト外れ値 **`2% → 20%`（最大 3,919 点）** でも既定 `--auto-sor` により **`CD=2.771`（劣化 0.000）・`NC=0.9773`・厳密 `χ=2, SI=0`** を完全維持。欠損 `20% / 40% / 60%` でも `--auto-open` が 3/3 自動発動し観測面 `F1@1.0%=97.95–99.21% / SI=0`。
+
 - **Phase 31 両輪拡張：100% 決定論 C++20/CUDA 拡張＋AI 厳密ビット再現＆実世界対応**（検証 JSON: [`docs/phase31_dual_track_verify.json`](docs/phase31_dual_track_verify.json) / 自動 CI: [`.github/workflows/ci.yml`](.github/workflows/ci.yml)）：
   - **Track 1（100% 決定論 C++20 / CUDA / WASM 拡張）**：
     - `HomotopyPeel-3D`（[`include/p2m/homotopy_peel.hpp`](include/p2m/homotopy_peel.hpp), `--peel-pinholes`）：27-bit 整数 BFS による決定的 Top-Down 単純点ピーリングを C++20 へ高速逆移植。
@@ -311,7 +319,8 @@ python/        自己教師あり高次 AI エンジン（p2m_hyper_ai.py）・�
 
 | ファイル | 内容 |
 |---|---|
-| [`docs/phase33_complete_taxonomy.md`](docs/phase33_complete_taxonomy.md) | **Phase 33（最新）**：点群→メッシュ残余 4 パラダイム全網羅比較（`Delaunay-GC` / `MeshUDF` / `FlexiCubes-Dual` / `SAP-DPSR` / `NKSR` 監査 / `PolyFit MILP` + $O(P^3)$ 壁 / 一般二次曲面）＋クリーンルーム C++20 `--udf` 統合＆円錐線織ガード修正（生データ: [`docs/phase33_complete_taxonomy.json`](docs/phase33_complete_taxonomy.json)） |
+| [`docs/phase35_large_scale_benchmark.md`](docs/phase35_large_scale_benchmark.md) | **Phase 35（最新）**：大規模ベンチマーク全 62 ケース（最大 500 万点 LiDAR `58.2 Mpts/s`・200 万点都市タイリング・未見含む 25 形状汎化・20% 外れ値/60% 欠損極限ストレス・全 7 パイプライン 2×SHA-256 決定性監査、生データ: [`docs/phase35_large_scale_benchmark.json`](docs/phase35_large_scale_benchmark.json)） |
+| [`docs/phase33_complete_taxonomy.md`](docs/phase33_complete_taxonomy.md) | **Phase 33–34**：点群→メッシュ残余 4 パラダイム全網羅比較＋クリーンルーム C++20 `--udf` 統合＆非凸 `PolyFit-Lite` B-Rep＆円錐線織ガード修正（生データ: [`docs/phase33_complete_taxonomy.json`](docs/phase33_complete_taxonomy.json)） |
 | [`docs/phase18_real_world_general_results.md`](docs/phase18_real_world_general_results.md) | **Phase 18**：一般実世界点群対応（`.las`/`.ply`/`.xyz`/`.bin`＋RGB・自動 SOR・`--auto-open`・KITTI 64ch 自動 LiDAR・200m ALS 空間タイリング、実世界 6 スイート全実測＋300 DPI 図 [`paper/fig_real_world_p18.png`](paper/fig_real_world_p18.png)、生データ: [`docs/phase18_real_world_results.json`](docs/phase18_real_world_results.json)） |
 | [`docs/phase16_hybrid_crease_results.md`](docs/phase16_hybrid_crease_results.md) | **Phase 16**：`HybridCrease-Snap` 厳密 A/B 検証（20/20 誤発火ゼロ・`SI=0` 維持の一方、固定トポロジ稜線スナップは `fandisk` `ECD` を悪化させる負の結果を定量記録しオプトイン化、生データ: [`docs/phase16_hybrid_crease_results.json`](docs/phase16_hybrid_crease_results.json)） |
 | [`docs/phase15_track4_ecosystem_results.md`](docs/phase15_track4_ecosystem_results.md) | **Phase 15 (Track 4)**：`.pcc3` 連携（2.00–2.45× 圧縮＋Morton 高速経路）・4D 時間コヒーレント（GPU 拡散 10.3–12.0× 短縮・99.9% 整合）・`EMBER++` 無修復厳密 CSG（Ours 4/4 成功 vs Open3D 0/4 失敗、生データ: [`docs/phase15_track4_results.json`](docs/phase15_track4_results.json)） |

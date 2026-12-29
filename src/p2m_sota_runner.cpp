@@ -20,6 +20,7 @@
 #include "p2m/homotopy_peel.hpp"
 #include "p2m/hybrid_crease.hpp"
 #include "p2m/io_pointcloud.hpp"
+#include "p2m/mesh_udf.hpp"
 #include "p2m/octbsp_contouring.hpp"
 #include "p2m/open_surface.hpp"
 #include "p2m/real_world_io.hpp"
@@ -166,6 +167,7 @@ struct RunnerOptions {
     bool use_decimate = false;    // Phase 31: Deterministic Exact-SI=0 Flat/Smooth Half-Edge Decimation
     double decimate_ang_deg = 2.2;// Max triangle normal rotation on flat collapse
     bool use_peel_pinholes = false;// Phase 31: Deterministic C++20 Top-Down Homotopy Pinhole Peeling
+    bool use_udf = false;         // Phase 33: Clean-Room Edge-Canonical Kuhn-6 MeshUDF (Zero-Thickness / Non-Orientable)
 };
 
 struct SingleRunStats {
@@ -207,6 +209,8 @@ struct SingleRunStats {
     bool used_curv = false;
     p2m::SmoothFairingStats fair_stats{};
     p2m::HomotopyPeelStats peel_stats{};
+    p2m::MeshUdfStats udf_stats{};
+    bool used_udf = false;
     int reported_N = 64;
     p2m::NormTransform tf{};
     bool has_normalized_mesh = false;
@@ -224,6 +228,24 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
     std::vector<p2m::Vec3d> pts = raw_world_pts;
     auto tf = p2m::normalize_point_cloud(pts, 0.80);
     out_st.tf = tf;
+
+    // Phase 33: Opt-in Edge-Canonical Kuhn-6 MeshUDF mode for zero-thickness / non-orientable / T-junction sheets
+    if (opt.use_udf) {
+        p2m::MeshUdfOptions uopt{};
+        uopt.grid_N = std::clamp(opt.grid_N, 16, 256);
+        out_mesh = p2m::reconstruct_mesh_udf_normalized(pts, uopt, &out_st.udf_stats);
+        out_st.tree_ms = out_st.udf_stats.tree_ms;
+        out_st.contour_ms = out_st.udf_stats.field_ms + out_st.udf_stats.extract_ms;
+        out_st.used_udf = true;
+        out_st.reported_N = uopt.grid_N;
+        if (unnormalize_output) {
+            p2m::unnormalize_mesh(out_mesh, tf);
+            out_st.has_normalized_mesh = false;
+        } else {
+            out_st.has_normalized_mesh = true;
+        }
+        return !out_mesh.tris.empty();
+    }
 
     // 1. Morton Treecode Build
     auto t_tree0 = std::chrono::steady_clock::now();
@@ -872,8 +894,12 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
                                  (adet.num_cylinders + adet.num_spheres >= 1) &&
                                  (curved_cov >= 0.05) && (plane_cov < 0.95) &&
                                  (adet.total_coverage >= 0.85);
+    // Phase 33: Guard polyhedral CAD lock against curved ruled surfaces (e.g., cones peeled into
+    // >14 thin tangent strips with multiple curved cylinder detections and plane_cov < 0.92).
+    const bool ruled_curved_artifact = (dom_det.size() > 14 && plane_cov < 0.92 && adet.num_cylinders >= 2);
     const bool is_polyhedral_cad = (!is_analytic_csg) &&
-                                   (opt.cad_mode || (opt.allow_cad_lock && dom_det.size() >= 3 && plane_cov >= 0.78));
+                                   (opt.cad_mode || (opt.allow_cad_lock && !ruled_curved_artifact &&
+                                                     dom_det.size() >= 3 && plane_cov >= 0.78));
     const bool is_hybrid_cad_organic = (!is_analytic_csg && !is_polyhedral_cad) && opt.use_hybrid &&
                                        (!dom_det.empty()) && (plane_cov >= 0.15);
 
@@ -1868,6 +1894,7 @@ static int run_one_cli(int argc, char** argv) {
             else if (a == "--decimate") { opt.use_fair = true; opt.use_decimate = true; }
             else if (a == "--decimate-ang" && i + 1 < argc) { opt.use_fair = true; opt.use_decimate = true; opt.decimate_ang_deg = std::clamp(std::stod(argv[++i]), 0.5, 10.0); }
             else if (a == "--peel-pinholes") { opt.use_peel_pinholes = true; }
+            else if (a == "--udf") { opt.use_udf = true; }
             else if (a == "--subdiv" && i + 1 < argc) { opt.use_fair = true; opt.subdiv_iters = std::clamp(std::stoi(argv[++i]), 0, 2); }
             else if (a == "--sor") sor_mode = 2;
             else if (a == "--auto-sor") sor_mode = 1;
@@ -2016,6 +2043,8 @@ static int run_one_cli(int argc, char** argv) {
     std::string method_str;
     if (use_lidar) {
         method_str = "SensorLattice-LiDAR";
+    } else if (st.used_udf) {
+        method_str = "EdgeCanonical-MeshUDF+N" + std::to_string(st.reported_N);
     } else if (use_tiling) {
         method_str = "Tiled-" + std::to_string(tile_st.tiles_x) + "x" +
                      std::to_string(tile_st.tiles_y) + "x" + std::to_string(tile_st.tiles_z) +

@@ -348,6 +348,8 @@ P2M_EXPORT int p2m_wasm_reconstruct_v20(int res, int open_mode, double open_mult
         ms << std::fixed << std::setprecision(2) << open_mult;
         args.push_back("--open-mult");
         args.push_back(ms.str());
+    } else if (open_mode == 3) {
+        args.push_back("--udf");
     }
     if (smooth_only) {
         args.push_back("--no-analytic-csg");

@@ -121,6 +121,26 @@
   - **Track 2（AI `4×` 高速決定論モード `--fast --deterministic`）**：冗長な表面 forward を 4 点正四面体平均で再利用＋fused CUDA Adam＋Tensor-Core 最適化 `W=256, L=6, 1100 steps` により、T4 学習時間を **`85–100 s → 18.1–26.7 s`（3.6–5.0× 高速化）** かつ **2× SHA-256 ビット完全一致（`max_v2v=0.0`）** を実証。全 6 ファミリー `SI=0` で **`bunny_10` 歴代最高 `CD=3.293 / chi=2 / FtNC=0.9189 / Smooth90=14.9°`（計 `58.1 s`）**、**`fertility_g4_03` 歴代最高 `FtNC=0.9748 / CD=2.542 / chi=-6 / Smooth90=8.3°`（計 `51.7 s`）**、**`cow_03` `CD=2.278 / p99=5.34 / chi=2`（計 `49.6 s`）** を記録。
   - **Track 3（実測スキャン 4 スイート横断比較）**：実カラー RGB-D（196K）および Redwood 室内スキャン（199K）で Track 1 GPU が **`1.85 s` / `2.04 s`・`SI=NME=0`・`F1@0.5%=95.45% / 95.12%`**（`Open3D SPSR` `15.87 s / SI=49`・`16.49 s / SI=125` を **8.1–8.6× 高速・完全無欠陥**で圧倒）、Track 2 `--fast` AI も `SI=NME=0 / F1@0.5%=95.63% / 95.02%`・RGB 出力達成。実測 Eagle レーザースキャン（797K, `N=256`）は **`13.06 s / SI=0 / CD=1.601 / F1@0.5%=98.15%`**、極薄角 `cow_03`＋5% MVS ゴースト外れ値でも AI `--fast --auto-sor` が `3,397` 点を自動除去し **`48.8 s / SI=0 / chi=2 / CD=2.295 / Thin95=4.87`** を達成。
 
+### 7. 全パラダイム網羅比較 & クリーンルーム C++20 エッジ正規化 `MeshUDF`（Phase 33）
+
+既評価 5 系統（`BPA` / `GP3` / `SPSR` / `WNNC` / `DWG_CUDA`）に加え、点群→メッシュ研究に残る **全 4 パラダイム** を同一の厳密監査器 `p2m_audit_obj`（`FixedInt orient3d_exact`）の下で横並び実測し、各手法の数学的境界と本エンジンへの還元点を特定した（詳細: [`docs/phase33_complete_taxonomy.md`](docs/phase33_complete_taxonomy.md) / 全 JSON: [`docs/phase33_complete_taxonomy.json`](docs/phase33_complete_taxonomy.json)）。
+
+| パラダイム / 代表テスト | 手法 | 時間 | 三角形数 | `CD` ($\times 10^{-3}$) | `F1@0.5%` | `SI` / `NME` | $\chi$ (正解) | 判明した本質的トレードオフ・還元成果 |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| **P1: 3D Delaunay + Graph-Cut** (`fertility_g4` 12K) | `Delaunay-GC` (Blind / Vis) | 5.83 / 4.29 s | 11.6K / 14.6K | 8.517 / 5.106 | 58.7 / 66.8% | `0` / `0–6` | `0 / -14` (-6) | 格子非依存・`SI=0` だが、生点直接補間で CD が 2.3–4.0× 悪化し高種数・0.5% 雑音（`F1=15.9%`）で破綻 |
+| | **Ours P32 (`N=128`)** | 11.20 s | 100.1K | **2.405** | **96.79%** | **`0 / 0`** | **`-6`** (-6) | |
+| **P2A: 非向き付け可能・ゼロ厚み UDF** (`mobius_strip`) | `OD-GWN --open` (`N=64`) | 1.26 s | 16.6K | 2.969 | 89.66% | `0 / 0` | -1 | 符号付き場はメビウスの帯で `-7.3 pts` 劣化。素朴 `MeshUDF` はセル独立符号で **`NME=8,520–15,145`** |
+| | 素朴 `MeshUDF` (`N=64`) | 1.39 s | 15.6K | 2.387 | **96.94%** | `0` / `8,520` | -280 | |
+| | **Ours C++20 `--udf` (`N=128`)** | **111.8 ms** | 26.5K | **2.203** | 96.50% | **`0 / 0`** | 開曲面 | **新規統合 [`mesh_udf.hpp`](include/p2m/mesh_udf.hpp)**: 共有辺正規化＋Dual-Graph BFS 配向で **6/6 `SI=NME=Deg=0`・2×SHA-256 完全一致・`36–188 ms`** |
+| **P2B: 微分可能 Dual 最適化** (`drilled_cube_02`) | `FlexiCubes-Dual` (`N=64`) | 16.61 s | 43.0K | 6.911 | 47.71% | **`94`** / `0` | 0 (0) | 無制約勾配降下は凹 90° 稜線・貫通孔で自己交差（`fandisk SI=4`, `drilled_cube SI=94`）を不可避に生成 |
+| | **Ours `--crease-snap`** | 40.23 s | 416.0K | **3.958** | **71.88%** | **`0 / 0`** | **`0`** (0) | |
+| **P3: 微分可能スペクトル / 学習事前知識** (`bunny` 25K / 3K / 40%欠損) | `SAP-DPSR` (NeurIPS'21) | 15.8 / 23.5 s | 221K / 216K | 4.056 / 4.931 | 70.3 / 62.9% | `0 / 0` | 2 / 2 | `NKSR` は旧 `PyTorch 2.0+cu118` 固定で現行環境不可。40% 背面欠損では両者とも閉塞蓋 `CD≈13.5–14.0`、Ours `--auto-open` は観測面 `CD=4.118` へ自動切除 |
+| | **Ours P32 (`N=128`)** | 20.4 / 12.9 s | 160K / 170K | **2.578 / 3.337** | **96.3 / 91.5%** | **`0 / 0`** | 2 / -6 | |
+| **P4A: 多面体平面配置 MILP** (9 平面 L 字建築) | **`PolyFit` MILP** (ICCV'17) | **3.24 s** | **40** *(22 頂点)* | 3.349 | **84.43%** | **`0 / 0`** | **`2`** (2) | 非凸多面体で **`9,170×` 省ポリゴン**を達成する一方、$O(P^3)$ 組合せ爆発（$P=6/9/14/20 \to 74/309/914/3,123$ 面）で $P\le 16$ に限定 |
+| | Ours P32 (`N=128` 格子) | 10.85 s | 366.8K | **3.340** | 83.75% | `0 / 0` | -10 (2) | |
+| **P4B: 一般二次曲面** (`exact_cone_30deg`) | Ours P32（修正前） | 6.02 s | 83.7K | 3.819 | 74.95% | `0` / `108` | 18 (2) | 線織曲面（円錐）を 22 接平面に誤分割し `VHO-LockCAD` が誤発動したバグを発見・線織ガードで完全修正（`+8.92 pts`・厳密 $\chi=2$） |
+| | **Ours P33（修正後）** | 11.59 s | 149.9K | **3.197** | **83.87%** | **`0 / 0`** | **`2`** (2) | |
+
 - **Phase 31 両輪拡張：100% 決定論 C++20/CUDA 拡張＋AI 厳密ビット再現＆実世界対応**（検証 JSON: [`docs/phase31_dual_track_verify.json`](docs/phase31_dual_track_verify.json) / 自動 CI: [`.github/workflows/ci.yml`](.github/workflows/ci.yml)）：
   - **Track 1（100% 決定論 C++20 / CUDA / WASM 拡張）**：
     - `HomotopyPeel-3D`（[`include/p2m/homotopy_peel.hpp`](include/p2m/homotopy_peel.hpp), `--peel-pinholes`）：27-bit 整数 BFS による決定的 Top-Down 単純点ピーリングを C++20 へ高速逆移植。
@@ -241,6 +261,7 @@ python3 python/run_sota_gpu_comparison.py
 | `--out-ply PATH` | バイナリカラー `.ply` メッシュ出力（任意、`.obj` と併用または単独指定可） |
 | `--res N` | 等値面抽出の実効解像度（`32` / `64` / `128` / `256` / `512`、既定 `64`） |
 | `--open` / `--auto-open` | 開曲面バルーン切除（`--auto-open` は連結成分解析により開スキャンのみ自動発動） |
+| `--udf` | Phase 33 エッジ正規化 Kuhn-6 `MeshUDF` ＋ Dual-Graph BFS 配向モード（メビウスの帯・布・T 字壁など非向き付け可能・ゼロ厚み開曲面を `SI=NME=Deg=0` で直接再構成） |
 | `--open-mult M` | 開曲面トリム距離係数（既定 `3.5` × 平均近傍距離） |
 | `--sor` / `--no-sor` | 統計的外れ値除去（既定 `--auto-sor` は浮遊外れ値群のみ自動除去しクリーン点群は 0 点除去、`--sor-sigma` で閾値調整可） |
 | `--lidar` / `--no-lidar` | 回転 LiDAR `SensorLattice` モード（`.bin` 入力時は自動有効、`--lidar-azim` / `--lidar-max-edge` 調整可） |
@@ -265,6 +286,7 @@ include/p2m/   C++20 ヘッダオンリー本体（外部依存ゼロ）
                  octbsp_contouring.hpp              GpuBrickKuhn・OctBSP・厳密凸半空間 B-Rep・共面縮約
                  analytic_csg.hpp                   Weingarten 形状作用素・円柱/球/平面 CSG-VHO
                  open_surface.hpp                   SensorLattice LiDAR・開曲面バルーン切除
+                 mesh_udf.hpp                       Phase 33 エッジ正規化 Kuhn-6 MeshUDF・Dual-Graph BFS 配向（ゼロ厚み/非向き付け可能曲面）
                  real_world_io.hpp                  汎用 .ply/.las/.xyz/.bin I/O・自動 SOR・自動開曲面判定・RGB 色転写
                  spatial_tiling.hpp                 異方性アウトオブコア空間タイリング（6 面厳密クリップ・大域 SI=0）
                  temporal_4d.hpp                    4D Block-Flow 法線移流 & .p2mn バイナリ I/O
@@ -287,7 +309,8 @@ python/        自己教師あり高次 AI エンジン（p2m_hyper_ai.py）・�
 
 | ファイル | 内容 |
 |---|---|
-| [`docs/phase18_real_world_general_results.md`](docs/phase18_real_world_general_results.md) | **Phase 18（最新）**：一般実世界点群対応（`.las`/`.ply`/`.xyz`/`.bin`＋RGB・自動 SOR・`--auto-open`・KITTI 64ch 自動 LiDAR・200m ALS 空間タイリング、実世界 6 スイート全実測＋300 DPI 図 [`paper/fig_real_world_p18.png`](paper/fig_real_world_p18.png)、生データ: [`docs/phase18_real_world_results.json`](docs/phase18_real_world_results.json)） |
+| [`docs/phase33_complete_taxonomy.md`](docs/phase33_complete_taxonomy.md) | **Phase 33（最新）**：点群→メッシュ残余 4 パラダイム全網羅比較（`Delaunay-GC` / `MeshUDF` / `FlexiCubes-Dual` / `SAP-DPSR` / `NKSR` 監査 / `PolyFit MILP` + $O(P^3)$ 壁 / 一般二次曲面）＋クリーンルーム C++20 `--udf` 統合＆円錐線織ガード修正（生データ: [`docs/phase33_complete_taxonomy.json`](docs/phase33_complete_taxonomy.json)） |
+| [`docs/phase18_real_world_general_results.md`](docs/phase18_real_world_general_results.md) | **Phase 18**：一般実世界点群対応（`.las`/`.ply`/`.xyz`/`.bin`＋RGB・自動 SOR・`--auto-open`・KITTI 64ch 自動 LiDAR・200m ALS 空間タイリング、実世界 6 スイート全実測＋300 DPI 図 [`paper/fig_real_world_p18.png`](paper/fig_real_world_p18.png)、生データ: [`docs/phase18_real_world_results.json`](docs/phase18_real_world_results.json)） |
 | [`docs/phase16_hybrid_crease_results.md`](docs/phase16_hybrid_crease_results.md) | **Phase 16**：`HybridCrease-Snap` 厳密 A/B 検証（20/20 誤発火ゼロ・`SI=0` 維持の一方、固定トポロジ稜線スナップは `fandisk` `ECD` を悪化させる負の結果を定量記録しオプトイン化、生データ: [`docs/phase16_hybrid_crease_results.json`](docs/phase16_hybrid_crease_results.json)） |
 | [`docs/phase15_track4_ecosystem_results.md`](docs/phase15_track4_ecosystem_results.md) | **Phase 15 (Track 4)**：`.pcc3` 連携（2.00–2.45× 圧縮＋Morton 高速経路）・4D 時間コヒーレント（GPU 拡散 10.3–12.0× 短縮・99.9% 整合）・`EMBER++` 無修復厳密 CSG（Ours 4/4 成功 vs Open3D 0/4 失敗、生データ: [`docs/phase15_track4_results.json`](docs/phase15_track4_results.json)） |
 | [`docs/phase14_qbjp_jetsubdiv_gpu_open.md`](docs/phase14_qbjp_jetsubdiv_gpu_open.md) | **Phase 14（最新）**：`QBJP` 曲率不偏 2 次バイラテラル射影・`JetSubdiv-OD` 7 点接放物面ダイポール分割・GPU 開曲面バルーン切除により **21 形状平均 `CD=2.990` / `NC=0.9700`・`eagle_real_scan` `2.14 s` (5.73× 高速化)・`armadillo_1M N=512` `2.91 s`** を達成（生データ: [`docs/phase14_ours_results.json`](docs/phase14_ours_results.json) / A/B アブレーション: [`docs/phase14_ablation.json`](docs/phase14_ablation.json)） |

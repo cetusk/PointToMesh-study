@@ -2086,6 +2086,87 @@ thin-horn \texttt{cow\_03}, Track~2 \texttt{-{}-fast -{}-auto-sor} removes
 $3{,}397$ outliers and recovers exact $\chi=2, \mathrm{SI}=0, \mathrm{CD}=2.295,
 \mathrm{Thin}_{95}=4.87$ in $48.8$\,s.
 
+\paragraph{Phase~33: Complete Field Taxonomy Benchmark \& Edge-Canonical C++20 \texttt{MeshUDF} (\texttt{-{}-udf}).}
+To cover 100\% of the point-cloud-to-mesh paradigm landscape under the same
+independent \texttt{FixedInt} \texttt{orient3d\_exact} auditor
+(\texttt{p2m\_audit\_obj}), we additionally benchmarked the four remaining
+paradigms outside Poisson/winding/ball-pivoting baselines
+(Table~\ref{tab:p33_taxonomy}):
+(1)~\textbf{3D Delaunay + Labatut s-t Graph-Cut} (both blind winding-guided
+and visibility-ray variants): while grid-independent ($\sim 8$--$15\text{K}$
+tris) with $\mathrm{SI}=0$, direct raw-vertex interpolation degrades CD by
+$2.3$--$4.0\times$ (\texttt{bunny\_clean}: $6.19$--$9.73$ vs.\ Ours $2.46$),
+loses handles on genus-$4$ \texttt{fertility} ($\chi=0$ or $\mathrm{NME}=6,
+\mathrm{NMV}=9$ vs.\ Ours exact $\chi=-6, \mathrm{NME}=0$), and collapses under
+$0.5\%$ noise ($\mathrm{F1}@0.5\%=15.9$--$48.3\%$ vs.\ Ours $89.8\%$);
+(2)~\textbf{Unsigned Distance Fields (\texttt{MeshUDF}) \& Differentiable Dual
+Contouring (\texttt{FlexiCubes-Dual})}: unconstrained \texttt{FlexiCubes-Dual}
+optimisation introduces $\mathrm{SI}=4$ on \texttt{fandisk\_02} and
+$\mathrm{SI}=94$ on \texttt{drilled\_cube\_02} (vs.\ Ours \texttt{-{}-crease-snap}
+$\mathrm{SI}=0$, $1.7\times$ lower CD), whereas on zero-thickness and
+non-orientable sheets (\texttt{mobius\_strip}, \texttt{wavy\_cloth},
+\texttt{t\_junction\_wall}) where signed \texttt{OD-GWN} loses $7.3$\,pts in
+$\mathrm{F1}@0.5\%$, naive per-cell \texttt{MeshUDF} recovers geometry
+($96.9\%$) but suffers $8{,}403$--$15{,}145$ non-manifold orientation seams.
+Backporting a clean-room C++20 \textbf{Edge-Canonical Kuhn-6 \texttt{MeshUDF} +
+Deterministic Dual-Graph BFS Orientation} engine
+(\texttt{include/p2m/mesh\_udf.hpp}, CLI \texttt{-{}-udf}) eliminates every
+orientation seam ($\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$ across $6/6$
+runs, $2\times$ SHA-256 bit-identical, $35.8$--$188.3$\,ms,
+\texttt{mobius\_strip} $N=128$: $\mathrm{CD}=2.203, \mathrm{F1}@1.0\%=99.99\%$);
+(3)~\textbf{Differentiable Spectral Poisson (\texttt{SAP-DPSR}) \& \texttt{NKSR}
+audit}: official \texttt{NKSR} CUDA wheels remain pinned to legacy
+\texttt{PyTorch 2.0+cu118/121} (unavailable on Python~3.13 / modern PyTorch /
+Windows / WASM), while \texttt{SAP-DPSR} trails Ours on complete and sparse
+clouds ($4.06/4.93$ vs.\ $2.58/3.34$) and matches closed-dome capping on $40\%$
+missing-back occlusion ($13.53$ vs.\ Ours closed $13.96$; Ours
+\texttt{-{}-auto-open} trims $45.6\text{K}$ cap faces to observed
+$\mathrm{CD}=4.118$);
+(4)~\textbf{\texttt{PolyFit} Exact Plane-Arrangement MILP \& General Quadrics}:
+on a $9$-plane non-convex 2-story stepped L-building, exact binary MILP
+achieves $40$ triangles ($\chi=2, \mathrm{SI}=0, \mathrm{NC}=0.9809$) versus
+$366{,}816$ grid triangles ($9{,}170\times$ reduction), while our measured
+$O(P^3)$ scaling wall ($74 \to 309 \to 914 \to 3{,}123$ faces for
+$P=6,9,14,20$) defines its exact tractability frontier ($P\le 16$). General
+quadric testing also caught a false polyhedral \texttt{VHO-LockCAD} trigger on
+a ruled $30^{\circ}$ cone ($22$ tangent strips, $\mathrm{NME}=108, \chi=18$);
+adding a ruled-surface guard restored exact $\mathrm{SI}=\mathrm{NME}=
+\mathrm{NMV}=0, \chi=2$ ($\mathrm{CD}: 3.819 \to 3.197$, $\mathrm{F1}@0.5\%:
++8.92$\,pts) with zero polyhedral regression.
+
+\begin{table}[t]\centering\scriptsize
+\caption{Phase~33 complete-field taxonomy summary (4 remaining paradigms audited
+identically by \texttt{p2m\_audit\_obj}; \texttt{Ours --udf} = clean-room C++20
+Edge-Canonical Kuhn-6 \texttt{MeshUDF} + Dual-Graph BFS)}
+\label{tab:p33_taxonomy}
+\setlength{\tabcolsep}{2.2pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}l l r r r r r@{}}
+\toprule
+Pillar / Test & Method & Tris & CD$\downarrow$ & F1@.5$\uparrow$ & SI / NME & $\chi$ \\
+\midrule
+P1: \texttt{fertility\_g4} & \texttt{Delaunay-GC} (B/V) & 11.6/14.6K & 8.52/5.11 & 58.7/66.8\% & 0 / 0--6 & 0 / $-14$ \\
+  & \textbf{Ours P32} & 100.1K & \textbf{2.405} & \textbf{96.79\%} & \textbf{0 / 0} & \textbf{$-6$} \\
+\midrule
+P2A: \texttt{mobius\_strip} & \texttt{OD-GWN --open} & 16.6K & 2.969 & 89.66\% & 0 / 0 & $-1$ \\
+  & Naive \texttt{MeshUDF} & 15.6K & 2.387 & \textbf{96.94\%} & 0 / 8{,}520 & $-280$ \\
+  & \textbf{Ours \texttt{-{}-udf} ($N{=}128$)} & 26.5K & \textbf{2.203} & 96.50\% & \textbf{0 / 0} & open \\
+\midrule
+P2B: \texttt{drilled\_cube} & \texttt{FlexiCubes-Dual} & 43.0K & 6.911 & 47.71\% & 94 / 0 & 0 \\
+  & \textbf{Ours \texttt{-{}-crease-snap}} & 416.0K & \textbf{3.958} & \textbf{71.88\%} & \textbf{0 / 0} & \textbf{0} \\
+\midrule
+P3: \texttt{bunny} (25K/3K) & \texttt{SAP-DPSR} & 221/216K & 4.06/4.93 & 70.3/62.9\% & 0 / 0 & 2 / 2 \\
+  & \textbf{Ours P32} & 160/170K & \textbf{2.58/3.34} & \textbf{96.3/91.5\%} & \textbf{0 / 0} & 2 / $-6$ \\
+\midrule
+P4A: \texttt{L-Building} & \textbf{\texttt{PolyFit} MILP} & \textbf{40} & 3.349 & \textbf{84.43\%} & \textbf{0 / 0} & \textbf{2} \\
+  & Ours P32 (grid) & 366.8K & \textbf{3.340} & 83.75\% & 0 / 0 & $-10$ \\
+\midrule
+P4B: \texttt{Cone 30$^\circ$} & Ours P32 (before) & 83.7K & 3.819 & 74.95\% & 0 / 108 & 18 \\
+  & \textbf{Ours P33 (fixed)} & 149.9K & \textbf{3.197} & \textbf{83.87\%} & \textbf{0 / 0} & \textbf{2} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
 \section{Negative results and limits}\label{sec:limit}
 
 Recording what did not work is as informative as recording what did.

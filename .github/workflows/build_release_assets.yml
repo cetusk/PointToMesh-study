@@ -128,7 +128,7 @@ jobs:
       - name: Install LaTeX and Ghostscript
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq texlive-latex-base texlive-latex-extra texlive-fonts-recommended texlive-science texlive-pictures pgf ghostscript
+          sudo apt-get install -y -qq texlive-latex-base texlive-latex-extra texlive-fonts-recommended texlive-science texlive-pictures ghostscript
 
       - name: Compile paper/p2m.tex (3 passes) and audit log
         working-directory: paper

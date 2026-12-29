@@ -20,68 +20,90 @@ jobs:
       - name: Deterministic Exact-SI=0 Smoke & Bit-Reproducibility Audit
         run: |
           python3 - <<'EOF'
-          import hashlib, json, math, subprocess
-          import numpy as np
+          import hashlib, json, math, random, subprocess
 
-          # Generate deterministic 4096-point noisy sphere + chamfered cube test clouds
-          rng = np.random.default_rng(42)
-          u = rng.normal(size=(4096, 3))
-          u /= np.linalg.norm(u, axis=1, keepdims=True)
-          u += rng.normal(0.0, 0.004, size=u.shape)
-          np.savetxt("ci_sphere.xyz", u, fmt="%.6f")
+          rng = random.Random(42)
+
+          # 1. Closed noisy sphere (4096 pts)
+          with open("ci_sphere.xyz", "w") as f:
+              for _ in range(4096):
+                  x, y, z = rng.gauss(0, 1), rng.gauss(0, 1), rng.gauss(0, 1)
+                  n = math.sqrt(x*x + y*y + z*z) or 1.0
+                  x = x / n + rng.gauss(0, 0.004)
+                  y = y / n + rng.gauss(0, 0.004)
+                  z = z / n + rng.gauss(0, 0.004)
+                  f.write(f"{x:.6f} {y:.6f} {z:.6f}\n")
 
           cmd_base = ["./build/p2m_sota_runner", "--in", "ci_sphere.xyz", "--res", "48",
                       "--smooth", "--crease-snap", "--peel-pinholes", "--decimate"]
-          r1 = subprocess.run(cmd_base + ["--out", "ci_out1.obj"], capture_output=True, text=True, check=True)
-          r2 = subprocess.run(cmd_base + ["--out", "ci_out2.obj"], capture_output=True, text=True, check=True)
-
-          h1 = hashlib.sha256(open("ci_out1.obj", "rb").read()).hexdigest()
-          h2 = hashlib.sha256(open("ci_out2.obj", "rb").read()).hexdigest()
-          assert h1 == h2, f"Non-deterministic C++ output: {h1} != {h2}"
-
+          subprocess.run(cmd_base + ["--out", "ci_out1.obj"], capture_output=True, text=True, check=True)
+          subprocess.run(cmd_base + ["--out", "ci_out2.obj"], capture_output=True, text=True, check=True)
+          assert hashlib.sha256(open("ci_out1.obj", "rb").read()).hexdigest() == hashlib.sha256(open("ci_out2.obj", "rb").read()).hexdigest()
           a = subprocess.run(["./build/p2m_audit_obj", "ci_out1.obj"], capture_output=True, text=True, check=True)
           aud = json.loads([l for l in a.stdout.splitlines() if l.strip().startswith("{")][-1])
           print("CI AUDIT:", aud)
           assert aud["si"] == 0 and aud["bnd_e"] == 0 and aud["nme"] == 0 and aud["deg"] == 0 and aud["chi"] == 2
           assert aud["tris"] > 100
 
-          # Phase 33: Edge-Canonical MeshUDF (--udf) deterministic & SI=0/NME=0 audit on non-orientable Mobius strip
-          u_m = rng.uniform(0.0, 2.0 * math.pi, 6000)
-          v_m = rng.uniform(-0.32, 0.32, 6000)
-          mob = np.stack([(1.0 + v_m * np.cos(0.5 * u_m)) * np.cos(u_m),
-                          (1.0 + v_m * np.cos(0.5 * u_m)) * np.sin(u_m),
-                          v_m * np.sin(0.5 * u_m)], axis=1)
-          np.savetxt("ci_mobius.xyz", mob, fmt="%.6f")
+          # 2. Phase 33: Edge-Canonical MeshUDF (--udf) on non-orientable Mobius strip
+          with open("ci_mobius.xyz", "w") as f:
+              for _ in range(6000):
+                  u = rng.uniform(0.0, 2.0 * math.pi)
+                  v = rng.uniform(-0.32, 0.32)
+                  x = (1.0 + v * math.cos(0.5 * u)) * math.cos(u)
+                  y = (1.0 + v * math.cos(0.5 * u)) * math.sin(u)
+                  z = v * math.sin(0.5 * u)
+                  f.write(f"{x:.6f} {y:.6f} {z:.6f}\n")
+
           u_cmd = ["./build/p2m_sota_runner", "--in", "ci_mobius.xyz", "--res", "48", "--udf"]
           subprocess.run(u_cmd + ["--out", "ci_udf1.obj"], capture_output=True, text=True, check=True)
           subprocess.run(u_cmd + ["--out", "ci_udf2.obj"], capture_output=True, text=True, check=True)
-          uh1 = hashlib.sha256(open("ci_udf1.obj", "rb").read()).hexdigest()
-          uh2 = hashlib.sha256(open("ci_udf2.obj", "rb").read()).hexdigest()
-          assert uh1 == uh2, f"Non-deterministic --udf output: {uh1} != {uh2}"
+          assert hashlib.sha256(open("ci_udf1.obj", "rb").read()).hexdigest() == hashlib.sha256(open("ci_udf2.obj", "rb").read()).hexdigest()
           au = subprocess.run(["./build/p2m_audit_obj", "ci_udf1.obj"], capture_output=True, text=True, check=True)
           aud_u = json.loads([l for l in au.stdout.splitlines() if l.strip().startswith("{")][-1])
           print("CI UDF AUDIT:", aud_u)
           assert aud_u["si"] == 0 and aud_u["nme"] == 0 and aud_u["deg"] == 0 and aud_u["tris"] > 500
 
-          # Phase 34: PolyFit-Lite non-convex stepped L-building B-Rep determinism & minimal-tri audit
-          V = np.array([
-              [0,0,0],[1,0,0],[1,0.5,0],[0.45,0.5,0],[0.45,1,0],[0,1,0],
-              [0,0,0.8],[1,0,0.8],[1,0.5,0.8],[0.45,0.5,0.8],[0,0.5,0.8],
-              [0,0.5,0.5],[0.45,0.5,0.5],[0.45,1,0.5],[0,1,0.5],
-          ], dtype=np.float64)
-          F = np.array([
-              [0,2,1],[0,3,2],[0,4,3],[0,5,4],[6,7,8],[6,8,9],[6,9,10],
-              [11,12,13],[11,13,14],[11,10,9],[11,9,12],[0,1,7],[0,7,6],
-              [1,2,8],[1,8,7],[2,3,9],[2,9,8],[3,4,13],[3,13,12],
-              [4,5,14],[4,14,13],[5,0,6],[5,6,10],[5,10,11],[5,11,14],
-          ], dtype=np.int32)
-          v0, v1, v2 = V[F[:,0]], V[F[:,1]], V[F[:,2]]
-          areas = 0.5 * np.linalg.norm(np.cross(v1 - v0, v2 - v0), axis=1)
-          fi = rng.choice(len(F), size=8000, p=areas / areas.sum())
-          r1 = np.sqrt(rng.uniform(0, 1, 8000)); r2 = rng.uniform(0, 1, 8000)
-          lpts = (1-r1)[:,None]*v0[fi] + (r1*(1-r2))[:,None]*v1[fi] + (r1*r2)[:,None]*v2[fi]
-          lpts += rng.normal(0.0, 0.001 * np.linalg.norm(lpts.max(0) - lpts.min(0)), size=lpts.shape)
-          np.savetxt("ci_lbuild.xyz", lpts, fmt="%.6f")
+          # 3. Phase 34: PolyFit-Lite non-convex stepped L-building B-Rep determinism & minimal-tri audit
+          V = [
+              (0,0,0),(1,0,0),(1,0.5,0),(0.45,0.5,0),(0.45,1,0),(0,1,0),
+              (0,0,0.8),(1,0,0.8),(1,0.5,0.8),(0.45,0.5,0.8),(0,0.5,0.8),
+              (0,0.5,0.5),(0.45,0.5,0.5),(0.45,1,0.5),(0,1,0.5),
+          ]
+          F = [
+              (0,2,1),(0,3,2),(0,4,3),(0,5,4),(6,7,8),(6,8,9),(6,9,10),
+              (11,12,13),(11,13,14),(11,10,9),(11,9,12),(0,1,7),(0,7,6),
+              (1,2,8),(1,8,7),(2,3,9),(2,9,8),(3,4,13),(3,13,12),
+              (4,5,14),(4,14,13),(5,0,6),(5,6,10),(5,10,11),(5,11,14),
+          ]
+          areas = []
+          for a_i, b_i, c_i in F:
+              va, vb, vc = V[a_i], V[b_i], V[c_i]
+              ux, uy, uz = vb[0]-va[0], vb[1]-va[1], vb[2]-va[2]
+              wx, wy, wz = vc[0]-va[0], vc[1]-va[1], vc[2]-va[2]
+              cx, cy, cz = uy*wz-uz*wy, uz*wx-ux*wz, ux*wy-uy*wx
+              areas.append(0.5 * math.sqrt(cx*cx + cy*cy + cz*cz))
+          tot = sum(areas)
+          cdf = []
+          acc = 0.0
+          for ar in areas:
+              acc += ar / tot
+              cdf.append(acc)
+          with open("ci_lbuild.xyz", "w") as f:
+              for _ in range(8000):
+                  r = rng.random()
+                  fi = 0
+                  while fi < len(cdf) - 1 and r > cdf[fi]:
+                      fi += 1
+                  va, vb, vc = V[F[fi][0]], V[F[fi][1]], V[F[fi][2]]
+                  r1 = math.sqrt(rng.random())
+                  r2 = rng.random()
+                  w0, w1, w2 = 1.0 - r1, r1 * (1.0 - r2), r1 * r2
+                  x = w0*va[0] + w1*vb[0] + w2*vc[0] + rng.gauss(0, 0.0016)
+                  y = w0*va[1] + w1*vb[1] + w2*vc[1] + rng.gauss(0, 0.0016)
+                  z = w0*va[2] + w1*vb[2] + w2*vc[2] + rng.gauss(0, 0.0016)
+                  f.write(f"{x:.6f} {y:.6f} {z:.6f}\n")
+
           p_cmd = ["./build/p2m_sota_runner", "--in", "ci_lbuild.xyz", "--res", "64"]
           rp1 = subprocess.run(p_cmd + ["--out", "ci_pf1.obj"], capture_output=True, text=True, check=True)
           subprocess.run(p_cmd + ["--out", "ci_pf2.obj"], capture_output=True, text=True, check=True)

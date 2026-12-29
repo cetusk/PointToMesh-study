@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PointToMesh-study · Algorithm Walkthrough Video (100% Real Trace)</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --panel: #121722;
+    --panel-2: #181f2e;
+    --border: #253047;
+    --text: #e6edf7;
+    --muted: #8b9bb4;
+    --accent: #38bdf8;
+    --good: #10b981;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Sans", "Yu Gothic UI", sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 24px 16px 40px;
+  }
+  .container { width: 100%; max-width: 1080px; display: flex; flex-direction: column; gap: 16px; }
+  .header {
+    display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding-bottom: 12px; border-bottom: 1px solid var(--border);
+  }
+  .header h1 { font-size: 18px; font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .tag {
+    font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 5px;
+    background: rgba(16,185,129,0.16); color: #34d399; border: 1px solid rgba(16,185,129,0.4);
+  }
+  .links { display: flex; gap: 8px; flex-wrap: wrap; }
+  .pill {
+    font-size: 12px; font-weight: 600; text-decoration: none; color: var(--text);
+    background: var(--panel-2); border: 1px solid var(--border);
+    padding: 6px 12px; border-radius: 999px; transition: all 0.14s ease;
+  }
+  .pill:hover { border-color: var(--accent); color: var(--accent); }
+  .video-card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    overflow: hidden; box-shadow: 0 12px 36px rgba(0,0,0,0.45);
+  }
+  video { width: 100%; display: block; background: #000; aspect-ratio: 16 / 9; }
+  .chapters {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px;
+    padding: 14px; background: var(--panel); border-top: 1px solid var(--border);
+  }
+  .chap-btn {
+    text-align: left; background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 10px; color: var(--text); cursor: pointer; transition: all 0.14s ease;
+  }
+  .chap-btn:hover, .chap-btn.active { border-color: var(--accent); background: rgba(56,189,248,0.12); }
+  .chap-time { font-size: 11px; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
+  .chap-title { font-size: 12px; font-weight: 600; margin-top: 2px; line-height: 1.35; }
+  .note {
+    font-size: 12.5px; color: var(--muted); line-height: 1.65;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px;
+  }
+  .note code { color: var(--text); background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-size: 11.5px; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <h1>PointToMesh-study アルゴリズム解説動画 <span class="tag">100% Real C++20 Trace · 1:51</span></h1>
+    <div class="links">
+      <a class="pill" href="./index.html">WebAssembly 3D Studio</a>
+      <a class="pill" href="./paper/p2m.pdf" target="_blank" rel="noopener">Paper (PDF)</a>
+      <a class="pill" href="https://github.com/cetusk/PointToMesh-study" target="_blank" rel="noopener">GitHub Repo</a>
+      <a class="pill" href="./media/p2m_algorithm_walkthrough.mp4" download>Download MP4 (11.8 MB)</a>
+    </div>
+  </div>
+
+  <div class="video-card">
+    <video id="vid" controls playsinline preload="metadata" poster="./media/p2m_algorithm_walkthrough_poster.jpg">
+      <source src="./media/p2m_algorithm_walkthrough.mp4" type="video/mp4" />
+    </video>
+    <div class="chapters" id="chapList"></div>
+  </div>
+
+  <div class="note">
+    <strong>100% 実アルゴリズム・トレース描画:</strong>
+    この動画のすべての点群・法線ベクトル・粗密 RG 超点（<code>depth=2: 41</code> / <code>depth=3: 187</code>）・<code>Patch-DWG</code> 反復＆単一パッチ多数決スナップ（<code>93.50% → 99.83%</code>）・150 枚の実 <code>OD-GWN</code> 巻き数断面・<code>SubSec-1M</code> 3 層 Brick（粗 529 / 1 層膨張 +1,052 / フロンティア閉包 +21）・実 1 セルの <code>Kuhn-6</code> 6 四面体分割・<code>FairOD</code> 実変位緩和・<code>AdaptSubdiv-OD + CreaseSnap</code>・<code>Decimate-SI0</code> 4 パス縮約は、すべて C++20 本番ヘッダが出力した実中間データから直接レンダリングしています（全 13 段階で <code>SI=0 · BndE=0 · NME=0 · Deg=0</code> を厳密確認）。
+  </div>
+</div>
+<script>
+(() => {
+  const CHAPTERS = [
+    { t: 0.0,  label: "0:00", title: "1. 無向点群・Morton木・PCA" },
+    { t: 12.0, label: "0:12", title: "2a. 粗密 RG 超点 (41→187)" },
+    { t: 20.0, label: "0:20", title: "2b. Patch-DWG 反復＆一括同期" },
+    { t: 35.0, label: "0:35", title: "3. OD-GWN 150断面＆Brick閉包" },
+    { t: 54.5, label: "0:54", title: "4. Kuhn-6 6四面体＆全体抽出" },
+    { t: 70.0, label: "1:10", title: "5. FairOD・細長面解消・細分化" },
+    { t: 93.0, label: "1:33", title: "6. Decimate-SI0 縮約＆完成" },
+  ];
+  const vid = document.getElementById("vid");
+  const list = document.getElementById("chapList");
+  const btns = CHAPTERS.map((c) => {
+    const b = document.createElement("button");
+    b.className = "chap-btn";
+    b.innerHTML = `<div class="chap-time">${c.label}</div><div class="chap-title">${c.title}</div>`;
+    b.addEventListener("click", () => { vid.currentTime = c.t; vid.play(); });
+    list.appendChild(b);
+    return b;
+  });
+  vid.addEventListener("timeupdate", () => {
+    let active = 0;
+    for (let i = 0; i < CHAPTERS.length; i++) if (vid.currentTime >= CHAPTERS[i].t) active = i;
+    btns.forEach((b, i) => b.classList.toggle("active", i === active));
+  });
+})();
+</script>
+</body>
+</html>

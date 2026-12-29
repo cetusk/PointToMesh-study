@@ -4,7 +4,7 @@
 
 指標の順は、厳密位相（`SI=0 / BndE=0 / NME=0 / Deg=0`）を前提に **速度 → 幾何精度（CD / ECD / F1 / NC）→ ポリゴン簡潔性**。
 
-> **ブラウザ版 3D リアルタイム再構成＆厳密位相監査スタジオ（GitHub Pages / WebAssembly v32）**: [https://cetusk.github.io/PointToMesh-study/](https://cetusk.github.io/PointToMesh-study/) — 実際の C++20 `PointToMesh-study` 再構成エンジン（Phase 20–32 `OD-GWN` + 1D 細管保護 `Hybrid-HQEF` + `FairOD` / アンカー付き `BilateralFair-SI0` + `AdaptSubdiv-OD` + 厳密 `SI=0` `CreaseSnap-QEF` / 巻き数場対応 `HomotopyPeel-3D` / `Decimate-SI0`）と `FixedInt` `orient3d_exact` 監査器を WebAssembly にコンパイルし、12 種の無向プリセット点群や手元の `.ply` / `.las` / `.bin` / `.xyz` / `.obj` のローカル再構成・曲面品質切替・分割 3D 比較・厳密位相監査・`.obj`/`.ply` 書き出しをブラウザ内で完結して検証できます。
+> **ブラウザ版 3D リアルタイム再構成＆厳密位相監査スタジオ（GitHub Pages / WebAssembly v33）**: [https://cetusk.github.io/PointToMesh-study/](https://cetusk.github.io/PointToMesh-study/) — 実際の C++20 `PointToMesh-study` 再構成エンジン（Phase 20–34 `OD-GWN` + 1D 細管保護 `Hybrid-HQEF` + `FairOD` / アンカー付き `BilateralFair-SI0` + `AdaptSubdiv-OD` + 厳密 `SI=0` `CreaseSnap-QEF` / 巻き数場対応 `HomotopyPeel-3D` / `Decimate-SI0` + **エッジ正規化 `MeshUDF` `--udf`** + **非凸多面体 `PolyFit-Lite` B-Rep**）と `FixedInt` `orient3d_exact` 監査器を WebAssembly にコンパイルし、14 種の無向プリセット点群（L 字 2 階建建築・メビウスの帯を含む）や手元の `.ply` / `.las` / `.bin` / `.xyz` / `.obj` のローカル再構成・厳密位相監査・`.obj`/`.ply` 書き出しをブラウザ内で完結して検証できます。
 
 ---
 
@@ -136,8 +136,9 @@
 | | **Ours `--crease-snap`** | 40.23 s | 416.0K | **3.958** | **71.88%** | **`0 / 0`** | **`0`** (0) | |
 | **P3: 微分可能スペクトル / 学習事前知識** (`bunny` 25K / 3K / 40%欠損) | `SAP-DPSR` (NeurIPS'21) | 15.8 / 23.5 s | 221K / 216K | 4.056 / 4.931 | 70.3 / 62.9% | `0 / 0` | 2 / 2 | `NKSR` は旧 `PyTorch 2.0+cu118` 固定で現行環境不可。40% 背面欠損では両者とも閉塞蓋 `CD≈13.5–14.0`、Ours `--auto-open` は観測面 `CD=4.118` へ自動切除 |
 | | **Ours P32 (`N=128`)** | 20.4 / 12.9 s | 160K / 170K | **2.578 / 3.337** | **96.3 / 91.5%** | **`0 / 0`** | 2 / -6 | |
-| **P4A: 多面体平面配置 MILP** (9 平面 L 字建築) | **`PolyFit` MILP** (ICCV'17) | **3.24 s** | **40** *(22 頂点)* | 3.349 | **84.43%** | **`0 / 0`** | **`2`** (2) | 非凸多面体で **`9,170×` 省ポリゴン**を達成する一方、$O(P^3)$ 組合せ爆発（$P=6/9/14/20 \to 74/309/914/3,123$ 面）で $P\le 16$ に限定 |
+| **P4A: 多面体平面配置 MILP** (9 平面 L 字建築) | `PolyFit` MILP (HiGHS) | 3.24 s | 40 *(22 頂点)* | 3.349 | **84.43%** | `0 / 0` | `2` (2) | 非凸多面体で $O(P^3)$ 壁（$P\le 16$）まで極めて有効。**新規統合 [`polyfit_lite.hpp`](include/p2m/polyfit_lite.hpp)**: 厳密 `FixedInt` BSP＋Dinic s-t Min-Cut へ双対化し、**L 字建築 24 面（15,284× 削減）・U 字中庭 28 面・L ブラケット 20 面を `0.36–0.82 s / SI=NME=0 / chi=2`・2×SHA-256 完全一致で達成** |
 | | Ours P32 (`N=128` 格子) | 10.85 s | 366.8K | **3.340** | 83.75% | `0 / 0` | -10 (2) | |
+| | **Ours C++20 `PolyFit-Lite`** | **0.47 s** | **24** *(理論最小)* | 3.370 | 84.29% | **`0 / 0`** | **`2`** (2) | |
 | **P4B: 一般二次曲面** (`exact_cone_30deg`) | Ours P32（修正前） | 6.02 s | 83.7K | 3.819 | 74.95% | `0` / `108` | 18 (2) | 線織曲面（円錐）を 22 接平面に誤分割し `VHO-LockCAD` が誤発動したバグを発見・線織ガードで完全修正（`+8.92 pts`・厳密 $\chi=2$） |
 | | **Ours P33（修正後）** | 11.59 s | 149.9K | **3.197** | **83.87%** | **`0 / 0`** | **`2`** (2) | |
 
@@ -287,6 +288,7 @@ include/p2m/   C++20 ヘッダオンリー本体（外部依存ゼロ）
                  analytic_csg.hpp                   Weingarten 形状作用素・円柱/球/平面 CSG-VHO
                  open_surface.hpp                   SensorLattice LiDAR・開曲面バルーン切除
                  mesh_udf.hpp                       Phase 33 エッジ正規化 Kuhn-6 MeshUDF・Dual-Graph BFS 配向（ゼロ厚み/非向き付け可能曲面）
+                 polyfit_lite.hpp                   Phase 34 非凸多面体 B-Rep（厳密 FixedInt 平面配置 BSP＋Dinic s-t Min-Cut＋共面縮約）
                  real_world_io.hpp                  汎用 .ply/.las/.xyz/.bin I/O・自動 SOR・自動開曲面判定・RGB 色転写
                  spatial_tiling.hpp                 異方性アウトオブコア空間タイリング（6 面厳密クリップ・大域 SI=0）
                  temporal_4d.hpp                    4D Block-Flow 法線移流 & .p2mn バイナリ I/O

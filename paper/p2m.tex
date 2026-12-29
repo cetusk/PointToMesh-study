@@ -2122,22 +2122,37 @@ clouds ($4.06/4.93$ vs.\ $2.58/3.34$) and matches closed-dome capping on $40\%$
 missing-back occlusion ($13.53$ vs.\ Ours closed $13.96$; Ours
 \texttt{-{}-auto-open} trims $45.6\text{K}$ cap faces to observed
 $\mathrm{CD}=4.118$);
-(4)~\textbf{\texttt{PolyFit} Exact Plane-Arrangement MILP \& General Quadrics}:
+(4)~\textbf{\texttt{PolyFit} Exact Plane-Arrangement MILP, C++20
+\texttt{PolyFit-Lite} \& General Quadrics}:
 on a $9$-plane non-convex 2-story stepped L-building, exact binary MILP
 achieves $40$ triangles ($\chi=2, \mathrm{SI}=0, \mathrm{NC}=0.9809$) versus
 $366{,}816$ grid triangles ($9{,}170\times$ reduction), while our measured
 $O(P^3)$ scaling wall ($74 \to 309 \to 914 \to 3{,}123$ faces for
-$P=6,9,14,20$) defines its exact tractability frontier ($P\le 16$). General
-quadric testing also caught a false polyhedral \texttt{VHO-LockCAD} trigger on
-a ruled $30^{\circ}$ cone ($22$ tangent strips, $\mathrm{NME}=108, \chi=18$);
-adding a ruled-surface guard restored exact $\mathrm{SI}=\mathrm{NME}=
+$P=6,9,14,20$) defines its exact tractability frontier ($P\le 16$).
+Dualising \texttt{PolyFit}'s NP-hard face MILP onto the exact 128-bit
+\texttt{FixedInt} global plane-arrangement 3D convex cell complex
+(\texttt{ExactConvexPoly}) with \texttt{OD-GWN} cell unaries, point-area face
+support capacities, pure C++20 Dinic s-t Min-Cut, residual-plane recovery,
+all-inlier PCA refit, and exact Link-Condition coplanar collapse
+(\texttt{include/p2m/polyfit\_lite.hpp}, zero external dependencies) closes
+this gap directly inside \texttt{p2m\_sota\_runner} and WebAssembly:
+the $9$-plane stepped L-building drops from $366{,}816$ to \textbf{24 exact
+triangles} ($15{,}284\times$ reduction, $471.6$\,ms, $\mathrm{CD}=3.370$,
+$\mathrm{NC}=0.9811$, $\mathrm{SI}=\mathrm{BndE}=\mathrm{NME}=\mathrm{Deg}=0$,
+$\chi=2$, $2\times$ SHA-256 identical), a $9$-plane non-convex U-courtyard
+reconstructs in \textbf{28 triangles} ($372.8$\,ms, $\mathrm{NC}=0.9851$), and
+the L-bracket reaches its theoretical minimum of \textbf{20 triangles}
+($\mathrm{NC}=0.9869$, $0/2$ false triggers on \texttt{fandisk}/\texttt{bunny}).
+General quadric testing also caught a false polyhedral \texttt{VHO-LockCAD}
+trigger on a ruled $30^{\circ}$ cone ($22$ tangent strips, $\mathrm{NME}=108,
+\chi=18$); adding a ruled-surface guard restored exact $\mathrm{SI}=\mathrm{NME}=
 \mathrm{NMV}=0, \chi=2$ ($\mathrm{CD}: 3.819 \to 3.197$, $\mathrm{F1}@0.5\%:
 +8.92$\,pts) with zero polyhedral regression.
 
 \begin{table}[t]\centering\scriptsize
-\caption{Phase~33 complete-field taxonomy summary (4 remaining paradigms audited
-identically by \texttt{p2m\_audit\_obj}; \texttt{Ours --udf} = clean-room C++20
-Edge-Canonical Kuhn-6 \texttt{MeshUDF} + Dual-Graph BFS)}
+\caption{Phase~33--34 complete-field taxonomy summary (4 remaining paradigms audited
+identically by \texttt{p2m\_audit\_obj}; \texttt{Ours --udf} = C++20
+Edge-Canonical \texttt{MeshUDF}; \texttt{PolyFit-Lite} = C++20 \texttt{FixedInt} BSP + Dinic)}
 \label{tab:p33_taxonomy}
 \setlength{\tabcolsep}{2.2pt}
 \resizebox{\columnwidth}{!}{%
@@ -2158,8 +2173,9 @@ P2B: \texttt{drilled\_cube} & \texttt{FlexiCubes-Dual} & 43.0K & 6.911 & 47.71\%
 P3: \texttt{bunny} (25K/3K) & \texttt{SAP-DPSR} & 221/216K & 4.06/4.93 & 70.3/62.9\% & 0 / 0 & 2 / 2 \\
   & \textbf{Ours P32} & 160/170K & \textbf{2.58/3.34} & \textbf{96.3/91.5\%} & \textbf{0 / 0} & 2 / $-6$ \\
 \midrule
-P4A: \texttt{L-Building} & \textbf{\texttt{PolyFit} MILP} & \textbf{40} & 3.349 & \textbf{84.43\%} & \textbf{0 / 0} & \textbf{2} \\
+P4A: \texttt{L-Building} & \texttt{PolyFit} MILP (HiGHS) & 40 & 3.349 & \textbf{84.43\%} & 0 / 0 & 2 \\
   & Ours P32 (grid) & 366.8K & \textbf{3.340} & 83.75\% & 0 / 0 & $-10$ \\
+  & \textbf{Ours \texttt{PolyFit-Lite}} & \textbf{24} & 3.370 & 84.29\% & \textbf{0 / 0} & \textbf{2} \\
 \midrule
 P4B: \texttt{Cone 30$^\circ$} & Ours P32 (before) & 83.7K & 3.819 & 74.95\% & 0 / 108 & 18 \\
   & \textbf{Ours P33 (fixed)} & 149.9K & \textbf{3.197} & \textbf{83.87\%} & \textbf{0 / 0} & \textbf{2} \\

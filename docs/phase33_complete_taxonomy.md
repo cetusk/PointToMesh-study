@@ -98,8 +98,14 @@ Prior phases (Phases 1–32) benchmarked `PointToMesh-study` against **5 major f
 
 | Method | Time | Tris | `CD` | `F1@0.5%` | `NC` | `SI` | `NME` | $\chi$ |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`PolyFit` Exact MILP (HiGHS)** | **3.24 s** | **40** *(22 verts)* | 3.349 | **84.43%** | **0.9809** | **0** | **0** | **2** |
+| `PolyFit` Exact MILP (HiGHS + GT 9 planes) | 3.24 s | 40 *(22 verts)* | 3.349 | **84.43%** | 0.9809 | 0 | 0 | 2 |
 | Ours P32 (`N=128`, grid fallback) | 10.85 s | 366,816 | **3.340** | 83.75% | 0.9737 | 0 | 0 | -10 |
+| **Ours C++20 `PolyFit-Lite` (blind, 0 deps)** | **0.47 s** | **24** *(15,284× smaller!)* | 3.370 | 84.29% | **0.9811** | **0** | **0** | **2** |
+
+- **Additional `PolyFit-Lite` Non-Convex Validation** (`include/p2m/polyfit_lite.hpp`, all `2× SHA-256 bit-identical`, `SI=BndE=NME=NMV=Deg=0, chi=2`):
+  - `cad_l_bracket` (`0.0%` / `0.2%` noise): **20 triangles** (theoretical minimum!), `363.9 / 824.3 ms`, `CD = 2.805 / 2.814`, `NC = 0.9869 / 0.9868`, `F1@1.0% = 99.99% / 100.0%`.
+  - `u_courtyard_01` (9-plane U-shaped courtyard building, `0.1%` noise): **28 triangles** (vs `338,556` grid tris = `12,091×` smaller!), `372.8 ms`, `CD = 3.379`, `NC = 0.9851`, `F1@1.0% = 99.91%`.
+  - Zero false triggers on `fandisk_clean` and `bunny_clean`.
 
 - **Measured `PolyFit` $O(P^3)$ Combinatorial Wall**:
   - `P = 6` planes → `74` arrangement faces (`1.5 ms`)

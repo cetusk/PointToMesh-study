@@ -1,0 +1,162 @@
+name: Build WASM v33 and Compressed Paper PDF
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup official Emscripten SDK (emsdk)
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - name: Compile WebAssembly v33 (p2m_wasm.js + p2m_wasm.wasm)
+        run: |
+          em++ --version
+          bash wasm/build_wasm.sh web/wasm
+
+      - name: Node.js WASM v33 Smoke Test (Closed + MeshUDF --udf + PolyFit-Lite)
+        run: |
+          node - <<'EOF'
+          const fs = require('fs');
+          const path = require('path');
+          const createP2mWasm = require('./web/wasm/p2m_wasm.js');
+
+          function mulberry32(a) {
+            return function() {
+              let t = a += 0x6D2B79F5;
+              t = Math.imul(t ^ t >>> 15, t | 1);
+              t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+              return ((t ^ t >>> 14) >>> 0) / 4294967296;
+            };
+          }
+
+          (async () => {
+            const M = await createP2mWasm();
+            const rng = mulberry32(42);
+
+            // 1. Closed noisy sphere (fairMode=3: Peel + CreaseSnap + Decimate-SI0)
+            let sph = [];
+            for (let i = 0; i < 2500; i++) {
+              const u = rng() * 2 - 1, th = rng() * Math.PI * 2;
+              const s = Math.sqrt(Math.max(0, 1 - u * u));
+              sph.push(`${(s*Math.cos(th)).toFixed(5)} ${(s*Math.sin(th)).toFixed(5)} ${u.toFixed(5)}`);
+            }
+            M.FS.writeFile('/in.xyz', Buffer.from(sph.join('\n')));
+            let ok = M._p2m_wasm_reconstruct_v20(32, 0, 3.0, 0, 1, 2, 0, 0.0, 3);
+            let r1 = JSON.parse(M.UTF8ToString(M._p2m_get_json_ptr()));
+            console.log('WASM CLOSED:', r1.audit, r1.run.method);
+            if (!ok || !r1.ok || r1.audit.si !== 0 || r1.audit.bnd_e !== 0 || r1.audit.nme !== 0 || r1.audit.chi !== 2) {
+              throw new Error('WASM closed sphere smoke failed');
+            }
+
+            // 2. Non-orientable Mobius strip (openMode=3: Edge-Canonical MeshUDF --udf)
+            let mob = [];
+            for (let i = 0; i < 4500; i++) {
+              const u = rng() * Math.PI * 2, v = (rng() - 0.5) * 0.64;
+              const x = (1 + v * Math.cos(0.5 * u)) * Math.cos(u);
+              const y = (1 + v * Math.cos(0.5 * u)) * Math.sin(u);
+              const z = v * Math.sin(0.5 * u);
+              mob.push(`${x.toFixed(5)} ${y.toFixed(5)} ${z.toFixed(5)}`);
+            }
+            M.FS.writeFile('/in.xyz', Buffer.from(mob.join('\n')));
+            ok = M._p2m_wasm_reconstruct_v20(48, 3, 3.0, 0, 0, 2, 0, 0.0, 0);
+            let r2 = JSON.parse(M.UTF8ToString(M._p2m_get_json_ptr()));
+            console.log('WASM MESHUDF:', r2.audit, r2.run.method);
+            if (!ok || !r2.ok || r2.audit.si !== 0 || r2.audit.nme !== 0 || r2.audit.deg !== 0 || r2.audit.tris < 500) {
+              throw new Error('WASM MeshUDF smoke failed');
+            }
+
+            // 3. Non-convex stepped L-building (PolyFit-Lite B-Rep)
+            const V = [
+              [0,0,0],[1,0,0],[1,0.5,0],[0.45,0.5,0],[0.45,1,0],[0,1,0],
+              [0,0,0.8],[1,0,0.8],[1,0.5,0.8],[0.45,0.5,0.8],[0,0.5,0.8],
+              [0,0.5,0.5],[0.45,0.5,0.5],[0.45,1,0.5],[0,1,0.5]
+            ];
+            const F = [
+              [0,2,1],[0,3,2],[0,4,3],[0,5,4],[6,7,8],[6,8,9],[6,9,10],
+              [11,12,13],[11,13,14],[11,10,9],[11,9,12],[0,1,7],[0,7,6],
+              [1,2,8],[1,8,7],[2,3,9],[2,9,8],[3,4,13],[3,13,12],
+              [4,5,14],[4,14,13],[5,0,6],[5,6,10],[5,10,11],[5,11,14]
+            ];
+            const areas = F.map(([a,b,c]) => {
+              const u = [V[b][0]-V[a][0], V[b][1]-V[a][1], V[b][2]-V[a][2]];
+              const w = [V[c][0]-V[a][0], V[c][1]-V[a][1], V[c][2]-V[a][2]];
+              const cx = u[1]*w[2]-u[2]*w[1], cy = u[2]*w[0]-u[0]*w[2], cz = u[0]*w[1]-u[1]*w[0];
+              return 0.5 * Math.hypot(cx, cy, cz);
+            });
+            const totA = areas.reduce((a,b) => a+b, 0);
+            let lb = [];
+            for (let i = 0; i < 6000; i++) {
+              let r = rng() * totA, fi = 0;
+              while (fi < F.length - 1 && r > areas[fi]) { r -= areas[fi]; fi++; }
+              const [a,b,c] = F[fi];
+              const r1 = Math.sqrt(rng()), r2 = rng();
+              const w0 = 1 - r1, w1 = r1 * (1 - r2), w2 = r1 * r2;
+              const x = w0*V[a][0] + w1*V[b][0] + w2*V[c][0];
+              const y = w0*V[a][1] + w1*V[b][1] + w2*V[c][1];
+              const z = w0*V[a][2] + w1*V[b][2] + w2*V[c][2];
+              lb.push(`${x.toFixed(5)} ${y.toFixed(5)} ${z.toFixed(5)}`);
+            }
+            M.FS.writeFile('/in.xyz', Buffer.from(lb.join('\n')));
+            ok = M._p2m_wasm_reconstruct_v20(48, 0, 3.0, 0, 0, 2, 0, 0.0, 0);
+            let r3 = JSON.parse(M.UTF8ToString(M._p2m_get_json_ptr()));
+            console.log('WASM POLYFIT-LITE:', r3.audit, r3.run.method, 'pf=', r3.run.polyfit_lite);
+            if (!ok || !r3.ok || !r3.run.polyfit_lite || r3.audit.si !== 0 || r3.audit.nme !== 0 || r3.audit.chi !== 2 || r3.audit.tris > 32) {
+              throw new Error('WASM PolyFit-Lite smoke failed');
+            }
+            console.log('WASM_V33_SMOKE_ALL_PASS');
+          })();
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wasm-v33
+          path: |
+            web/wasm/p2m_wasm.js
+            web/wasm/p2m_wasm.wasm
+
+  build-paper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install LaTeX and Ghostscript
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq texlive-latex-base texlive-latex-extra texlive-fonts-recommended texlive-science texlive-pictures pgf ghostscript
+
+      - name: Compile paper/p2m.tex (3 passes) and audit log
+        working-directory: paper
+        run: |
+          for pass in 1 2 3; do
+            pdflatex -interaction=nonstopmode -halt-on-error p2m.tex > /tmp/tex_pass${pass}.log
+          done
+          python3 - <<'EOF'
+          log = open('p2m.log', errors='ignore').read()
+          overfull = [l for l in log.splitlines() if 'Overfull' in l]
+          undef = [l for l in log.splitlines() if 'undefined' in l.lower() and ('reference' in l.lower() or 'citation' in l.lower())]
+          warns = [l for l in log.splitlines() if 'LaTeX Warning:' in l and 'Float too large' not in l]
+          print(f'TEX AUDIT: overfull={len(overfull)} undef={len(undef)} warns={len(warns)}')
+          for lst, tag in [(overfull, 'OVERFULL'), (undef, 'UNDEF'), (warns, 'WARN')]:
+              for x in lst[:10]: print(f'  [{tag}] {x}')
+          if overfull or undef or warns:
+              raise SystemExit(1)
+          EOF
+
+      - name: Compress paper/p2m.pdf via Ghostscript
+        working-directory: paper
+        run: |
+          gs -sDEVICE=pdfwrite -dCompatibilityLevel=1.5 -dPDFSETTINGS=/ebook \
+             -dNOPAUSE -dQUIET -dBATCH -sOutputFile=p2m_compressed.pdf p2m.pdf
+          mv p2m_compressed.pdf p2m.pdf
+          ls -lh p2m.pdf
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paper-pdf
+          path: paper/p2m.pdf

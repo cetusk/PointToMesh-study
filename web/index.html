@@ -178,7 +178,7 @@
 <div class="app">
   <aside class="sidebar">
     <div class="brand">
-      <h1>PointToMesh-study <span class="tag">WASM v32</span></h1>
+      <h1>PointToMesh-study <span class="tag">WASM v33</span></h1>
       <p>C++20 厳密位相再構成エンジン＋<code>.las</code>/<code>.bin</code>/RGB 対応＋<code>orient3d_exact</code> 監査器をブラウザ内 WebAssembly で実行</p>
       <div class="brand-links">
         <a class="nav-pill" href="https://github.com/cetusk/PointToMesh-study" target="_blank" rel="noopener">GitHub Repo</a>
@@ -189,7 +189,7 @@
     </div>
 
     <div>
-      <div class="sec-title">Showcase Presets (12 Unoriented Clouds)</div>
+      <div class="sec-title">Showcase Presets (14 Unoriented Clouds)</div>
       <div class="preset-list" id="presetList"></div>
     </div>
 
@@ -229,6 +229,7 @@
           <option value="0">Off (Closed Solid)</option>
           <option value="2">Auto (--auto-open)</option>
           <option value="1">Force (--open)</option>
+          <option value="3">Zero-Thickness MeshUDF (--udf)</option>
         </select>
       </div>
       <div class="ctrl-row">
@@ -338,8 +339,12 @@
       desc: "Extreme 20-deg sharp dihedral prism. Reconstructs cleanly to 8 exact triangles with zero tip rounding." },
     { id: "thin_plate_20to1", ext: "ply", name: "20:1 Thin CAD Plate", category: "Exact B-Rep", default_res: 32, default_open: 0, default_tile: 0,
       desc: "Ultra-thin 20:1 aspect-ratio slab. Recovers all 6 faces to 12 exact triangles without collapsing." },
-    { id: "cad_l_bracket", ext: "ply", name: "Non-Convex L-Bracket", category: "Non-Convex CAD", default_res: 32, default_open: 0, default_tile: 0,
-      desc: "Non-convex extruded CAD bracket with concave 90-deg notch. CSG-VHO + Link-Condition coplanar collapse (20 tris)." },
+    { id: "cad_l_bracket", ext: "ply", name: "Non-Convex L-Bracket", category: "PolyFit-Lite B-Rep", default_res: 32, default_open: 0, default_tile: 0,
+      desc: "Non-convex extruded CAD bracket with concave 90-deg notch. Exact FixedInt PolyFit-Lite BSP + Dinic Min-Cut (20 tris, SI=0)." },
+    { id: "arch_l_building", ext: "ply", name: "2-Story L-Building", category: "PolyFit-Lite B-Rep", default_res: 48, default_open: 0, default_tile: 0,
+      desc: "Non-convex 9-plane stepped architectural L-building (0.1% noise). PolyFit-Lite extracts 24 exact triangles (15,284x reduction, SI=0, chi=2)." },
+    { id: "mobius_strip", ext: "ply", name: "Mobius Strip (Non-Orientable)", category: "MeshUDF (--udf)", default_res: 64, default_open: 3, default_tile: 0,
+      desc: "Zero-thickness non-orientable Mobius strip where signed SDF/GWN fails. Edge-Canonical Kuhn-6 MeshUDF + Dual-Graph BFS (--udf) yields SI=0, NME=0." },
     { id: "genus1_ring", ext: "ply", name: "Genus-1 Hollow Ring", category: "Weingarten-CSG", default_res: 48, default_open: 0, default_tile: 0,
       desc: "Hollow bushing (Euler chi=0): Weingarten shape operator peels 2 planes + inner/outer cylinders deterministically." },
     { id: "drilled_cube", ext: "ply", name: "Drilled CAD Block", category: "Weingarten-CSG", default_res: 48, default_open: 0, default_tile: 0,
@@ -932,7 +937,8 @@
     document.getElementById("hudPts").textContent =
       `Input: ${data.num_pts.toLocaleString()} pts · Exact Audit: ${data.audit_ms.toFixed(1)} ms`;
 
-    const isOpen = (r.lidar_mode || r.tiles_run > 1 || r.auto_open_trig || parseInt(document.getElementById("openSel").value, 10) === 1);
+    const openVal = parseInt(document.getElementById("openSel").value, 10);
+    const isOpen = (r.lidar_mode || r.tiles_run > 1 || r.auto_open_trig || openVal === 1 || openVal === 3);
     const pills = [
       { k: `SI = ${a.si}`, cls: a.si === 0 ? "ok" : "bad" },
       { k: `BndE = ${a.bnd_e}`, cls: a.bnd_e === 0 ? "ok" : (isOpen ? "warn" : "bad") },
@@ -945,7 +951,7 @@
   }
 
   // ---- WebAssembly Worker Bridge ----
-  const worker = new Worker("./worker.js?v=p32");
+  const worker = new Worker("./worker.js?v=p33");
   let workerReady = false;
 
   worker.onmessage = (ev) => {

@@ -915,5 +915,83 @@
         "f1_10": 99.73
       }
     }
+  },
+  "phase34_polyfit_lite": {
+    "arch_l_building_01": {
+      "method": "PatchDWG+PolyFitLiteBRep+N128",
+      "ms": 471.6,
+      "tris": 24,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "nmv": 0,
+      "deg": 0,
+      "chi": 2,
+      "polyfit_lite": true,
+      "ev": {
+        "cd": 3.37,
+        "f1_05": 84.29,
+        "f1_10": 99.48,
+        "nc": 0.9811
+      },
+      "bit_id": true
+    },
+    "cad_l_bracket_00": {
+      "method": "PatchDWG+PolyFitLiteBRep+N128",
+      "ms": 363.9,
+      "tris": 20,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "nmv": 0,
+      "deg": 0,
+      "chi": 2,
+      "polyfit_lite": true,
+      "ev": {
+        "cd": 2.805,
+        "f1_05": 91.77,
+        "f1_10": 99.99,
+        "nc": 0.9869
+      },
+      "bit_id": true
+    },
+    "cad_l_bracket_02": {
+      "method": "PatchDWG+PolyFitLiteBRep+N128",
+      "ms": 824.3,
+      "tris": 20,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "nmv": 0,
+      "deg": 0,
+      "chi": 2,
+      "polyfit_lite": true,
+      "ev": {
+        "cd": 2.814,
+        "f1_05": 91.78,
+        "f1_10": 100.0,
+        "nc": 0.9868
+      },
+      "bit_id": true
+    },
+    "u_courtyard_01": {
+      "method": "PatchDWG+PolyFitLiteBRep+N128",
+      "ms": 372.8,
+      "tris": 28,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "nmv": 0,
+      "deg": 0,
+      "chi": 2,
+      "polyfit_lite": true,
+      "ev": {
+        "cd": 3.379,
+        "f1_05": 82.25,
+        "f1_10": 99.91,
+        "nc": 0.9851
+      },
+      "bit_id": true
+    }
   }
 }

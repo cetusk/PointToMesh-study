@@ -62,5 +62,33 @@ jobs:
           aud_u = json.loads([l for l in au.stdout.splitlines() if l.strip().startswith("{")][-1])
           print("CI UDF AUDIT:", aud_u)
           assert aud_u["si"] == 0 and aud_u["nme"] == 0 and aud_u["deg"] == 0 and aud_u["tris"] > 500
+
+          # Phase 34: PolyFit-Lite non-convex stepped L-building B-Rep determinism & minimal-tri audit
+          V = np.array([
+              [0,0,0],[1,0,0],[1,0.5,0],[0.45,0.5,0],[0.45,1,0],[0,1,0],
+              [0,0,0.8],[1,0,0.8],[1,0.5,0.8],[0.45,0.5,0.8],[0,0.5,0.8],
+              [0,0.5,0.5],[0.45,0.5,0.5],[0.45,1,0.5],[0,1,0.5],
+          ], dtype=np.float64)
+          F = np.array([
+              [0,2,1],[0,3,2],[0,4,3],[0,5,4],[6,7,8],[6,8,9],[6,9,10],
+              [11,12,13],[11,13,14],[11,10,9],[11,9,12],[0,1,7],[0,7,6],
+              [1,2,8],[1,8,7],[2,3,9],[2,9,8],[3,4,13],[3,13,12],
+              [4,5,14],[4,14,13],[5,0,6],[5,6,10],[5,10,11],[5,11,14],
+          ], dtype=np.int32)
+          v0, v1, v2 = V[F[:,0]], V[F[:,1]], V[F[:,2]]
+          areas = 0.5 * np.linalg.norm(np.cross(v1 - v0, v2 - v0), axis=1)
+          fi = rng.choice(len(F), size=8000, p=areas / areas.sum())
+          r1 = np.sqrt(rng.uniform(0, 1, 8000)); r2 = rng.uniform(0, 1, 8000)
+          lpts = (1-r1)[:,None]*v0[fi] + (r1*(1-r2))[:,None]*v1[fi] + (r1*r2)[:,None]*v2[fi]
+          lpts += rng.normal(0.0, 0.001 * np.linalg.norm(lpts.max(0) - lpts.min(0)), size=lpts.shape)
+          np.savetxt("ci_lbuild.xyz", lpts, fmt="%.6f")
+          p_cmd = ["./build/p2m_sota_runner", "--in", "ci_lbuild.xyz", "--res", "64"]
+          rp1 = subprocess.run(p_cmd + ["--out", "ci_pf1.obj"], capture_output=True, text=True, check=True)
+          subprocess.run(p_cmd + ["--out", "ci_pf2.obj"], capture_output=True, text=True, check=True)
+          assert hashlib.sha256(open("ci_pf1.obj", "rb").read()).hexdigest() == hashlib.sha256(open("ci_pf2.obj", "rb").read()).hexdigest()
+          jp = json.loads([l for l in rp1.stdout.splitlines() if l.strip().startswith("{")][-1])
+          print("CI POLYFIT-LITE:", jp)
+          assert jp["polyfit_lite"] is True and jp["tris"] <= 32
+          assert jp["si"] == 0 and jp["bnd_e"] == 0 and jp["nme"] == 0 and jp["deg"] == 0 and jp["chi"] == 2
           print("CI_DETERMINISM_AND_SI0_PASS")
           EOF

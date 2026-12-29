@@ -23,6 +23,7 @@
 #include "p2m/mesh_udf.hpp"
 #include "p2m/octbsp_contouring.hpp"
 #include "p2m/open_surface.hpp"
+#include "p2m/polyfit_lite.hpp"
 #include "p2m/real_world_io.hpp"
 #include "p2m/spatial_tiling.hpp"
 #include "p2m/surface_fairing.hpp"
@@ -203,6 +204,8 @@ struct SingleRunStats {
     bool used_analytic_csg = false;
     bool used_cad_lock = false;
     bool used_brep = false;
+    bool used_polyfit_lite = false;
+    p2m::PolyFitLiteStats pf_stats{};
     size_t sparse_corners = 0;
     bool use_direct_gpu_sparse = false;
     bool use_legacy_sparse = false;
@@ -968,6 +971,18 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
             mesh = std::move(*cvx);
             out_st.used_cad_lock = true;
             out_st.used_brep = true;
+        }
+    }
+    // Phase 34: Non-convex exact PolyFit-Lite (FixedInt Global Plane-Arrangement BSP + Dinic s-t Min-Cut)
+    // Fires for P in [5..16] high-geometric-coverage planar polyhedra (e.g. L-buildings, L-brackets)
+    // with mandatory exact SI=BndE=NME=NMV=Deg=0 + 95th-percentile geometric fidelity gates.
+    if (mesh.tris.empty() && opt.use_brep && opt.allow_cad_lock && !is_analytic_csg &&
+        dom_det.size() >= 5 && dom_det.size() <= 16) {
+        if (auto pf = p2m::try_extract_polyfit_lite(tree, nrm, dom_det, w_iso, disk_alpha_eff, 1.0, &out_st.pf_stats)) {
+            mesh = std::move(*pf);
+            out_st.used_cad_lock = true;
+            out_st.used_brep = true;
+            out_st.used_polyfit_lite = true;
         }
     }
     if (!mesh.tris.empty()) {
@@ -2050,15 +2065,21 @@ static int run_one_cli(int argc, char** argv) {
                      std::to_string(tile_st.tiles_y) + "x" + std::to_string(tile_st.tiles_z) +
                      "+OD-GWN+N" + std::to_string(tile_res);
     } else {
-        std::string mode_tag = st.use_direct_gpu_sparse ? "GpuBrickKuhn+"
-            : (st.use_legacy_sparse ? "LegacySparse+"
-            : (st.used_analytic_csg ? "WeingartenCSG+"
-            : (st.used_brep ? "BRepCAD+"
-            : (st.used_cad_lock ? (opt.use_vho ? "VHO-LockCAD+" : "LockCAD+")
+        std::string mode_tag;
+        if (st.used_polyfit_lite) mode_tag = "PolyFitLiteBRep+";
+        else if (st.used_brep) mode_tag = "BRepCAD+";
+        else if (st.use_direct_gpu_sparse) mode_tag = "GpuBrickKuhn+";
+        else if (st.use_legacy_sparse) mode_tag = "LegacySparse+";
+        else if (st.used_analytic_csg) mode_tag = "WeingartenCSG+";
+        else if (st.used_cad_lock) mode_tag = opt.use_vho ? "VHO-LockCAD+" : "LockCAD+";
 #ifdef P2M_HAS_CUDA
-            : (st.used_curv ? "QOD-GWN+" : (opt.use_od ? "OD-GWN+" : (opt.use_mls ? "MLS+" : "IsoGWN+")))))));
+        else if (st.used_curv) mode_tag = "QOD-GWN+";
+        else if (opt.use_od) mode_tag = "OD-GWN+";
+        else if (opt.use_mls) mode_tag = "MLS+";
+        else mode_tag = "IsoGWN+";
 #else
-            : (opt.use_od ? "OD-GWN-CPU+" : "IsoGWN-CPU+"))))) ;
+        else if (opt.use_od) mode_tag = "OD-GWN-CPU+";
+        else mode_tag = "IsoGWN-CPU+";
 #endif
         method_str = std::string(opt.use_patch ? "PatchDWG+" : "DWG+") + mode_tag + "N" + std::to_string(st.reported_N);
     }
@@ -2110,6 +2131,7 @@ static int run_one_cli(int argc, char** argv) {
               << ",\"analytic_csg\":" << (st.used_analytic_csg ? "true" : "false")
               << ",\"cad_lock\":" << (st.used_cad_lock ? "true" : "false")
               << ",\"brep\":" << (st.used_brep ? "true" : "false")
+              << ",\"polyfit_lite\":" << (st.used_polyfit_lite ? "true" : "false")
               << ",\"sparse_corners\":" << st.sparse_corners
               << ",\"input_fmt\":\"" << cloud.format << "\""
               << ",\"has_rgb\":" << (has_rgb ? "true" : "false")

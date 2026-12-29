@@ -1,11 +1,11 @@
-// PointToMesh-study Phase 22 WebAssembly Worker
+// PointToMesh-study Phase 31 WebAssembly Worker
 // Runs 100% locally off main thread (zero COOP/COEP required).
-// Includes Phase 20-22 Ultra-Smooth, Fine-Detail & High-Noise Detail-Preserving Surface Engine
-// (Closed-form OD-GWN, Hybrid-HQEF: RG-BNF + Exact Chord-Midpoint Screened HQEF, FairOD,
-//  Anchored Guided BilateralFair-SI0, AdaptSubdiv-OD)
+// Includes Phase 20-31 Deterministic Exact-SI=0 Surface Engine
+// (Closed-form OD-GWN, Hybrid-HQEF, FairOD, BilateralFair-SI0, AdaptSubdiv-OD,
+//  HomotopyPeel-3D, CreaseSnap-QEF, Decimate-SI0)
 // plus native .ply / .las (1.0-1.4 RGB) / .bin (KITTI LiDAR) / .xyz / .obj ingestion,
 // Auto-SOR, Auto-Open, SensorLattice LiDAR, SI=0 spatial tiling, RGB transfer & binary .ply export.
-const WASM_VER = 'p22';
+const WASM_VER = 'p31';
 importScripts('./wasm/p2m_wasm.js?v=' + WASM_VER);
 
 let wasmReady = null;
@@ -67,7 +67,7 @@ self.onmessage = async (ev) => {
 
       // openMode: 0=off, 1=--open, 2=--auto-open
       // sorMode:  0=--no-sor, 1=--auto-sor, 2=--sor
-      // fairMode: 0=fast, 1=Smooth FairOD, 2=Ultra Fine Detail (--detail)
+      // fairMode: 0=fast, 1=Smooth FairOD, 2=Ultra Fine + CreaseSnap, 3=+ HomotopyPeel + Decimate-SI0
       const ok = M._p2m_wasm_reconstruct_v20(
         msg.resolution | 0,
         msg.openMode | 0,

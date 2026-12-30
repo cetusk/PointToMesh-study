@@ -144,16 +144,51 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
                 -1.0 + static_cast<double>(iz) * h};
     };
 
-    // 1. Build MortonTreecode for exact O(log M) unsigned distance + gradient queries
+    // 1. Build MortonTreecode & estimate local unoriented PCA tangent normals + median point spacing
+    //    Phase 45 MLS-UDF: Evaluating unsigned distance to the locally-aligned Gaussian MLS tangent plane
+    //    eliminates 1-NN Voronoi-gap Swiss-cheese holes whenever grid spacing h <= inter-point spacing,
+    //    while staying 100% local so non-orientable surfaces (Mobius strip) and open rims work cleanly!
     auto t0 = std::chrono::steady_clock::now();
     MortonTreecode tree;
     tree.build(norm_pts, 16, 12);
+    const size_t npts = tree.points.size();
+    std::vector<Vec3d> pt_nrm(npts, {0.0, 0.0, 1.0});
+    std::vector<double> nn1_dists(npts, 0.0);
+    const int k_pca = static_cast<int>(std::min<size_t>(12, npts));
+    parallel_for_range(npts, 512, 128, [&](size_t s0, size_t s1) {
+        std::vector<std::pair<double, int32_t>> nn;
+        nn.reserve(static_cast<size_t>(k_pca) + 2);
+        for (size_t i = s0; i < s1; ++i) {
+            tree.knn_query(tree.points[i], k_pca, nn);
+            if (nn.size() >= 2) nn1_dists[i] = std::sqrt(std::max(0.0, nn[1].first));
+            if (nn.size() < 3) continue;
+            Vec3d cen{0.0, 0.0, 0.0};
+            for (const auto& pr : nn) cen = cen + tree.points[static_cast<size_t>(pr.second)];
+            cen = cen * (1.0 / static_cast<double>(nn.size()));
+            double C[3][3] = {{0.0}};
+            for (const auto& pr : nn) {
+                const Vec3d d = tree.points[static_cast<size_t>(pr.second)] - cen;
+                C[0][0] += d.x * d.x; C[0][1] += d.x * d.y; C[0][2] += d.x * d.z;
+                C[1][1] += d.y * d.y; C[1][2] += d.y * d.z; C[2][2] += d.z * d.z;
+            }
+            C[1][0] = C[0][1]; C[2][0] = C[0][2]; C[2][1] = C[1][2];
+            Vec3d nv = smallest_eigenvector_3x3(C);
+            if (norm(nv) > 0.5) pt_nrm[i] = nv;
+        }
+    });
+    double med_eps = h;
+    if (!nn1_dists.empty()) {
+        std::vector<double> ds = nn1_dists;
+        std::nth_element(ds.begin(), ds.begin() + ds.size() / 2, ds.end());
+        med_eps = std::max(1e-5, ds[ds.size() / 2]);
+    }
     st.tree_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 
-    // 2. Mark sparse narrow-band corners around input points
+    // 2. Mark sparse narrow-band corners around input points (adapts pad when med_eps > h)
     auto t1 = std::chrono::steady_clock::now();
     std::vector<uint8_t> corner_mark(total_corners, 0);
-    const int pad = std::clamp(opt.narrow_band_pad, 1, 4);
+    const int auto_pad = static_cast<int>(std::ceil(1.6 * med_eps / h));
+    const int pad = std::clamp(std::max(opt.narrow_band_pad, auto_pad), 2, 4);
     for (const Vec3d& p : norm_pts) {
         const int cx = std::clamp(static_cast<int>(std::floor((p.x + 1.0) / h)), 0, N);
         const int cy = std::clamp(static_cast<int>(std::floor((p.y + 1.0) / h)), 0, N);
@@ -179,10 +214,14 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
     st.evaluated_corners = eval_list.size();
 
     std::vector<double> U(total_corners, 1e9);
+    std::vector<double> D_pt(total_corners, 1e9);
     std::vector<Vec3d> G(total_corners, {0.0, 0.0, 0.0});
     const size_t n1_sq = static_cast<size_t>(N1) * static_cast<size_t>(N1);
+    const int k_mls = static_cast<int>(std::min<size_t>(10, npts));
 
     parallel_for_range(eval_list.size(), 1024, 256, [&](size_t start, size_t end) {
+        std::vector<std::pair<double, int32_t>> nn;
+        nn.reserve(static_cast<size_t>(k_mls) + 2);
         for (size_t k = start; k < end; ++k) {
             const size_t cid = static_cast<size_t>(eval_list[k]);
             const int iz = static_cast<int>(cid / n1_sq);
@@ -190,15 +229,36 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
             const int iy = static_cast<int>(rem / static_cast<size_t>(N1));
             const int ix = static_cast<int>(rem - static_cast<size_t>(iy) * static_cast<size_t>(N1));
             const Vec3d q = gpos(ix, iy, iz);
-            double d2 = 0.0;
-            const uint32_t pi = detail::treecode_nearest_point(tree, q, d2);
-            const double d = std::sqrt(std::max(0.0, d2));
-            U[cid] = d;
-            const Vec3d diff = q - tree.points[pi];
-            if (d > 1e-12) {
-                G[cid] = diff * (1.0 / d);
+            tree.knn_query(q, k_mls, nn);
+            if (nn.empty()) continue;
+            const uint32_t pi0 = static_cast<uint32_t>(nn[0].second);
+            const double d0 = std::sqrt(std::max(0.0, nn[0].first));
+            D_pt[cid] = d0;
+            const Vec3d& n0 = pt_nrm[pi0];
+            const double bw = std::max({1.15 * h, 2.20 * med_eps, 1.15 * d0});
+            const double inv_2bw2 = 0.5 / (bw * bw);
+            double wsum = 0.0, s_acc = 0.0;
+            Vec3d n_acc{0.0, 0.0, 0.0};
+            for (const auto& pr : nn) {
+                const double w = std::exp(-pr.first * inv_2bw2);
+                if (w < 1e-6) continue;
+                const size_t idx = static_cast<size_t>(pr.second);
+                Vec3d nj = pt_nrm[idx];
+                if (dot(nj, n0) < 0.0) nj = -nj;
+                wsum += w;
+                s_acc += w * dot(q - tree.points[idx], nj);
+                n_acc = n_acc + nj * w;
+            }
+            const double nm = norm(n_acc);
+            if (wsum > 1e-12 && nm > 1e-6) {
+                const double s = s_acc / wsum;
+                const Vec3d nh = n_acc * (1.0 / nm);
+                U[cid] = std::abs(s);
+                G[cid] = (s >= 0.0) ? nh : (-nh);
             } else {
-                G[cid] = {0.0, 0.0, 0.0};
+                U[cid] = d0;
+                const Vec3d diff = q - tree.points[pi0];
+                G[cid] = (d0 > 1e-12) ? (diff * (1.0 / d0)) : Vec3d{0.0, 0.0, 0.0};
             }
         }
     });
@@ -229,7 +289,9 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
 
     const double u_band_max = opt.band_mult * h;
     const double u_sum_max = opt.sum_mult * h;
-    const double mid_d2_max = (opt.mid_dist_mult * h) * (opt.mid_dist_mult * h);
+    const double d_pt_max = std::max(1.55 * h, 2.35 * med_eps);
+    const double mid_r = std::max(opt.mid_dist_mult * h, 1.90 * med_eps);
+    const double mid_d2_max = mid_r * mid_r;
 
     struct CellCoord {
         int ix, iy, iz;
@@ -241,13 +303,14 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
         for (int iy = 0; iy < N; ++iy) {
             for (int ix = 0; ix < N; ++ix) {
                 bool all_marked = true;
-                double umin = 1e9;
+                double umin = 1e9, dmin = 1e9;
                 for (int c = 0; c < 8; ++c) {
                     const size_t cid = gidx(ix + (c & 1), iy + ((c >> 1) & 1), iz + ((c >> 2) & 1));
                     if (!corner_mark[cid]) { all_marked = false; break; }
                     if (U[cid] < umin) umin = U[cid];
+                    if (D_pt[cid] < dmin) dmin = D_pt[cid];
                 }
-                if (all_marked && umin <= u_band_max) {
+                if (all_marked && umin <= u_band_max && dmin <= d_pt_max) {
                     active_cells.push_back({ix, iy, iz});
                 }
             }
@@ -273,7 +336,8 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
 
         const double ua = U[a], ub = U[b];
         int32_t vid = -1;
-        if (std::min(ua, ub) <= u_band_max && (ua + ub) <= u_sum_max) {
+        if (std::min(ua, ub) <= u_band_max && (ua + ub) <= u_sum_max &&
+            std::min(D_pt[a], D_pt[b]) <= d_pt_max) {
             const double gd = dot(G[a], G[b]);
             if (gd < opt.grad_dot_thresh) {
                 const double t = std::clamp(ua / std::max(ua + ub, 1e-12), 0.05, 0.95);

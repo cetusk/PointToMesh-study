@@ -935,8 +935,8 @@
   // ---- Camera & View State ----
   const state = {
     yaw: 0.65, pitch: 0.42, dist: 2.95, pan: [0, 0, 0],
-    viewMode: "split", shadeMode: "flat",
-    showWire: true, showCrease: true, autoRotate: false,
+    viewMode: "split", shadeMode: "smooth",
+    showWire: false, showCrease: false, autoRotate: false,
     dragging: false, panMode: false, lx: 0, ly: 0,
     activePreset: "noisy_organic", activeExt: "ply", customFile: null, customBuf: null, busy: false,
     // Phase 37: Viscous Paste Studio interactive state
@@ -1529,7 +1529,7 @@
   }
 
   // ---- WebAssembly Worker Bridge ----
-  const worker = new Worker("./worker.js?v=p44");
+  const worker = new Worker("./worker.js?v=p45");
   let workerReady = false;
 
   const AUTO_PHASE_LABELS = {
@@ -2086,12 +2086,19 @@
       document.getElementById("sorSel").value = "1";
       document.getElementById("noiseRange").value = "0.0";
       document.getElementById("noiseVal").textContent = "0.0%";
-      // Hide wireframe automatically on dense colored LAS/LiDAR meshes or Viscous Sculpting mode
-      const wireOn = !p.real && state.studioMode !== "viscous";
+      // Auto-pick ideal shading & wireframe per geometry class:
+      // Smooth shading without noisy wireframe for organic/scanned/SV-VER++ meshes;
+      // Flat shading + crisp wireframe for exact minimal-triangle CAD B-Rep / CSG presets!
+      const isOrganicOrReal = p.real || p.default_open === 4 || p.default_open === 3;
+      const wireOn = !isOrganicOrReal && state.studioMode !== "viscous";
       document.getElementById("wireChk").checked = wireOn;
       state.showWire = wireOn;
       document.getElementById("creaseChk").checked = wireOn;
       state.showCrease = wireOn;
+      if (state.studioMode !== "viscous") {
+        state.shadeMode = isOrganicOrReal ? "smooth" : "flat";
+        document.querySelectorAll("#shadeSeg button").forEach(x => x.classList.toggle("active", x.dataset.s === state.shadeMode));
+      }
       updateMobilePresetChip();
       if (isMobileViewport()) setMobileDrawer(false);
       runReconstruct();
@@ -2101,6 +2108,9 @@
   document.getElementById("presetDesc").textContent = PRESETS[0].desc;
   document.getElementById("resSel").value = String(PRESETS[0].default_res);
   document.getElementById("openSel").value = String(PRESETS[0].default_open);
+  document.getElementById("wireChk").checked = false;
+  document.getElementById("creaseChk").checked = false;
+  document.querySelectorAll("#shadeSeg button").forEach(x => x.classList.toggle("active", x.dataset.s === "smooth"));
   // On mobile viewports, start in full-screen Overlay view instead of narrow Split Compare
   if (isMobileViewport()) {
     state.viewMode = "overlay";

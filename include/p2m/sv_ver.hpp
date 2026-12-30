@@ -1036,13 +1036,89 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
         MeshUdfStats ust{};
         TriMesh mesh = reconstruct_mesh_udf_normalized(norm_pts, uopt, &ust);
         st.eff_N = uopt.grid_N;
+        st.local_eff_N = uopt.grid_N;
         st.used_zero_thick_open = true;
+        // Phase 45: Exact SI=0 FairOD polish on MLS-UDF open manifold (destroys Kuhn-6 staircasing
+        // while keeping open boundary rim vertices locked and projecting interior vertices onto MLS sheet!)
+        if (opt.enable_fairing && mesh.tris.size() >= 8) {
+            const double uh = 2.0 / static_cast<double>(uopt.grid_N);
+            const size_t npts_o = tree.points.size();
+            const int k_op = static_cast<int>(std::min<size_t>(10, npts_o));
+            std::vector<Vec3d> o_nrm(npts_o, {0.0, 0.0, 1.0});
+            parallel_for_range(npts_o, 512, 128, [&](size_t s0, size_t s1) {
+                std::vector<std::pair<double, int32_t>> nn;
+                nn.reserve(static_cast<size_t>(k_op) + 2);
+                for (size_t i = s0; i < s1; ++i) {
+                    tree.knn_query(tree.points[i], k_op, nn);
+                    if (nn.size() < 3) continue;
+                    Vec3d cen{0.0, 0.0, 0.0};
+                    for (const auto& pr : nn) cen = cen + tree.points[static_cast<size_t>(pr.second)];
+                    cen = cen * (1.0 / static_cast<double>(nn.size()));
+                    double C[3][3] = {{0.0}};
+                    for (const auto& pr : nn) {
+                        const Vec3d d = tree.points[static_cast<size_t>(pr.second)] - cen;
+                        C[0][0] += d.x * d.x; C[0][1] += d.x * d.y; C[0][2] += d.x * d.z;
+                        C[1][1] += d.y * d.y; C[1][2] += d.y * d.z; C[2][2] += d.z * d.z;
+                    }
+                    C[1][0] = C[0][1]; C[2][0] = C[0][2]; C[2][1] = C[1][2];
+                    Vec3d nv = smallest_eigenvector_3x3(C);
+                    if (norm(nv) > 0.5) o_nrm[i] = nv;
+                }
+            });
+            OdEvalFn o_eval = [&](const std::vector<Vec3d>& qpts, std::vector<double>& out_f) {
+                out_f.assign(qpts.size(), 0.0);
+            };
+            OdProjectFn o_proj = [&](const std::vector<Vec3d>& iv,
+                                     const std::vector<Vec3d>& /*dirs*/,
+                                     double max_sh,
+                                     std::vector<Vec3d>& ov) {
+                ov = iv;
+                parallel_for_range(iv.size(), 256, 64, [&](size_t s0, size_t s1) {
+                    std::vector<std::pair<double, int32_t>> nn;
+                    nn.reserve(static_cast<size_t>(k_op) + 2);
+                    for (size_t i = s0; i < s1; ++i) {
+                        const Vec3d q = iv[i];
+                        tree.knn_query(q, k_op, nn);
+                        if (nn.empty()) continue;
+                        const double d0 = std::sqrt(std::max(0.0, nn[0].first));
+                        const Vec3d& n0 = o_nrm[static_cast<size_t>(nn[0].second)];
+                        const double bw = std::max({1.15 * uh, 2.20 * med_eps, 1.15 * d0});
+                        const double inv_2bw2 = 0.5 / (bw * bw);
+                        double wsum = 0.0, s_acc = 0.0;
+                        Vec3d n_acc{0.0, 0.0, 0.0};
+                        for (const auto& pr : nn) {
+                            const double w = std::exp(-pr.first * inv_2bw2);
+                            if (w < 1e-6) continue;
+                            const size_t idx = static_cast<size_t>(pr.second);
+                            Vec3d nj = o_nrm[idx];
+                            if (dot(nj, n0) < 0.0) nj = -nj;
+                            wsum += w;
+                            s_acc += w * dot(q - tree.points[idx], nj);
+                            n_acc = n_acc + nj * w;
+                        }
+                        const double nm = norm(n_acc);
+                        if (wsum > 1e-12 && nm > 1e-6) {
+                            const double s = std::clamp(s_acc / wsum, -max_sh, max_sh);
+                            ov[i] = q - (n_acc * (1.0 / nm)) * s;
+                        }
+                    }
+                });
+            };
+            SmoothFairingOptions fopt_o{};
+            fopt_o.flip_passes = 2;
+            fopt_o.fair_iters = 1;
+            fopt_o.lambda_tan = 0.65;
+            fopt_o.crease_deg = 42.0;
+            fopt_o.subdiv_iters = 0;
+            fopt_o.enable_crease_snap = false;
+            fopt_o.bilateral_iters = 1;
+            fopt_o.bilateral_sigma_n = 0.08;
+            fopt_o.bilateral_anchor_w = 0.72;
+            fair_and_refine_smooth_surface(mesh, uh, o_eval, o_proj, fopt_o, nullptr, nullptr);
+        }
         st.extract_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_ex0).count();
-        // Phase 44: Snap normalized vertices onto exact k*2^-40 IEEE-754 dyadic lattice so emitted doubles
-    // are 100% bit-identical to the exact HPointD coordinates audited by orient3d_exact!
-    for (auto& v : mesh.verts) v = detail_fair::snap_dyadic_exact(v);
-
-    st.total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_total0).count();
+        for (auto& v : mesh.verts) v = detail_fair::snap_dyadic_exact(v);
+        st.total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_total0).count();
         if (unnormalize_output) unnormalize_mesh(mesh, tf);
         if (out_stats) *out_stats = st;
         return mesh;
@@ -2010,33 +2086,39 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
             fopt.decimate_ang_deg = opt.decimate_ang_deg;
         }
         // Smart 4x Super-Resolution + CreaseSnap-QEF:
-        //   - Always enabled when explicitly requested (--sv-ver-4x) OR when base_res <= 36 (fast browser/CAD)
-        //   - Avoids wasting 2.5x CPU time subdividing already-dense 150K-tri organic N=128 meshes!
-        const bool do_4x = (opt.super_res_4x || N <= 36) && opt.adaptive_2x && mesh.tris.size() <= 240000;
+        //   - Phase 45: NEVER auto-trigger 4x subdivision + CreaseSnap on noisy clouds (used_hqef) at N<=36!
+        //     Splitting & QEF-snapping 0.5% Gaussian noise created 80K jagged spikes and 5x slower WASM!
+        //   - Auto-enabled only on CLEAN low-res shapes (N <= 36 && !used_hqef) OR explicit --sv-ver-4x.
+        const bool do_4x = (opt.super_res_4x || (N <= 36 && !used_hqef)) && opt.adaptive_2x && mesh.tris.size() <= 240000;
         fopt.subdiv_iters = do_4x ? 1 : 0;
         fopt.subdiv_curv_deg = 16.0;
         fopt.subdiv_resid_frac = 0.04 * fair_h;
         fopt.max_split_frac = 0.18;
-        fopt.enable_crease_snap = do_4x && opt.enable_crease_snap && !heavy_noise_hqef;
+        fopt.enable_crease_snap = do_4x && opt.enable_crease_snap && !used_hqef;
         fopt.crease_snap_deg = 36.0;
         if (used_hqef) {
             const double resc_frac = static_cast<double>(st.groove_rescued_pts) /
                                      static_cast<double>(std::max<size_t>(1, norm_pts.size()));
+            const bool strong_organic_noise = (st.noise_ratio > 0.55 && st.noise_sigma > 0.0065);
             if (mild_noise_hqef) {
                 // Ultra-gentle 1-step facet chatter cleanup with strong anchor -> keeps fine armor seams crisp!
                 fopt.bilateral_iters = 1;
                 fopt.bilateral_sigma_n = 0.13;
                 fopt.bilateral_anchor_w = 0.45;
-            } else if (opt.groove_rescue && !heavy_noise_hqef && resc_frac > 0.15) {
-                // CED-Quadric aligned moderate-noise grooves: preserve crisp ribs/grooves while
-                // keeping enough bilateral cleanup (4 iters) to remove tangential point-density dimples!
+            } else if (heavy_noise_hqef || strong_organic_noise) {
+                // High-noise (>= 0.5% diag) smooth fairing: eliminates jagged noisy facets cleanly
+                fopt.bilateral_iters = heavy_noise_hqef ? 8 : 6;
+                fopt.bilateral_sigma_n = heavy_noise_hqef ? 0.34 : 0.28;
+                fopt.bilateral_anchor_w = heavy_noise_hqef ? 0.05 : 0.08;
+            } else if (opt.groove_rescue && resc_frac > 0.15) {
+                // CED-Quadric aligned moderate-noise grooves (0.35%-0.45%): preserve crisp ribs/grooves!
                 fopt.bilateral_iters = 4;
                 fopt.bilateral_sigma_n = 0.21;
                 fopt.bilateral_anchor_w = 0.18;
             } else {
-                fopt.bilateral_iters = heavy_noise_hqef ? 8 : 4;
-                fopt.bilateral_sigma_n = heavy_noise_hqef ? 0.34 : 0.24;
-                fopt.bilateral_anchor_w = heavy_noise_hqef ? 0.05 : 0.12;
+                fopt.bilateral_iters = 4;
+                fopt.bilateral_sigma_n = 0.24;
+                fopt.bilateral_anchor_w = 0.12;
             }
         }
         if (!used_hqef) {

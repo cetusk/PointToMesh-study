@@ -1,0 +1,11 @@
+{
+  "name": "PointToMesh-study · 3D Exact Mesh & Viscous Paste Studio",
+  "short_name": "P2M Studio",
+  "description": "Zero-dependency C++20 WebAssembly exact SI=0 point-cloud reconstruction & touch-first viscous paste sculpting studio.",
+  "start_url": "./index.html?mobile=1",
+  "display": "standalone",
+  "background_color": "#0b0e14",
+  "theme_color": "#0b0e14",
+  "orientation": "any",
+  "icons": []
+}

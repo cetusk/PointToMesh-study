@@ -2,7 +2,11 @@
 <html lang="ja">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#0b0e14" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<link rel="manifest" href="./manifest.webmanifest" />
 <title>PointToMesh-study · WebAssembly Live 3D Reconstruction Studio</title>
 <style>
   :root {
@@ -186,23 +190,207 @@
 
   .hint-bar { position: absolute; top: 12px; right: 14px; font-size: 11px; color: var(--muted); background: rgba(11,14,20,0.72); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); pointer-events: none; }
 
-  @media (max-width: 960px) {
-    html, body { overflow: auto; }
-    .app { grid-template-columns: 1fr; height: auto; }
-    .stage { height: 78vh; min-height: 520px; }
-    .hud { grid-template-columns: 1fr; gap: 8px; padding: 10px 12px; }
-    .hint-bar { display: none; }
+  /* Mobile-only native app shell elements (hidden on desktop) */
+  .mob-header, .mob-status, .mob-fab-row, .mob-dock, .mob-backdrop, .mob-sheet-bar { display: none; }
+
+  /* Native Smartphone App Layout (auto <= 900px OR forced via ?mobile=1 / mobile.html) */
+  @media (max-width: 900px) {
+    html, body { height: 100dvh; overflow: hidden; overscroll-behavior: none; }
+    .app { display: block; position: relative; width: 100%; height: 100dvh; overflow: hidden; }
+    .stage { position: fixed; inset: 0; width: 100%; height: 100dvh; }
+    .topbar, .hud, .hint-bar, .pane-label, .split-divider { display: none !important; }
+    .canvas-wrap { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+    /* Compact frosted mobile top header */
+    .mob-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      position: fixed; top: 0; left: 0; right: 0; z-index: 20;
+      padding: calc(8px + env(safe-area-inset-top, 0px)) 10px 8px;
+      background: rgba(11, 14, 20, 0.84); border-bottom: 1px solid rgba(37, 48, 71, 0.8);
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    }
+    .mob-brand { font-size: 13.5px; font-weight: 800; letter-spacing: 0.2px; display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+    .mob-brand .tag { font-size: 9px; font-weight: 700; padding: 1.5px 5px; border-radius: 4px; background: rgba(56,189,248,0.18); color: var(--accent); border: 1px solid rgba(56,189,248,0.35); }
+    .mob-mode-seg { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 2px; gap: 2px; }
+    .mob-mode-seg button { border: none; background: transparent; color: var(--muted); font-size: 11px; font-weight: 700; padding: 5px 9px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+    .mob-mode-seg button.active { background: linear-gradient(135deg, #0ea5e9, #6366f1); color: #fff; }
+    .mob-menu-btn {
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+      font-size: 11.5px; font-weight: 700; padding: 6px 10px; border-radius: 8px; cursor: pointer; white-space: nowrap;
+    }
+
+    /* Compact floating audit & stats pill */
+    .mob-status {
+      display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
+      position: fixed; top: calc(56px + env(safe-area-inset-top, 0px)); left: 10px; right: 10px; z-index: 18;
+      pointer-events: none; justify-content: space-between;
+    }
+    .mob-stat-pill {
+      pointer-events: auto; display: inline-flex; align-items: center; gap: 6px;
+      background: rgba(15, 20, 30, 0.84); border: 1px solid var(--border); border-radius: 999px;
+      padding: 5px 10px; font-size: 11px; font-weight: 700; color: var(--text);
+      backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .mob-stat-ok { color: #34d399; }
+    .mob-stat-warn { color: #fbbf24; }
+    .mob-stat-bad { color: #f87171; }
+    .mob-preset-chip {
+      pointer-events: auto; background: rgba(18, 23, 34, 0.86); border: 1px solid rgba(56,189,248,0.4);
+      color: var(--accent); border-radius: 999px; padding: 5px 10px; font-size: 11px; font-weight: 700;
+      cursor: pointer; white-space: nowrap; max-width: 44vw; overflow: hidden; text-overflow: ellipsis;
+      backdrop-filter: blur(8px);
+    }
+
+    /* Floating Viscous quick actions (Undo/Redo/Clear + Radius +/-) */
+    .mob-fab-row {
+      display: none; align-items: center; justify-content: space-between; gap: 8px;
+      position: fixed; left: 10px; right: 10px; bottom: calc(74px + env(safe-area-inset-bottom, 0px)); z-index: 19;
+      pointer-events: none;
+    }
+    .mob-fab-row.show { display: flex; }
+    .mob-fab-grp { display: flex; align-items: center; gap: 5px; pointer-events: auto; }
+    .mob-fab {
+      min-width: 38px; height: 36px; padding: 0 10px; border-radius: 999px;
+      border: 1px solid var(--border); background: rgba(18, 23, 34, 0.88); color: var(--text);
+      font-size: 12px; font-weight: 700; cursor: pointer; backdrop-filter: blur(8px);
+      display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    }
+    .mob-fab:disabled { opacity: 0.4; }
+    .mob-fab.accent { border-color: rgba(56,189,248,0.5); color: var(--accent); }
+
+    /* Thumb-reachable bottom action / brush dock */
+    .mob-dock {
+      display: flex; align-items: stretch; gap: 5px;
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+      padding: 7px 8px calc(8px + env(safe-area-inset-bottom, 0px));
+      background: rgba(11, 14, 20, 0.92); border-top: 1px solid var(--border);
+      backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+      overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+    }
+    .mob-dock::-webkit-scrollbar { display: none; }
+    .mob-dock-btn {
+      flex: 1 0 56px; min-height: 48px; border-radius: 10px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+      font-size: 10px; font-weight: 700; cursor: pointer; padding: 4px 4px; white-space: nowrap;
+    }
+    .mob-dock-btn .ico { font-size: 15px; line-height: 1.1; }
+    .mob-dock-btn.active { border-color: var(--bcol, var(--accent)); background: rgba(56,189,248,0.18); color: #fff; box-shadow: 0 0 0 1px var(--bcol, var(--accent)); }
+
+    /* Slide-up bottom-sheet drawer reusing .sidebar */
+    .mob-backdrop {
+      display: block; position: fixed; inset: 0; z-index: 35;
+      background: rgba(4, 7, 12, 0.58); opacity: 0; pointer-events: none; transition: opacity 0.2s ease;
+    }
+    .mob-backdrop.open { opacity: 1; pointer-events: auto; }
+    .sidebar {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+      width: 100%; max-height: 82dvh; border-right: none;
+      border-top: 1px solid rgba(56,189,248,0.35); border-radius: 18px 18px 0 0;
+      padding: 8px 14px calc(18px + env(safe-area-inset-bottom, 0px));
+      transform: translateY(106%); transition: transform 0.24s cubic-bezier(.22, 1, .36, 1);
+      box-shadow: 0 -14px 40px rgba(0, 0, 0, 0.65);
+    }
+    .sidebar.mob-open { transform: translateY(0); }
+    .mob-sheet-bar {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 2px 0 8px; margin-bottom: 4px; border-bottom: 1px solid var(--border);
+    }
+    .mob-sheet-handle { width: 40px; height: 4px; border-radius: 999px; background: var(--border); margin: 0 auto 6px; }
+    .mob-close-btn {
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+      border-radius: 8px; padding: 5px 11px; font-size: 11.5px; font-weight: 700; cursor: pointer;
+    }
+    .preset-list { max-height: 195px; }
   }
+
+  /* Forced Mobile Preview Mode (?mobile=1 or mobile.html on wide screens) */
+  body.force-mobile, html.force-mobile { height: 100dvh; overflow: hidden; overscroll-behavior: none; }
+  body.force-mobile .app { display: block; position: relative; width: 100%; height: 100dvh; overflow: hidden; }
+  body.force-mobile .stage { position: fixed; inset: 0; width: 100%; height: 100dvh; }
+  body.force-mobile .topbar, body.force-mobile .hud, body.force-mobile .hint-bar,
+  body.force-mobile .pane-label, body.force-mobile .split-divider { display: none !important; }
+  body.force-mobile .canvas-wrap { position: absolute; inset: 0; width: 100%; height: 100%; }
+  body.force-mobile .mob-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    position: fixed; top: 0; left: 0; right: 0; z-index: 20;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) 10px 8px;
+    background: rgba(11, 14, 20, 0.84); border-bottom: 1px solid rgba(37, 48, 71, 0.8);
+    backdrop-filter: blur(12px);
+  }
+  body.force-mobile .mob-brand { font-size: 13.5px; font-weight: 800; display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+  body.force-mobile .mob-brand .tag { font-size: 9px; font-weight: 700; padding: 1.5px 5px; border-radius: 4px; background: rgba(56,189,248,0.18); color: var(--accent); border: 1px solid rgba(56,189,248,0.35); }
+  body.force-mobile .mob-mode-seg { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 2px; gap: 2px; }
+  body.force-mobile .mob-mode-seg button { border: none; background: transparent; color: var(--muted); font-size: 11px; font-weight: 700; padding: 5px 9px; border-radius: 6px; cursor: pointer; }
+  body.force-mobile .mob-mode-seg button.active { background: linear-gradient(135deg, #0ea5e9, #6366f1); color: #fff; }
+  body.force-mobile .mob-menu-btn { border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font-size: 11.5px; font-weight: 700; padding: 6px 10px; border-radius: 8px; cursor: pointer; }
+  body.force-mobile .mob-status { display: flex; align-items: center; justify-content: space-between; gap: 6px; position: fixed; top: calc(56px + env(safe-area-inset-top, 0px)); left: 10px; right: 10px; z-index: 18; pointer-events: none; }
+  body.force-mobile .mob-stat-pill { pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; background: rgba(15, 20, 30, 0.84); border: 1px solid var(--border); border-radius: 999px; padding: 5px 10px; font-size: 11px; font-weight: 700; color: var(--text); backdrop-filter: blur(8px); }
+  body.force-mobile .mob-stat-ok { color: #34d399; }
+  body.force-mobile .mob-stat-warn { color: #fbbf24; }
+  body.force-mobile .mob-stat-bad { color: #f87171; }
+  body.force-mobile .mob-preset-chip { pointer-events: auto; background: rgba(18, 23, 34, 0.86); border: 1px solid rgba(56,189,248,0.4); color: var(--accent); border-radius: 999px; padding: 5px 10px; font-size: 11px; font-weight: 700; cursor: pointer; backdrop-filter: blur(8px); }
+  body.force-mobile .mob-fab-row { display: none; align-items: center; justify-content: space-between; gap: 8px; position: fixed; left: 10px; right: 10px; bottom: calc(74px + env(safe-area-inset-bottom, 0px)); z-index: 19; pointer-events: none; }
+  body.force-mobile .mob-fab-row.show { display: flex; }
+  body.force-mobile .mob-fab-grp { display: flex; align-items: center; gap: 5px; pointer-events: auto; }
+  body.force-mobile .mob-fab { min-width: 38px; height: 36px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--border); background: rgba(18, 23, 34, 0.88); color: var(--text); font-size: 12px; font-weight: 700; cursor: pointer; backdrop-filter: blur(8px); display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+  body.force-mobile .mob-fab:disabled { opacity: 0.4; }
+  body.force-mobile .mob-fab.accent { border-color: rgba(56,189,248,0.5); color: var(--accent); }
+  body.force-mobile .mob-dock { display: flex; align-items: stretch; gap: 5px; position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; padding: 7px 8px calc(8px + env(safe-area-inset-bottom, 0px)); background: rgba(11, 14, 20, 0.92); border-top: 1px solid var(--border); backdrop-filter: blur(14px); overflow-x: auto; }
+  body.force-mobile .mob-dock-btn { flex: 1 0 56px; min-height: 48px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 10px; font-weight: 700; cursor: pointer; padding: 4px; white-space: nowrap; }
+  body.force-mobile .mob-dock-btn .ico { font-size: 15px; line-height: 1.1; }
+  body.force-mobile .mob-dock-btn.active { border-color: var(--bcol, var(--accent)); background: rgba(56,189,248,0.18); color: #fff; box-shadow: 0 0 0 1px var(--bcol, var(--accent)); }
+  body.force-mobile .mob-backdrop { display: block; position: fixed; inset: 0; z-index: 35; background: rgba(4, 7, 12, 0.58); opacity: 0; pointer-events: none; transition: opacity 0.2s ease; }
+  body.force-mobile .mob-backdrop.open { opacity: 1; pointer-events: auto; }
+  body.force-mobile .sidebar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; width: 100%; max-height: 82dvh; border-right: none; border-top: 1px solid rgba(56,189,248,0.35); border-radius: 18px 18px 0 0; padding: 8px 14px calc(18px + env(safe-area-inset-bottom, 0px)); transform: translateY(106%); transition: transform 0.24s cubic-bezier(.22, 1, .36, 1); box-shadow: 0 -14px 40px rgba(0, 0, 0, 0.65); }
+  body.force-mobile .sidebar.mob-open { transform: translateY(0); }
+  body.force-mobile .mob-sheet-bar { display: flex; align-items: center; justify-content: space-between; padding: 2px 0 8px; margin-bottom: 4px; border-bottom: 1px solid var(--border); }
+  body.force-mobile .mob-close-btn { border: 1px solid var(--border); background: var(--panel-2); color: var(--text); border-radius: 8px; padding: 5px 11px; font-size: 11.5px; font-weight: 700; cursor: pointer; }
 </style>
 </head>
 <body>
+<div class="mob-backdrop" id="mobBackdrop"></div>
+<header class="mob-header">
+  <div class="mob-brand">P2M <span class="tag">v34</span></div>
+  <div class="mob-mode-seg" id="mobModeSeg">
+    <button data-mode="auto" class="active">Auto</button>
+    <button data-mode="viscous">糊塗り</button>
+  </div>
+  <button class="mob-menu-btn" id="mobMenuBtn">&#9881; 設定</button>
+</header>
+<div class="mob-status">
+  <div class="mob-stat-pill" id="mobStatPill"><span class="mob-stat-warn">Loading WASM...</span></div>
+  <button class="mob-preset-chip" id="mobPresetChip">Rotated CAD Cube &#9662;</button>
+</div>
+<div class="mob-fab-row" id="mobFabRow">
+  <div class="mob-fab-grp">
+    <button class="mob-fab" id="mobUndoBtn" disabled title="Undo">&#8630;</button>
+    <button class="mob-fab" id="mobRedoBtn" disabled title="Redo">&#8631;</button>
+    <button class="mob-fab accent" id="mobClearBtn" title="まっさら塗り絵">塗り絵</button>
+  </div>
+  <div class="mob-fab-grp">
+    <button class="mob-fab" id="mobRadDec">&minus;</button>
+    <span class="mob-fab" id="mobRadLabel" style="pointer-events:none;font-size:11px;min-width:46px">R 0.18</span>
+    <button class="mob-fab" id="mobRadInc">+</button>
+  </div>
+</div>
+<nav class="mob-dock" id="mobDock"></nav>
+
 <div class="app">
-  <aside class="sidebar">
+  <aside class="sidebar" id="sidebarDrawer">
+    <div class="mob-sheet-bar">
+      <strong style="font-size:12.5px">形状・設定・エクスポート</strong>
+      <div style="display:flex;gap:6px;align-items:center">
+        <a class="mob-close-btn" id="mobPcLink" href="./index.html" style="text-decoration:none;display:none">PC版</a>
+        <button class="mob-close-btn" id="mobCloseBtn">閉じる &#10005;</button>
+      </div>
+    </div>
     <div class="brand">
       <h1>PointToMesh-study <span class="tag">WASM v34</span></h1>
       <p>C++20 厳密位相再構成＋<strong>粘性包絡糊塗りスカルプト（SI=0）</strong>＋<code>orient3d_exact</code> 監査器をブラウザ内 WebAssembly で実行</p>
       <div class="brand-links">
         <a class="nav-pill" href="https://github.com/cetusk/PointToMesh-study" target="_blank" rel="noopener">GitHub Repo</a>
+        <a class="nav-pill" href="./mobile.html">スマホ版 UI</a>
         <a class="nav-pill" href="./walkthrough.html" target="_blank" rel="noopener">Video (1:51)</a>
         <a class="nav-pill" href="./paper/p2m.pdf" target="_blank" rel="noopener">Paper (PDF)</a>
         <a class="nav-pill" href="https://cetusk.github.io/PCC-study/" target="_blank" rel="noopener">PCC-study Lab</a>
@@ -1097,34 +1285,88 @@
     state.yaw = 0.65; state.pitch = 0.42; state.dist = 2.95; state.pan = [0, 0, 0];
   });
   let touchPinch = 0;
+  let touchMidX = 0, touchMidY = 0;
+  let lastTapTime = 0, lastTapX = 0, lastTapY = 0;
   canvas.addEventListener("touchstart", e => {
+    e.preventDefault();
+    const brushActive = (state.studioMode === "viscous" && state.viscReady && state.activeBrush >= 0);
     if (e.touches.length === 1) {
-      state.dragging = true; state.panMode = false;
-      state.lx = e.touches[0].clientX; state.ly = e.touches[0].clientY;
+      const t = e.touches[0];
+      if (brushActive) {
+        // 1-Finger direct viscous paste painting / sculpting!
+        state.sculpting = true;
+        state.dragging = false;
+        state.lastStrokePt = null;
+        requestRaycast(t.clientX, t.clientY, true);
+      } else {
+        // Double-tap reset camera in Orbit / Auto mode
+        const now = performance.now();
+        if (now - lastTapTime < 280 && Math.hypot(t.clientX - lastTapX, t.clientY - lastTapY) < 28) {
+          state.yaw = 0.65; state.pitch = 0.42; state.dist = 2.95; state.pan = [0, 0, 0];
+          lastTapTime = 0;
+        } else {
+          lastTapTime = now; lastTapX = t.clientX; lastTapY = t.clientY;
+        }
+        state.dragging = true; state.panMode = false;
+        state.lx = t.clientX; state.ly = t.clientY;
+      }
     } else if (e.touches.length === 2) {
+      // 2-Finger simultaneous Orbit + Pinch-Zoom (works even while a sculpting brush is active!)
+      if (state.sculpting) {
+        state.sculpting = false;
+        state.lastStrokePt = null;
+      }
       state.dragging = false;
-      touchPinch = Math.hypot(
-        e.touches[0].clientX - e.touches[1].clientX,
-        e.touches[0].clientY - e.touches[1].clientY
-      );
+      const t0 = e.touches[0], t1 = e.touches[1];
+      touchPinch = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
+      touchMidX = 0.5 * (t0.clientX + t1.clientX);
+      touchMidY = 0.5 * (t0.clientY + t1.clientY);
     }
-  }, { passive: true });
+  }, { passive: false });
   canvas.addEventListener("touchmove", e => {
-    if (e.touches.length === 1 && state.dragging) {
-      const dx = e.touches[0].clientX - state.lx, dy = e.touches[0].clientY - state.ly;
-      state.lx = e.touches[0].clientX; state.ly = e.touches[0].clientY;
-      state.yaw -= dx * 0.009;
-      state.pitch = Math.max(-1.45, Math.min(1.45, state.pitch + dy * 0.009));
+    e.preventDefault();
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      if (state.sculpting) {
+        requestRaycast(t.clientX, t.clientY, true);
+      } else if (state.dragging) {
+        const dx = t.clientX - state.lx, dy = t.clientY - state.ly;
+        state.lx = t.clientX; state.ly = t.clientY;
+        state.yaw -= dx * 0.009;
+        state.pitch = Math.max(-1.45, Math.min(1.45, state.pitch + dy * 0.009));
+      }
     } else if (e.touches.length === 2 && touchPinch > 0) {
-      const d = Math.hypot(
-        e.touches[0].clientX - e.touches[1].clientX,
-        e.touches[0].clientY - e.touches[1].clientY
-      );
+      const t0 = e.touches[0], t1 = e.touches[1];
+      const d = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
+      const mx = 0.5 * (t0.clientX + t1.clientX);
+      const my = 0.5 * (t0.clientY + t1.clientY);
       state.dist = Math.max(0.7, Math.min(10.0, state.dist * (touchPinch / Math.max(d, 1))));
+      // 2-finger drag orbits camera smoothly so users can rotate while sculpting without switching tools!
+      state.yaw -= (mx - touchMidX) * 0.008;
+      state.pitch = Math.max(-1.45, Math.min(1.45, state.pitch + (my - touchMidY) * 0.008));
       touchPinch = d;
+      touchMidX = mx;
+      touchMidY = my;
     }
-  }, { passive: true });
-  canvas.addEventListener("touchend", () => { state.dragging = false; touchPinch = 0; });
+  }, { passive: false });
+  canvas.addEventListener("touchend", e => {
+    if (e.touches.length === 0) {
+      if (state.sculpting) {
+        state.sculpting = false;
+        state.lastStrokePt = null;
+        state.hoverHit = null;
+        if (state.dirtyAudit && !state.strokeInFlight) {
+          state.dirtyAudit = false;
+          worker.postMessage({ type: "viscous_audit", source: scene.lastBaseName });
+        }
+      }
+      state.dragging = false;
+      touchPinch = 0;
+    } else if (e.touches.length === 1) {
+      touchPinch = 0;
+      state.dragging = false;
+    }
+  });
 
   // ---- UI Bindings ----
   function bindSeg(id, prop, cb) {
@@ -1171,6 +1413,8 @@
     document.getElementById("openSel").value = "2";
     document.getElementById("sorSel").value = "1";
     document.getElementById("tileSel").value = "0";
+    updateMobilePresetChip();
+    if (isMobileViewport()) setMobileDrawer(false);
     runReconstruct();
   }
 
@@ -1235,6 +1479,21 @@
             { k: a.wt ? "WATERTIGHT" : (isOpen ? "OPEN MANIFOLD" : "OPEN"), cls: a.wt ? "ok" : "warn" },
           ];
     document.getElementById("auditPills").innerHTML = pills.map(p => `<span class="pill ${p.cls}">${p.k}</span>`).join("");
+
+    // Sync compact mobile status pill
+    const mobStat = document.getElementById("mobStatPill");
+    if (mobStat) {
+      const msTxt = `${(r.total_ms ?? data.wall_ms ?? 0).toFixed(1)}ms`;
+      const triTxt = nTris >= 1000 ? `${(nTris / 1000).toFixed(1)}K tris` : `${nTris} tris`;
+      if (data.viscous && nTris === 0) {
+        mobStat.innerHTML = `<span class="mob-stat-warn">塗り絵待機</span> · 1本指で塗る`;
+      } else if (data.audited === false) {
+        mobStat.innerHTML = `<span class="mob-stat-ok">SI=0</span> · ${triTxt} · ${msTxt}`;
+      } else {
+        const cls = a.si === 0 && a.nme === 0 ? "mob-stat-ok" : "mob-stat-bad";
+        mobStat.innerHTML = `<span class="${cls}">SI=${a.si} &#10003;</span> · ${triTxt} · ${msTxt}`;
+      }
+    }
   }
 
   // ---- WebAssembly Worker Bridge ----
@@ -1244,6 +1503,10 @@
   function syncViscousButtons(msg) {
     document.getElementById("viscUndoBtn").disabled = !msg.can_undo;
     document.getElementById("viscRedoBtn").disabled = !msg.can_redo;
+    const mu = document.getElementById("mobUndoBtn");
+    const mr = document.getElementById("mobRedoBtn");
+    if (mu) mu.disabled = !msg.can_undo;
+    if (mr) mr.disabled = !msg.can_redo;
     if (msg.recipeBytes && msg.recipeBytes.length > 0) {
       scene.lastRecipeBytes = msg.recipeBytes;
       document.getElementById("dlRecipeBtn").disabled = false;
@@ -1387,6 +1650,127 @@
     }
   }
 
+  // ---- Mobile Native App Shell Controls ----
+  const isForcedMobile = new URLSearchParams(window.location.search).get("mobile") === "1";
+  const isMobileViewport = () => isForcedMobile || window.innerWidth <= 900;
+  if (isForcedMobile) {
+    document.documentElement.classList.add("force-mobile");
+    document.body.classList.add("force-mobile");
+    const pcLink = document.getElementById("mobPcLink");
+    if (pcLink) pcLink.style.display = "inline-block";
+  }
+
+  const sidebarDrawer = document.getElementById("sidebarDrawer");
+  const mobBackdrop = document.getElementById("mobBackdrop");
+  function setMobileDrawer(open) {
+    sidebarDrawer.classList.toggle("mob-open", open);
+    mobBackdrop.classList.toggle("open", open);
+  }
+  document.getElementById("mobMenuBtn").addEventListener("click", () => setMobileDrawer(true));
+  document.getElementById("mobPresetChip").addEventListener("click", () => setMobileDrawer(true));
+  document.getElementById("mobCloseBtn").addEventListener("click", () => setMobileDrawer(false));
+  mobBackdrop.addEventListener("click", () => setMobileDrawer(false));
+  document.getElementById("mobStatPill").addEventListener("click", () => setMobileDrawer(true));
+
+  function updateMobilePresetChip() {
+    const chip = document.getElementById("mobPresetChip");
+    if (!chip) return;
+    if (state.customFile) {
+      chip.textContent = `${state.customFile.name} ▾`;
+    } else {
+      const found = PRESETS.find(p => p.id === state.activePreset);
+      chip.textContent = `${found ? found.name : "Preset"} ▾`;
+    }
+  }
+
+  function renderMobileDock() {
+    const dock = document.getElementById("mobDock");
+    const fab = document.getElementById("mobFabRow");
+    if (!dock) return;
+    document.querySelectorAll("#mobModeSeg button").forEach(b => {
+      b.classList.toggle("active", b.dataset.mode === state.studioMode);
+    });
+    if (state.studioMode === "viscous") {
+      fab.classList.add("show");
+      const brushes = [
+        { id: -1, ico: "&#128260;", lbl: "回転", col: "#94a3b8" },
+        { id: 0, ico: "&#128396;", lbl: "塗る", col: "#38bdf8" },
+        { id: 1, ico: "&#10133;", lbl: "穴埋め", col: "#10b981" },
+        { id: 2, ico: "&#10024;", lbl: "慣らす", col: "#818cf8" },
+        { id: 3, ico: "&#128269;", lbl: "凹凸", col: "#f59e0b" },
+        { id: 4, ico: "&#9986;", lbl: "剥がす", col: "#f43f5e" },
+      ];
+      dock.innerHTML = brushes.map(b =>
+        `<button class="mob-dock-btn${state.activeBrush === b.id ? ' active' : ''}" data-mbrush="${b.id}" style="--bcol:${b.col}"><span class="ico">${b.ico}</span><span>${b.lbl}</span></button>`
+      ).join("");
+      dock.querySelectorAll("[data-mbrush]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          selectBrush(parseInt(btn.dataset.mbrush, 10));
+          renderMobileDock();
+        });
+      });
+    } else {
+      fab.classList.remove("show");
+      const viewNames = { overlay: "重ね", mesh: "面のみ", points: "点群", split: "比較" };
+      const shadeNames = { smooth: "滑らか", flat: "フラット", clay: "クレイ", normal: "法線" };
+      dock.innerHTML = `
+        <button class="mob-dock-btn" data-mact="presets"><span class="ico">&#128230;</span><span>形状</span></button>
+        <button class="mob-dock-btn" data-mact="view"><span class="ico">&#128065;</span><span>${viewNames[state.viewMode] || "表示"}</span></button>
+        <button class="mob-dock-btn" data-mact="shade"><span class="ico">&#127912;</span><span>${shadeNames[state.shadeMode] || "質感"}</span></button>
+        <button class="mob-dock-btn" data-mact="paste" style="--bcol:#38bdf8"><span class="ico">&#128396;</span><span>糊塗り</span></button>
+        <button class="mob-dock-btn" data-mact="export"><span class="ico">&#128190;</span><span>保存</span></button>
+      `;
+      dock.querySelectorAll("[data-mact]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const act = btn.dataset.mact;
+          if (act === "presets" || act === "export") {
+            setMobileDrawer(true);
+          } else if (act === "view") {
+            const order = ["overlay", "mesh", "points", "split"];
+            state.viewMode = order[(order.indexOf(state.viewMode) + 1) % order.length];
+            document.querySelectorAll("#viewSeg button").forEach(b => b.classList.toggle("active", b.dataset.v === state.viewMode));
+            updatePaneLabels();
+            renderMobileDock();
+          } else if (act === "shade") {
+            const order = ["smooth", "flat", "clay", "normal"];
+            state.shadeMode = order[(order.indexOf(state.shadeMode) + 1) % order.length];
+            document.querySelectorAll("#shadeSeg button").forEach(b => b.classList.toggle("active", b.dataset.s === state.shadeMode));
+            renderMobileDock();
+          } else if (act === "paste") {
+            if (!state.busy) setStudioMode("viscous");
+          }
+        });
+      });
+    }
+  }
+
+  document.querySelectorAll("#mobModeSeg button").forEach(b => {
+    b.addEventListener("click", () => {
+      if (!state.busy && b.dataset.mode !== state.studioMode) setStudioMode(b.dataset.mode);
+    });
+  });
+  document.getElementById("mobUndoBtn").addEventListener("click", () => {
+    if (state.viscReady && !state.busy) worker.postMessage({ type: "viscous_undo", source: scene.lastBaseName });
+  });
+  document.getElementById("mobRedoBtn").addEventListener("click", () => {
+    if (state.viscReady && !state.busy) worker.postMessage({ type: "viscous_redo", source: scene.lastBaseName });
+  });
+  document.getElementById("mobClearBtn").addEventListener("click", () => {
+    if (!state.viscReady || state.busy) return;
+    document.getElementById("viscStartSel").value = "1";
+    selectBrush(0);
+    renderMobileDock();
+    worker.postMessage({ type: "viscous_reset", viscosity: state.viscosity, blankCanvas: true, source: scene.lastBaseName });
+  });
+  function bumpMobileRadius(delta) {
+    state.brushRadius = Math.max(0.06, Math.min(0.42, Math.round((state.brushRadius + delta) * 100) / 100));
+    document.getElementById("brushRadSlider").value = String(state.brushRadius);
+    document.getElementById("brushRadVal").textContent = state.brushRadius.toFixed(2);
+    document.getElementById("mobRadLabel").textContent = `R ${state.brushRadius.toFixed(2)}`;
+  }
+  document.getElementById("mobRadDec").addEventListener("click", () => bumpMobileRadius(-0.04));
+  document.getElementById("mobRadInc").addEventListener("click", () => bumpMobileRadius(+0.04));
+
   function setStudioMode(mode) {
     state.studioMode = mode;
     document.querySelectorAll("#studioModeTabs button").forEach(b => {
@@ -1408,14 +1792,19 @@
       document.getElementById("creaseChk").checked = false;
       document.querySelectorAll("#viewSeg button").forEach(b => b.classList.toggle("active", b.dataset.v === "overlay"));
       document.querySelectorAll("#shadeSeg button").forEach(b => b.classList.toggle("active", b.dataset.s === "smooth"));
+      if (isMobileViewport()) {
+        document.getElementById("viscResSel").value = "32";
+      }
       updatePaneLabels();
       canvas.classList.toggle("brush-cursor", state.activeBrush >= 0);
       if (hint) hint.textContent = "Left-Drag: Paint/Sculpt Paste · Right-Drag: Orbit · [ / ]: Brush Size · Ctrl+Z: Undo";
+      renderMobileDock();
       runViscousInit();
     } else {
       canvas.classList.remove("brush-cursor");
       state.hoverHit = null;
       if (hint) hint.textContent = "Drag: Orbit · Right-Drag / Shift+Drag: Pan · Scroll: Zoom · Double-Click: Reset";
+      renderMobileDock();
       runReconstruct();
     }
   }
@@ -1443,6 +1832,8 @@
   document.getElementById("brushRadSlider").addEventListener("input", e => {
     state.brushRadius = parseFloat(e.target.value);
     document.getElementById("brushRadVal").textContent = state.brushRadius.toFixed(2);
+    const ml = document.getElementById("mobRadLabel");
+    if (ml) ml.textContent = `R ${state.brushRadius.toFixed(2)}`;
   });
   document.getElementById("brushStrSlider").addEventListener("input", e => {
     state.brushStrength = parseFloat(e.target.value);
@@ -1508,7 +1899,10 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  document.getElementById("runBtn").addEventListener("click", runReconstruct);
+  document.getElementById("runBtn").addEventListener("click", () => {
+    if (isMobileViewport()) setMobileDrawer(false);
+    runReconstruct();
+  });
   document.getElementById("fairSel").addEventListener("change", runReconstruct);
   document.getElementById("dlObjBtn").addEventListener("click", () => {
     downloadBlob(scene.lastObjBytes, "text/plain;charset=utf-8", scene.lastBaseName + ".obj");
@@ -1545,12 +1939,22 @@
       state.showWire = wireOn;
       document.getElementById("creaseChk").checked = wireOn;
       state.showCrease = wireOn;
+      updateMobilePresetChip();
+      if (isMobileViewport()) setMobileDrawer(false);
       runReconstruct();
     });
     list.appendChild(b);
   }
   document.getElementById("presetDesc").textContent = PRESETS[0].desc;
   document.getElementById("resSel").value = String(PRESETS[0].default_res);
+  // On mobile viewports, start in full-screen Overlay view instead of narrow Split Compare
+  if (isMobileViewport()) {
+    state.viewMode = "overlay";
+    document.querySelectorAll("#viewSeg button").forEach(b => b.classList.toggle("active", b.dataset.v === "overlay"));
+    updatePaneLabels();
+  }
+  updateMobilePresetChip();
+  renderMobileDock();
 
   requestAnimationFrame(render);
   worker.postMessage({ type: "init" });

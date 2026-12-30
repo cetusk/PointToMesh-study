@@ -463,6 +463,8 @@ P2M_EXPORT int p2m_wasm_reconstruct_v20(int res, int open_mode, double open_mult
         args.push_back(ms.str());
     } else if (open_mode == 3) {
         args.push_back("--udf");
+    } else if (open_mode == 4) {
+        args.push_back("--sv-ver");
     }
     if (smooth_only) {
         args.push_back("--no-analytic-csg");

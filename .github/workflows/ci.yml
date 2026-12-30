@@ -134,5 +134,15 @@ jobs:
           jva = json.loads([l for l in rva1.stdout.splitlines() if l.strip().startswith("{")][-1])
           print("CI VISCOUS AUTO:", jva)
           assert jva["viscous_auto"] is True and jva["si"] == 0 and jva["bnd_e"] == 0 and jva["nme"] == 0 and jva["deg"] == 0 and jva["chi"] == 2
+
+          # 6. Phase 39: 4-Pillar SV-VER (--sv-ver) determinism & exact SI=0 audit
+          sv_cmd = ["./build/p2m_sota_runner", "--in", "ci_sphere.xyz", "--res", "32", "--sv-ver"]
+          rsv1 = subprocess.run(sv_cmd + ["--out", "ci_sv1.obj"], capture_output=True, text=True, check=True)
+          subprocess.run(sv_cmd + ["--out", "ci_sv2.obj"], capture_output=True, text=True, check=True)
+          assert hashlib.sha256(open("ci_sv1.obj", "rb").read()).hexdigest() == hashlib.sha256(open("ci_sv2.obj", "rb").read()).hexdigest()
+          jsv = json.loads([l for l in rsv1.stdout.splitlines() if l.strip().startswith("{")][-1])
+          print("CI SV-VER:", jsv)
+          assert jsv["sv_ver"] is True and jsv["sv_eff_N"] == 64
+          assert jsv["si"] == 0 and jsv["bnd_e"] == 0 and jsv["nme"] == 0 and jsv["deg"] == 0 and jsv["chi"] == 2
           print("CI_DETERMINISM_AND_SI0_PASS")
           EOF

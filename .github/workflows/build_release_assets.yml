@@ -1,4 +1,4 @@
-name: Build WASM v35 and Compressed Paper PDF
+name: Build WASM v36 and Compressed Paper PDF
 
 on:
   workflow_dispatch:
@@ -14,12 +14,12 @@ jobs:
         with:
           version: latest
 
-      - name: Compile WebAssembly v35 (p2m_wasm.js + p2m_wasm.wasm)
+      - name: Compile WebAssembly v36 (p2m_wasm.js + p2m_wasm.wasm)
         run: |
           em++ --version
           bash wasm/build_wasm.sh web/wasm
 
-      - name: Node.js WASM v35 Smoke Test (Closed + MeshUDF + PolyFit-Lite + Viscous Auto-Painter)
+      - name: Node.js WASM v36 Smoke Test (Closed + MeshUDF + PolyFit-Lite + Viscous Auto + SV-VER)
         run: |
           node - <<'EOF'
           const fs = require('fs');
@@ -151,13 +151,20 @@ jobs:
             if (!rAuto.ok || rAuto.audit.si !== 0 || rAuto.audit.bnd_e !== 0 || rAuto.audit.nme !== 0 || rAuto.audit.chi !== 2) {
               throw new Error('WASM auto_run audit failed');
             }
-            console.log('WASM_V35_SMOKE_ALL_PASS');
+            // 6. Phase 39: 4-Pillar SV-VER (openMode=4 -> --sv-ver)
+            ok = M._p2m_wasm_reconstruct_v20(24, 4, 3.0, 0, 0, 2, 0, 0.0, 0);
+            let rSv = JSON.parse(M.UTF8ToString(M._p2m_get_json_ptr()));
+            console.log('WASM SV-VER:', rSv.audit, rSv.run.method);
+            if (!ok || !rSv.ok || !rSv.run.sv_ver || rSv.audit.si !== 0 || rSv.audit.bnd_e !== 0 || rSv.audit.nme !== 0 || rSv.audit.chi !== 2) {
+              throw new Error('WASM SV-VER smoke failed');
+            }
+            console.log('WASM_V36_SMOKE_ALL_PASS');
           })();
           EOF
 
       - uses: actions/upload-artifact@v4
         with:
-          name: wasm-v35
+          name: wasm-v36
           path: |
             web/wasm/p2m_wasm.js
             web/wasm/p2m_wasm.wasm

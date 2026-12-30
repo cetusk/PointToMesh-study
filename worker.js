@@ -1,8 +1,8 @@
-// PointToMesh-study Phase 45 WebAssembly Worker (WASM v45)
+// PointToMesh-study Phase 46 WebAssembly Worker (WASM v46)
 // Runs 100% locally off main thread (zero COOP/COEP required).
-// Includes Phase 45 SV-VER++ (CED-Quadric, MLS-UDF + Open FairOD, BndE=0, NME=0, Lean 4 Verified Kernel) +
+// Includes Phase 46 SV-VER++ (CED-Quadric, High-Res MLS-UDF + Rim Guard, Exact CAD Dispatch, Lean 4 Verified Kernel) +
 // Interactive Viscous Envelope & Macro Paste-Sculpting Studio (Coat / Add / Smooth / Thin / Peel).
-const WASM_VER = 'p45';
+const WASM_VER = 'p46';
 importScripts('./wasm/p2m_wasm.js?v=' + WASM_VER);
 
 let wasmReady = null;

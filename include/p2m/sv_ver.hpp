@@ -1045,11 +1045,13 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
             const size_t npts_o = tree.points.size();
             const int k_op = static_cast<int>(std::min<size_t>(10, npts_o));
             std::vector<Vec3d> o_nrm(npts_o, {0.0, 0.0, 1.0});
+            std::vector<double> o_nn1(npts_o, med_eps);
             parallel_for_range(npts_o, 512, 128, [&](size_t s0, size_t s1) {
                 std::vector<std::pair<double, int32_t>> nn;
                 nn.reserve(static_cast<size_t>(k_op) + 2);
                 for (size_t i = s0; i < s1; ++i) {
                     tree.knn_query(tree.points[i], k_op, nn);
+                    if (nn.size() >= 2) o_nn1[i] = std::sqrt(std::max(0.0, nn[1].first));
                     if (nn.size() < 3) continue;
                     Vec3d cen{0.0, 0.0, 0.0};
                     for (const auto& pr : nn) cen = cen + tree.points[static_cast<size_t>(pr.second)];
@@ -1065,6 +1067,12 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                     if (norm(nv) > 0.5) o_nrm[i] = nv;
                 }
             });
+            double o_p95_eps = med_eps;
+            if (!o_nn1.empty()) {
+                const size_t i95 = std::min(o_nn1.size() - 1, (o_nn1.size() * 95) / 100);
+                std::nth_element(o_nn1.begin(), o_nn1.begin() + static_cast<std::ptrdiff_t>(i95), o_nn1.end());
+                o_p95_eps = std::max(med_eps, o_nn1[i95]);
+            }
             OdEvalFn o_eval = [&](const std::vector<Vec3d>& qpts, std::vector<double>& out_f) {
                 out_f.assign(qpts.size(), 0.0);
             };
@@ -1082,7 +1090,7 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                         if (nn.empty()) continue;
                         const double d0 = std::sqrt(std::max(0.0, nn[0].first));
                         const Vec3d& n0 = o_nrm[static_cast<size_t>(nn[0].second)];
-                        const double bw = std::max({1.15 * uh, 2.20 * med_eps, 1.15 * d0});
+                        const double bw = std::max({1.15 * uh, 2.40 * med_eps, 1.25 * o_p95_eps, 1.15 * d0});
                         const double inv_2bw2 = 0.5 / (bw * bw);
                         double wsum = 0.0, s_acc = 0.0;
                         Vec3d n_acc{0.0, 0.0, 0.0};
@@ -2122,11 +2130,12 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
             }
         }
         if (!used_hqef) {
-            // Ultra-tight lockstep sliver polish (sigma_n=0.055, strong anchor 0.80, dn_scale=0.15):
-            // Slashes Clean slivers 4x (3.16% -> ~0.8%) while improving CD on exact QOD!
-            fopt.bilateral_iters = 1;
-            fopt.bilateral_sigma_n = 0.055;
-            fopt.bilateral_anchor_w = 0.80;
+            // Phase 46: Micro-facet damping bilateral polish (sigma_n=0.14 ~8 deg, anchor=0.45):
+            // Smooths Barnes-Hut/Kuhn-6 micro-facets on clean scans (NC +0.025..+0.04) while keeping
+            // >16 deg armor seams, ridges, and CAD creases crisp under exact SI=0 rollback!
+            fopt.bilateral_iters = 2;
+            fopt.bilateral_sigma_n = 0.14;
+            fopt.bilateral_anchor_w = 0.45;
         }
         SmoothFairingStats fst{};
         fair_and_refine_smooth_surface(mesh, fair_h, eval_fn, proj_fn, fopt, &fst,

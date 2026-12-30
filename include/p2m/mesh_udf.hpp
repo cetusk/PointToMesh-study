@@ -177,18 +177,26 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
         }
     });
     double med_eps = h;
+    double p95_eps = h;
     if (!nn1_dists.empty()) {
         std::vector<double> ds = nn1_dists;
-        std::nth_element(ds.begin(), ds.begin() + ds.size() / 2, ds.end());
-        med_eps = std::max(1e-5, ds[ds.size() / 2]);
+        const size_t mid = ds.size() / 2;
+        std::nth_element(ds.begin(), ds.begin() + static_cast<std::ptrdiff_t>(mid), ds.end());
+        med_eps = std::max(1e-5, ds[mid]);
+        const size_t i95 = std::min(ds.size() - 1, (ds.size() * 95) / 100);
+        std::nth_element(ds.begin() + static_cast<std::ptrdiff_t>(mid),
+                         ds.begin() + static_cast<std::ptrdiff_t>(i95), ds.end());
+        p95_eps = std::max(med_eps, ds[i95]);
     }
+    // Phase 46: Scale-invariant gap radius (covers random 2D Poisson Voronoi empty-circle voids sqrt(ln N / pi) even when h << med_eps!)
+    const double gap_r = std::max(3.60 * med_eps, 2.10 * p95_eps);
     st.tree_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 
-    // 2. Mark sparse narrow-band corners around input points (adapts pad when med_eps > h)
+    // 2. Mark sparse narrow-band corners around input points (adapts pad when gap_r > h)
     auto t1 = std::chrono::steady_clock::now();
     std::vector<uint8_t> corner_mark(total_corners, 0);
-    const int auto_pad = static_cast<int>(std::ceil(1.6 * med_eps / h));
-    const int pad = std::clamp(std::max(opt.narrow_band_pad, auto_pad), 2, 4);
+    const int auto_pad = static_cast<int>(std::ceil(1.25 * gap_r / h));
+    const int pad = std::clamp(std::max(opt.narrow_band_pad, auto_pad), 2, 6);
     for (const Vec3d& p : norm_pts) {
         const int cx = std::clamp(static_cast<int>(std::floor((p.x + 1.0) / h)), 0, N);
         const int cy = std::clamp(static_cast<int>(std::floor((p.y + 1.0) / h)), 0, N);
@@ -235,7 +243,7 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
             const double d0 = std::sqrt(std::max(0.0, nn[0].first));
             D_pt[cid] = d0;
             const Vec3d& n0 = pt_nrm[pi0];
-            const double bw = std::max({1.15 * h, 2.20 * med_eps, 1.15 * d0});
+            const double bw = std::max({1.15 * h, 2.40 * med_eps, 1.25 * p95_eps, 1.15 * d0});
             const double inv_2bw2 = 0.5 / (bw * bw);
             double wsum = 0.0, s_acc = 0.0;
             Vec3d n_acc{0.0, 0.0, 0.0};
@@ -289,9 +297,14 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
 
     const double u_band_max = opt.band_mult * h;
     const double u_sum_max = opt.sum_mult * h;
-    const double d_pt_max = std::max(1.55 * h, 2.35 * med_eps);
-    const double mid_r = std::max(opt.mid_dist_mult * h, 1.90 * med_eps);
+    const double d_pt_max = std::max(1.55 * h, 1.25 * gap_r);
+    const double mid_r = std::max(opt.mid_dist_mult * h, gap_r);
     const double mid_d2_max = mid_r * mid_r;
+    const double rim_r = std::max({1.25 * h, 2.35 * med_eps, 1.45 * p95_eps});
+    const double gap_check_d2 = (1.35 * med_eps) * (1.35 * med_eps);
+    const int k_rim = static_cast<int>(std::min<size_t>(10, npts));
+    std::vector<std::pair<double, int32_t>> rim_nn;
+    rim_nn.reserve(static_cast<size_t>(k_rim) + 2);
 
     struct CellCoord {
         int ix, iy, iz;
@@ -345,9 +358,35 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
                 double md2 = 0.0;
                 (void)detail::treecode_nearest_point(tree, vp, md2);
                 if (md2 <= mid_d2_max) {
-                    vid = static_cast<int32_t>(mesh.verts.size());
-                    mesh.verts.push_back(vp);
-                    ++st.crossing_edges;
+                    bool accept = true;
+                    // Phase 46 Tangent-Centroid Rim Guard:
+                    // Interior Voronoi gaps have neighbors surrounding vp -> tiny tangent offset from cen_k.
+                    // Exterior points past an open rim have all neighbors on one side -> large tangent offset!
+                    if (md2 > gap_check_d2 && k_rim >= 4) {
+                        tree.knn_query(vp, k_rim, rim_nn);
+                        if (!rim_nn.empty()) {
+                            const Vec3d& n0 = pt_nrm[static_cast<size_t>(rim_nn[0].second)];
+                            Vec3d cen{0.0, 0.0, 0.0}, n_acc{0.0, 0.0, 0.0};
+                            for (const auto& pr : rim_nn) {
+                                const size_t idx = static_cast<size_t>(pr.second);
+                                cen = cen + tree.points[idx];
+                                Vec3d nj = pt_nrm[idx];
+                                if (dot(nj, n0) < 0.0) nj = -nj;
+                                n_acc = n_acc + nj;
+                            }
+                            cen = cen * (1.0 / static_cast<double>(rim_nn.size()));
+                            const double nm = norm(n_acc);
+                            Vec3d nh = (nm > 1e-6) ? (n_acc * (1.0 / nm)) : n0;
+                            const Vec3d diff = vp - cen;
+                            const Vec3d tan_off = diff - nh * dot(diff, nh);
+                            if (norm(tan_off) > rim_r) accept = false;
+                        }
+                    }
+                    if (accept) {
+                        vid = static_cast<int32_t>(mesh.verts.size());
+                        mesh.verts.push_back(vp);
+                        ++st.crossing_edges;
+                    }
                 }
             }
         }

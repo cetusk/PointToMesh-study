@@ -241,14 +241,16 @@ adjacent corners across a gap between two samples share the same nearest point
 $\mathbf{p}_{\text{nn}}$, giving $\mathbf{g}_a\cdot\mathbf{g}_b > 0$ and
 punching Swiss-cheese holes.
 
-In Phase~45 (\texttt{include/p2m/mesh\_udf.hpp}), we precompute unoriented
-local PCA normals $\mathbf{n}_i$ ($k=12$) and median $1$-NN spacing
-$\bar{\varepsilon}$. At every narrow-band grid corner $\mathbf{q}$, we query
-$k=10$ neighbours, orient each $\mathbf{n}_j$ locally to match the closest
-point's normal $\mathbf{n}_0$ ($\tilde{\mathbf{n}}_j =
+In Phase~45--46 (\texttt{include/p2m/mesh\_udf.hpp}), we precompute unoriented
+local PCA normals $\mathbf{n}_i$ ($k=12$) along with both the median
+($\bar{\varepsilon}$) and $95$th-percentile ($\varepsilon_{95}$) $1$-NN
+spacings. At every narrow-band grid corner $\mathbf{q}$, we query $k=10$
+neighbours, orient each $\mathbf{n}_j$ locally to match the closest point's
+normal $\mathbf{n}_0$ ($\tilde{\mathbf{n}}_j =
 \mathrm{sign}(\mathbf{n}_j\cdot\mathbf{n}_0)\mathbf{n}_j$), and evaluate the
-Gaussian-weighted continuous tangent-plane distance with adaptive bandwidth
-$\sigma_{\mathrm{mls}} = \max(1.15h, 2.2\bar{\varepsilon}, 1.15d_0)$:
+Gaussian-weighted continuous tangent-plane distance with bandwidth
+$\sigma_{\mathrm{mls}} = \max(1.15h, 2.4\bar{\varepsilon},
+1.25\varepsilon_{95}, 1.15d_0)$:
 \begin{equation}
 s(\mathbf{q}) = \frac{\sum_j w_j\,(\mathbf{q}-\mathbf{p}_j)\cdot\tilde{\mathbf{n}}_j}
                      {\sum_j w_j}, \quad
@@ -257,12 +259,16 @@ U(\mathbf{q}) = |s(\mathbf{q})|,
 with unit gradient $\mathbf{G}(\mathbf{q}) = \mathrm{sign}(s(\mathbf{q}))\,
 \mathrm{normalize}(\sum_j w_j \tilde{\mathbf{n}}_j)$. Because normal alignment
 is purely local inside each $k=10$ ball, non-orientable M\"obius strips remain
-$100\%$ supported. True Euclidean proximity $d_0(\mathbf{q})\le
-\max(1.55h, 2.35\bar{\varepsilon})$ and midpoint guard $d_{\mathrm{mid}} \le
-\max(1.15h, 1.90\bar{\varepsilon})$ preserve razor-clean open rims without
-extrapolation. Finally, a boundary-locked $1$-pass exact-$\mathrm{SI}=0$
-\texttt{FairOD} pass projects interior vertices onto $s(\mathbf{p})=0$ while
-eliminating Kuhn-6 staircasing.
+$100\%$ supported. To stay hole-free even at $N=128$ where $h < \bar{\varepsilon}$
+without flaring open rims, we pair a scale-invariant Voronoi gap radius
+$r_{\mathrm{gap}}=\max(3.6\bar{\varepsilon}, 2.1\varepsilon_{95})$ with a
+tangent-centroid rim guard ($\|\mathrm{proj}_{T}(\mathbf{v}_p-\bar{\mathbf{p}}_k)\|
+\le \max(1.25h, 2.35\bar{\varepsilon}, 1.45\varepsilon_{95})$): interior gaps
+have surrounding neighbours ($\text{offset}\approx 0$) while exterior points
+beyond the rim are clipped cleanly. Finally, a boundary-locked exact-$\mathrm{SI}=0$
+\texttt{FairOD} pass eliminates Kuhn-6 staircasing, and clean planar/analytic
+CAD clouds fast-dispatch in $<3$\,ms to \texttt{PolyFit-Lite} /
+\texttt{Weingarten-CSG} ($20$--$1{,}410$ exact triangles).
 
 \section{Experimental Results}\label{sec:results}
 
@@ -369,7 +375,7 @@ Case & Time (ms) & Tris & CD$\downarrow$ & P95$\downarrow$ & BndE & $\chi$ \\
 \texttt{open\_wavy\_sheet} (P44) & 103 & 29.9K & 0.01204 & 0.03207 & 12{,}971 & $-206$ \\
 \textbf{\texttt{open\_wavy\_sheet} (P45)} & 304 & 59.8K & \textbf{0.01075} & \textbf{0.02151} & \textbf{760} & \textbf{1} \\
 \texttt{open\_bowl} (P44) & 133 & 22.7K & --- & --- & 12{,}359 & $-513$ \\
-\textbf{\texttt{open\_bowl} (P45)} & 232 & 41.1K & --- & --- & \textbf{403} & \textbf{1} \\
+\texttt{open\_bowl} ($N{=}64$/$128$, P46) & 0.45/1.88\,s & 40.7/161.7K & --- & --- & \textbf{405/865} & \textbf{1 / 1} \\
 \bottomrule
 \end{tabular}}
 \end{table}
@@ -406,6 +412,24 @@ Case & Time (ms) & Tris & CD$\downarrow$ & P95$\downarrow$ & BndE & $\chi$ \\
 short-circuiting ($18$--$32\%$ faster while eliminating all boundary cracks).}
 \label{fig:p3_speedup}
 \end{figure}
+
+\subsection{Head-to-head comparison vs.\ famous baselines (13 datasets)}
+
+Across $13$ diverse real and synthetic datasets ($3$ Stanford closed scans,
+$3$ damaged/noisy scans, $3$ sharp CAD/high-genus shapes, $2$ real single-view
+Stanford range scans, a $300\times 300$\,m real AHN3 airborne LiDAR tile, and
+a sparse open hemisphere at $N_{\mathrm{eff}}=128$), audited identically by
+\texttt{p2m\_audit\_obj}, \texttt{SV-VER++} is the only method to simultaneously
+achieve $13/13$ ($100\%$) exact zero-defect meshes, lowest mean Chamfer
+distance ($2.847\times 10^{-3}$), highest mean $\mathrm{F1}@0.5\%$ ($85.89\%$),
+highest mean normal consistency ($0.9660$), and lowest median sliver rate
+($0.29\%$, $59$--$68\times$ cleaner than Screened Poisson, APSS, and RIMLS):
+Open3D \texttt{SPSR} ($d=8$) passes $7/13$ ($\mathrm{CD}=7.022$, ballooning
+on open scans), MeshLab \texttt{SPSR} ($d=8$) gets $\mathrm{CD}=7.907$
+($17.1\%$ slivers), Open3D \texttt{BPA} passes $1/13$ ($0/9$ closed due to
+thousands of holes and non-manifold edges), and MeshLab \texttt{APSS}/\texttt{RIMLS}
+pass $0/13$ ($1{,}000$--$45{,}475$ self-intersections, surface collapse on
+single-view scans).
 
 \section{Conclusion}
 

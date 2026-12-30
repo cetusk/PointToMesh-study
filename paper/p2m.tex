@@ -106,37 +106,20 @@ subdivision (\texttt{AdaptSubdiv-OD}, \texttt{-{}-detail}) pair quality edge
 flips and GPU bracketed-secant \texttt{OD-GWN} re-projection with monotone
 \texttt{orient3d\_exact} rollback, cutting $<15^{\circ}$ sliver triangles
 $15$--$42\times$ ($20\% \to 0.47$--$1.33\%$), raising mean minimum angles from
-$29^{\circ}$ to $42.5$--$44.8^{\circ}$, and boosting normal consistency up to
-$+0.0099$ on $10^6$-point scans ($30/30$ $\mathrm{SI}=0$). Finally, to transcend the local $3\text{D}$ orientation ceiling under noise
-without pretrained weights, an optional self-supervised AI tier
-(\texttt{HyperManifold-SDF}, \texttt{-{}-sdf-grid}) combines 1D claw
-protection, $160^3$ EDT+BFS dual-signed empty-ball carving, exact-NN hard-detail
-focal mining (OHEM) on a $320$-wide $7$-octave Fourier Neural-SDF,
-selection-bias-free leave-one-out SURE-gated $2$-scale intrinsic
-Marchenko--Pastur relief ($1.1$--$1.8$\,s via $49\times 49$ \texttt{eigh}),
-$1.0\%$-noise zero-mean iso-calibration, and $2$-level narrow-band $N=320$
-($B=0.68$) exact Kuhn-6/\texttt{FairOD} extraction --- outperforming even
-ground-truth-normal \texttt{SPSR} on every fine-detail worst-tail metric at
-$0.2\%$ noise (\texttt{arm\_02}: exact $\chi=2$, $\mathrm{FtNC}=0.9083$,
-top-$8\%$ \texttt{Tips/Creases} $p_{95}=4.21$ / $\mathrm{ang}_{90}=46.9^{\circ}$
-vs.\ Oracle $4.28$ / $48.2^{\circ}$, ultra-thin claws $\mathrm{ang}_{90}=41.6^{\circ}$
-vs.\ $43.9^{\circ}$; \texttt{bunny\_02}: $\chi=2$, $\mathrm{FtNC}=0.9641$,
-ultra-thin ear-rim $\mathrm{ang}_{90}=24.1^{\circ}$ vs.\ $38.0^{\circ}$, smooth
-$\mathrm{ang}_{90}=11.4^{\circ}$, $\mathrm{SI}=0$) while beating Oracle CD and
-normal fidelity on $1.0\%$-noise \texttt{bunny} ($\chi=2$, $\mathrm{SI}=0$).
-In Phases~35--45 we further unify these ideas into \texttt{SV-VER++}
-(\emph{Spatially-Varying Viscous Envelope Reconstruction++}), combining
-$4$-tier noise calibration, Weickert $3\text{D}$ anisotropic curved-strip
-quadric groove rescue, a biharmonic hole-bridging PDE with unilateral
-exterior barrier, sparse $2\times$ watertight brick-frontier refinement
-($\mathrm{BndE}=0$ on $100\%$ of closed scans), and a continuous local-PCA
-\texttt{MLS-UDF} plus open-sheet \texttt{FairOD} pass that eliminates
-Voronoi-gap holes on sparse open scans ($\chi=1$, $\mathrm{NMV}=0$),
-alongside $17$ machine-checked, \texttt{sorry}-free Lean~4 theorems
-certifying our exact arithmetic bit-widths, geometric predicates, all $256$
-Kuhn-6 sign configurations, rollback safety, and discrete variational
-uniqueness. We also report quantified negative results and honest high-noise
-tail limits.
+$29^{\circ}$ to $42.5$--$44.8^{\circ}$, and boosting normal consistency up to $+0.0099$ on $10^6$-point scans ($30/30$
+$\mathrm{SI}=0$). Optional zero-pretrained-weight self-supervised
+\texttt{HyperManifold-SDF} (\texttt{-{}-sdf-grid}) further surpasses
+ground-truth-normal \texttt{SPSR} on every fine-detail tail metric at
+$0.2\%$ noise (\texttt{arm\_02}: $\chi=2$, $\mathrm{FtNC}=0.9083$;
+\texttt{bunny\_02}: $\chi=2$, $\mathrm{FtNC}=0.9641$, $\mathrm{SI}=0$)
+and $1.0\%$-noise \texttt{bunny}. Finally, Phases~35--45 unify these advances
+into \texttt{SV-VER++} ($4$-tier noise calibration, Weickert \texttt{CED-Quadric},
+biharmonic hole-bridging PDE, watertight $2\times$ brick-frontier closure,
+and hole-free \texttt{MLS-UDF} + open \texttt{FairOD} yielding $\chi=1$,
+$\mathrm{NMV}=0$) backed by $17$ \texttt{sorry}-free Lean~4 theorems
+certifying our exact arithmetic, predicate, Kuhn-6, rollback, and
+variational uniqueness kernel. We also report quantified negative results
+and honest high-noise tail limits.
 \end{abstract}
 \vspace{3mm}
 \end{@twocolumnfalse}

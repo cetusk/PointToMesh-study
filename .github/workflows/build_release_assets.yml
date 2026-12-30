@@ -158,18 +158,18 @@ jobs:
             if (!ok || !rSv.ok || !rSv.run.sv_ver || rSv.audit.si !== 0 || rSv.audit.bnd_e !== 0 || rSv.audit.nme !== 0 || rSv.audit.chi !== 2) {
               throw new Error('WASM SV-VER smoke failed');
             }
-            // 7. Phase 45: Open Hemisphere MLS-UDF + Open FairOD (hole-free topological disk chi=1, NMV=0)
-            let bowl = [];
+            // 7. Phase 45: Open Wavy Sheet MLS-UDF + Open FairOD (hole-free topological disk chi=1, NMV=0)
+            let sheet = [];
             for (let i = 0; i < 4000; i++) {
-              const u = rng(), th = rng() * Math.PI * 2;
-              const s = Math.sqrt(Math.max(0, 1 - u * u));
-              bowl.push(`${(s*Math.cos(th)).toFixed(5)} ${(s*Math.sin(th)).toFixed(5)} ${u.toFixed(5)}`);
+              const x = rng() * 2 - 1, y = rng() * 2 - 1;
+              const z = 0.22 * Math.sin(2.5 * x) * Math.cos(2.5 * y);
+              sheet.push(`${x.toFixed(5)} ${y.toFixed(5)} ${z.toFixed(5)}`);
             }
-            M.FS.writeFile('/in.xyz', Buffer.from(bowl.join('\n')));
+            M.FS.writeFile('/in.xyz', Buffer.from(sheet.join('\n')));
             ok = M._p2m_wasm_reconstruct_v20(24, 4, 3.0, 0, 0, 2, 0, 0.0, 0);
-            let rBowl = JSON.parse(M.UTF8ToString(M._p2m_get_json_ptr()));
-            console.log('WASM OPEN MLS-UDF:', rBowl.audit, rBowl.run.method);
-            if (!ok || !rBowl.ok || !rBowl.run.sv_zopen || rBowl.audit.si !== 0 || rBowl.audit.nme !== 0 || rBowl.audit.nmv !== 0 || rBowl.audit.chi !== 1) {
+            let rSheet = JSON.parse(M.UTF8ToString(M._p2m_get_json_ptr()));
+            console.log('WASM OPEN MLS-UDF:', rSheet.audit, rSheet.run.method);
+            if (!ok || !rSheet.ok || !rSheet.run.sv_zopen || rSheet.audit.si !== 0 || rSheet.audit.nme !== 0 || rSheet.audit.nmv !== 0 || rSheet.audit.chi !== 1) {
               throw new Error('WASM Open MLS-UDF disk smoke failed');
             }
             console.log('WASM_V45_SMOKE_ALL_PASS');

@@ -2,7 +2,7 @@
 // Runs 100% locally off main thread (zero COOP/COEP required).
 // Includes Phase 20-37 Deterministic Exact-SI=0 Surface Engine +
 // Interactive Viscous Envelope & Macro Paste-Sculpting Studio (Coat / Add / Smooth / Thin / Peel).
-const WASM_VER = 'p37';
+const WASM_VER = 'p37b';
 importScripts('./wasm/p2m_wasm.js?v=' + WASM_VER);
 
 let wasmReady = null;

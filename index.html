@@ -1208,10 +1208,11 @@
 
   function dispatchStrokeAt(hit) {
     if (!hit || !hit.hit || state.strokeInFlight || state.busy) return;
-    // Skip redundant overlapping dabs if brush barely moved during drag
+    // Skip redundant overlapping dabs if brush barely moved during drag (tighter spacing for Smooth)
     if (state.lastStrokePt && scene.viscTf) {
       const d = Math.hypot(hit.x - state.lastStrokePt[0], hit.y - state.lastStrokePt[1], hit.z - state.lastStrokePt[2]);
-      if (d < 0.22 * state.brushRadius * scene.viscTf.scale) return;
+      const minStep = (state.activeBrush === 2) ? 0.12 : 0.22;
+      if (d < minStep * state.brushRadius * scene.viscTf.scale) return;
     }
     state.lastStrokePt = [hit.x, hit.y, hit.z];
     state.strokeInFlight = true;
@@ -1497,7 +1498,7 @@
   }
 
   // ---- WebAssembly Worker Bridge ----
-  const worker = new Worker("./worker.js?v=p37");
+  const worker = new Worker("./worker.js?v=p37b");
   let workerReady = false;
 
   function syncViscousButtons(msg) {

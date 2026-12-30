@@ -4,7 +4,7 @@
 
 指標の順は、厳密位相（`SI=0 / BndE=0 / NME=0 / Deg=0`）を前提に **速度 → 幾何精度（CD / ECD / F1 / NC）→ ポリゴン簡潔性**。
 
-> **ブラウザ版 3D リアルタイム再構成＆厳密位相監査スタジオ（GitHub Pages / WebAssembly v33）**: [https://cetusk.github.io/PointToMesh-study/](https://cetusk.github.io/PointToMesh-study/) — 実際の C++20 `PointToMesh-study` 再構成エンジン（Phase 20–34 `OD-GWN` + 1D 細管保護 `Hybrid-HQEF` + `FairOD` / アンカー付き `BilateralFair-SI0` + `AdaptSubdiv-OD` + 厳密 `SI=0` `CreaseSnap-QEF` / 巻き数場対応 `HomotopyPeel-3D` / `Decimate-SI0` + **エッジ正規化 `MeshUDF` `--udf`** + **非凸多面体 `PolyFit-Lite` B-Rep**）と `FixedInt` `orient3d_exact` 監査器を WebAssembly にコンパイルし、14 種の無向プリセット点群（L 字 2 階建建築・メビウスの帯を含む）や手元の `.ply` / `.las` / `.bin` / `.xyz` / `.obj` のローカル再構成・厳密位相監査・`.obj`/`.ply` 書き出しをブラウザ内で完結して検証できます。
+> **ブラウザ版 3D リアルタイム再構成＆厳密位相監査スタジオ（GitHub Pages / WebAssembly v45・Phase 45 最新）**: [PC Studio](https://cetusk.github.io/PointToMesh-study/) / [Mobile PWA](https://cetusk.github.io/PointToMesh-study/mobile.html) — 最新の C++20 **`SV-VER++`（Phase 39–45：4-Tier 自動ノイズ階層・Weickert 3D `CED-Quadric`・重調和 PDE 穴埋め・水密 Brick Frontier `BndE=0`・連続 `MLS-UDF` + Open `FairOD` 無孔開放曲面）**、対話・全自動 **`Viscous Paste Studio`（Phase 37–38）**、`PolyFit-Lite` 非凸 B-Rep、`Weingarten-CSG`、および **Lean 4 形式検証済み `FixedInt` `orient3d_exact` 監査器（全 17 定理・`sorry` ゼロ）** をブラウザ内 WebAssembly で実行し、14 種の無向プリセットや手元の `.ply` / `.las` / `.bin` / `.xyz` / `.obj` を 100% ローカル処理・`.obj`/`.ply` 書き出しできます。
 
 ---
 
@@ -22,7 +22,7 @@
 
 | 時期 | 論文 | 内容 |
 |---|---|---|
-| 2026-12 | [Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | **全 28 頁（A4 2 段組・高精細 3D 比較図 15 点・表 12 点）**: `Patch-DWG`・`OD-GWN`・`QBJP`・`JetSubdiv-OD`・GPU 反復 Brick フロンティア閉包・7 方向 Kuhn-6（`SubSec-1M`）・GPU 開曲面バルーン切除・厳密整数凸 B-Rep・`Weingarten-CSG` の理論命題 4 件、同一 Tesla T4 GPU 上での SIGGRAPH SOTA 含む 8 手法 × 23 形状全実測、Track 4 エコシステム統合（`.pcc3` / 4D 時間コヒーレント / `EMBER++` 無修復 CSG）、一般実世界点群 6 スイート、**Phase 19–30 高精細滑らか曲面・自己教師あり `Harmonic-Tropical SDF` AI・Phase 31–32 デュアルトラック（100% 決定論 C++20/CUDA/WASM 疎狭帯域 `N=256` `HomotopyPeel-3D` / `Decimate-SI0` / 1D 細管保護 ＋ `4×` 高速決定論 AI `--fast --deterministic` ＋ 実測スキャン横断検証）**、9 項目アブレーション、負の結果・シャノン限界解析を収録 |
+| 2026-12 | [Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | **A4 2 段組・高精細 3D 比較図 15 点・表 13 点（Phase 45 反映版）**: `Patch-DWG`・`OD-GWN`・`QBJP`・`JetSubdiv-OD`・GPU 反復 Brick フロンティア閉包・7 方向 Kuhn-6（`SubSec-1M`）・厳密整数凸 B-Rep・`Weingarten-CSG`・`PolyFit-Lite`・`HyperManifold-SDF` AI・**Phase 35–45 最新主力 `SV-VER++`（4-Tier ノイズ階層・Weickert 3D `CED-Quadric`・重調和 PDE・水密 Frontier `BndE=0`・`MLS-UDF` + Open `FairOD`）・`Viscous Paste Studio`・Lean 4 形式検証カーネル（17 定理・`sorry` ゼロ）** までを網羅収録 |
 
 ---
 
@@ -233,36 +233,62 @@ python demo/server.py   # → http://127.0.0.1:8765
 
 ---
 
+### 9. 最新主力 `SV-VER++`（Phase 39–45）・`MLS-UDF`・`Viscous Paste Studio`・Lean 4 形式検証カーネル
+
+- **Phase 37–38: 粘性包絡糊塗り Studio & 自律ペインター**（[`viscous_envelope.hpp`](include/p2m/viscous_envelope.hpp), `--viscous` / `--viscous-auto`）：点群包絡面への `Coat / Add / Smooth / Thin / Peel` 対話スカルプトと 4 段階自動塗り絵を PC / [Mobile PWA](https://cetusk.github.io/PointToMesh-study/mobile.html) 上で常時 `SI=0` で実行。
+- **Phase 39–45: 空間可変粘性包絡再構成 `SV-VER++`**（[`sv_ver.hpp`](include/p2m/sv_ver.hpp), `--sv-ver` / `--sv-ver-4x`）：
+  1. **4-Tier 自動ノイズ階層＋Weickert 3D 構造テンソル 5-DOF 異方性 2 次曲面復元（`CED-Quadric`）**：クリーン・軽度（0.08–0.20%）・中度（0.25–0.55%）・重度（$\ge 0.6\%$）を自動判別し、滑らか球面 1.0% 雑音での誤発火ゼロ（`0/24,000`）のまま鱗溝・稜線を復元。
+  2. **空間可変重調和 PDE（$\Delta^2 F = 0$）＋片側外包絡バリア＋2 次球面キャップ初期値**：欠損穴を $C^1$ 滑らかに架橋しつつ、クリーン部では空回り PDE を自動短絡（`110ms → 1–2ms`）。
+  3. **疎 Brick 2× 適応細分化＋水密 Frontier 拡張（`BndE=0`）＋並列 `FairOD`＋曲率適応 `--decimate`**：全閉曲面で `BndE=0`・Clean Sliver `4×` 削減（`3.16% → 0.82%`）・`--decimate` で `-28%` 面数（CD 差 `+0.001‰`, `SI=0`）。
+  4. **Phase 45 連続 `MLS-UDF`＋Open `FairOD`**（[`mesh_udf.hpp`](include/p2m/mesh_udf.hpp)）：従来の 1-NN 点距離が疎な点間で穴を生む課題を、局所 PCA 接平面 MLS 距離場＋境界固定 `FairOD` で完全解消。`Open Hemisphere` で境界辺 `12,359 → 403`（`30.7×` 削減）・`NMV 1,155 → 0`・厳密円板 **`χ = 1`**、`open_wavy_sheet` で `P95 -32.9%`・`χ = 1`、実測 **Stanford Armadillo 前面レンジスキャン（45K）** で歴代最高 **`CD=1.699‰` / `P95=4.721‰ (-19.1%)`** を達成（全 12/12 ベンチ `SI=NME=Deg=0`・2×SHA-256 一致、詳細: [`docs/phase39_stanford_real_benchmark.md`](docs/phase39_stanford_real_benchmark.md) / [`docs/phase39_sv_ver_benchmark.md`](docs/phase39_sv_ver_benchmark.md)）。
+
+| 実測スキャン / 開放曲面（Phase 45 `SV-VER++`） | 時間 | 三角形数 | `CD` | `P95` | `BndE` | `SI/NME/Deg` | $\chi$ |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Stanford `Armadillo` (50K, $N_{\mathrm{eff}}=128$) | 1,028 ms | 145.6K | **2.092‰** | 6.202‰ | **0** | **0 / 0 / 0** | **2** |
+| Stanford `Armadillo` 欠損+0.35% 雑音 | 2,004 ms | 139.8K | **2.445‰** | 6.446‰ | **0** | **0 / 0 / 0** | -18 |
+| Stanford `Bunny` (35.9K) | 1,218 ms | 218.8K | **2.918‰** | 7.070‰ | **0** | **0 / 0 / 0** | **2** |
+| Stanford `Dragon` (50K) | 1,080 ms | 149.4K | **2.680‰** | 7.457‰ | **0** | **0 / 0 / 0** | **0** |
+| Stanford `Armadillo` 実レンジ単面 (45K Open) | 555 ms | 83.2K | **1.699‰** | **4.721‰** | 開放縁 | **0 / 0 / 0** | -15 |
+| `Open Hemisphere` (12K) / `open_wavy_sheet` | 232 / 304 ms | 41.1K / 59.8K | `—` / **0.01075** | `—` / **0.02151** | 403 / 760 | **0 / 0 / 0** | **1 / 1** |
+
+- **Phase 44: Lean 4 形式検証カーネル（[`formal/`](formal/P2M.lean) — 全 17 定理・`sorry` ゼロ・独自公理ゼロ・CI 常設）**：
+  - [`FixedInt.lean`](formal/P2M/FixedInt.lean): `intersect3`（320-bit `FixedInt<5>`）・`orient3d_exact`（832-bit `FixedInt<13>`）の無オーバーフロー証明、旧 `FixedInt<12>` の反例存在証明、$2^{-40}$ 二進有理格子と IEEE-754 `double` 53-bit の厳密一致証明。
+  - [`ExactPredicates.lean`](formal/P2M/ExactPredicates.lean): 同次座標スケーリング不変性、厳密 `FixedInt<8>` 外積による投影軸選択の非退化性、共有辺非共面分離の健全性証明。
+  - [`Kuhn6Topology.lean`](formal/P2M/Kuhn6Topology.lean): `KUHN_TETS` の体積和・面整合・全 $2^8 = 256$ 符号パターンのカーネル `decide` 網羅証明（`Deg=0`・`NME=0`・外周 $F>0$ での `BndE=0`）。
+  - [`CertifiedChecker.lean`](formal/P2M/CertifiedChecker.lean): 任意長 `FairOD` ロールバック列の `SI=0` 保存定理、および `SV-VER` 離散変分エネルギーの大域最小解一意性定理。
+
+---
+
 ## 使い方
 
 ```bash
-# 基本実行（フラグ不要の自動ディスパッチ: 有機 / 凸 B-Rep / 非凸 CAD / Weingarten-CSG を自動判別）
-./build_cuda/p2m_sota_runner --ply input_unoriented.ply --res 128 --out mesh.obj
+# 最新主力 SV-VER++（Phase 45: 4-Tier ノイズ・重調和 PDE・水密 Frontier・MLS-UDF 開放曲面すべて自動）
+./build/p2m_sota_runner --in input_unoriented.ply --res 64 --sv-ver --out mesh.obj
+
+# SV-VER++ 曲率適応軽量化（-28% 面数・SI=0・BndE=0）または局所 4x 超解像
+./build/p2m_sota_runner --in input_unoriented.ply --res 64 --sv-ver --decimate --out mesh_light.obj
+./build/p2m_sota_runner --in input_unoriented.ply --res 32 --sv-ver-4x --out mesh_4x.obj
+
+# Lean 4 形式検証カーネル（全 17 定理・sorry ゼロ・約 12 秒で全証明検証）
+cd formal && lake build
+
+# 従来の自動ディスパッチ CLI（有機 / 凸 B-Rep / 非凸 PolyFit-Lite / Weingarten-CSG / LiDAR）
+./build/p2m_sota_runner --ply input_unoriented.ply --res 128 --out mesh.obj
 
 # 100 万点大規模点群を高解像度再構成（N=256 / 512 は自動で GPU 直接 Brick Kuhn-6 を起動）
 ./build_cuda/p2m_sota_runner --ply armadillo_1M.ply --res 256 --out armadillo_n256.obj
 
 # 開曲面・RGB-D・写真測量スキャン（開曲面自動判定＋RGB 頂点色転写＋カラー PLY 出力）
-./build_cuda/p2m_sota_runner --in rgbd_fragment.ply --res 128 --auto-open --out mesh.obj --out-ply mesh.ply
+./build/p2m_sota_runner --in rgbd_fragment.ply --res 128 --auto-open --out mesh.obj --out-ply mesh.ply
 
 # 車載回転 LiDAR（KITTI .bin を自動判別して SensorLattice で ~20 ms / SI=0 再構成）
-./build_cuda/p2m_sota_runner --in 0000000000.bin --out kitti_lidar.obj
+./build/p2m_sota_runner --in 0000000000.bin --out kitti_lidar.obj
 
 # 広域都市 ALS (.las 1.0-1.4 RGB) を異方性空間タイリングで SI=0 再構成
-./build_cuda/p2m_sota_runner --in urban_als_200m.las --tile-size 50 --tile-res 64 --out urban.obj --out-ply urban.ply
-
-# Phase 19 永続ウォームコンテキスト一括処理（CUDA ドライバ初回起動 ~150 ms を除去し 2〜5× 高速化）
-./build_cuda/p2m_sota_runner --batch batch_manifest.txt
-
-# Phase 24–26 自己教師あり次元分解 AI モード（外部重みゼロ・1D 爪保護＋2D MP-RMT レリーフ＋密格子 B=0.68 N=240 厳密 SI=0 抽出）
-python3 python/p2m_hyper_ai.py --in noisy_cloud.ply --out mesh_ai.obj --runner ./build_cuda/p2m_sota_runner --res 240 --smooth
+./build/p2m_sota_runner --in urban_als_200m.las --tile-size 50 --tile-res 64 --out urban.obj --out-ply urban.ply
 
 # 任意の .obj メッシュに対する独立厳密位相監査（FixedInt orient3d_exact）
-./build_cuda/p2m_audit_obj mesh.obj
-
-# 論文ベンチマーク一式（Open3D / PCL / WNNC / DWG_CUDA との同一 GPU 直接比較）
-python3 python/run_comprehensive_benchmark.py --bin ./build_cuda/p2m_sota_runner --audit ./build_cuda/p2m_audit_obj
-python3 python/run_sota_gpu_comparison.py
+./build/p2m_audit_obj mesh.obj
 ```
 
 主なオプション（`p2m_sota_runner`）
@@ -272,20 +298,18 @@ python3 python/run_sota_gpu_comparison.py
 | `--in` / `--ply PATH` | 入力無向点群（`.ply` ASCII/Binary＋RGB、ASPRS `.las` 1.0–1.4＋16-bit RGB、`.xyz`/`.txt`/`.pts`＋RGB、KITTI `.bin`） |
 | `--out PATH` | 出力メッシュ（`.obj`、RGB 点群時は自動で `v x y z r g b` 転写） |
 | `--out-ply PATH` | バイナリカラー `.ply` メッシュ出力（任意、`.obj` と併用または単独指定可） |
-| `--res N` | 等値面抽出の実効解像度（`32` / `64` / `128` / `256` / `512`、既定 `64`） |
+| `--sv-ver` / `--sv-ver-4x` | **Phase 45 最新主力 `SV-VER++`**（4-Tier ノイズ・`CED-Quadric`・重調和 PDE・2×/4× 疎 Brick・水密 `BndE=0`・開放単面 `MLS-UDF`） |
+| `--decimate` | 厳密 `SI=0` 曲率適応 QEM 簡略化（`--sv-ver` および古典経路の双方で利用可能） |
+| `--viscous` / `--viscous-auto` | Phase 37–38 粘性包絡モードおよび自律ペインター（`--paste-recipe` 再現対応） |
+| `--res N` | 等値面抽出の基底/実効解像度（`24` / `32` / `48` / `64` / `128` / `256` / `512`、既定 `64`） |
+| `--smooth` / `--detail` / `--crease-snap` | `FairOD` 並列フェアリング・曲率適応細分化・Dual-Sheet QEF 稜線スナップ（`SI=0` 保証） |
+| `--peel-pinholes` | 27-bit Bertrand-Malandain `HomotopyPeel-3D` 貫通ピンホール修復 |
 | `--open` / `--auto-open` | 開曲面バルーン切除（`--auto-open` は連結成分解析により開スキャンのみ自動発動） |
-| `--udf` | Phase 33 エッジ正規化 Kuhn-6 `MeshUDF` ＋ Dual-Graph BFS 配向モード（メビウスの帯・布・T 字壁など非向き付け可能・ゼロ厚み開曲面を `SI=NME=Deg=0` で直接再構成） |
-| `--open-mult M` | 開曲面トリム距離係数（既定 `3.5` × 平均近傍距離） |
-| `--sor` / `--no-sor` | 統計的外れ値除去（既定 `--auto-sor` は浮遊外れ値群のみ自動除去しクリーン点群は 0 点除去、`--sor-sigma` で閾値調整可） |
-| `--lidar` / `--no-lidar` | 回転 LiDAR `SensorLattice` モード（`.bin` 入力時は自動有効、`--lidar-azim` / `--lidar-max-edge` 調整可） |
-| `--tile-size M` / `--tiles Nx,Ny,Nz` | 広域・異方性シーン向け空間タイリング（`--tile-res N` でタイル解像度指定、大域 `SI=0` 保証） |
-| `--no-analytic-csg` | `Weingarten-CSG` 解析プリミティブ分岐を無効化（平滑場比較用） |
-| `--no-cad-lock` | 多面体 CAD ロック / 凸 B-Rep 分岐を無効化（平滑場比較用） |
-| `--prev-normals PATH` | 前フレームの `.p2mn` 法線チェックポイントから 4D 時間コヒーレント移流 |
-| `--save-normals PATH` | 現フレームの向き付け済み点群＋法線を `.p2mn` へ書き出す |
-| `--warm-iters K` | 4D ウォームスタート時の GPU DWG 拡散反復数（既定 `2`、`1` で最速） |
-| `--hybrid-crease` | 実験的 `HybridCrease-Snap` を有効化（既定無効、Phase 16 負の結果の再現用） |
-| `--sdf-grid PATH` | 外部陰関数・Neural-SDF バイナリ格子（`.p2msdf`）から直接厳密 `SI=0` Kuhn-6（＋`--smooth` `FairOD`）抽出を実行 |
+| `--udf` | Phase 45 連続 `MLS-UDF` エッジ正規化 Kuhn-6＋Dual-Graph BFS 配向（メビウスの帯・布・単面スキャン向け `SI=NME=Deg=0`） |
+| `--sor` / `--no-sor` | 統計的外れ値除去（既定 `--auto-sor`、クリーン点群は 0 点除去） |
+| `--lidar` / `--no-lidar` | 回転 LiDAR `SensorLattice` モード（64/128/256ch `.bin` 自動有効） |
+| `--tile-size M` / `--tiles Nx,Ny,Nz` | 広域・異方性シーン向け空間タイリング（大域 `SI=0` 保証） |
+| `--sdf-grid PATH` | 外部陰関数・Neural-SDF バイナリ格子（`.p2msdf`）から直接厳密 `SI=0` 抽出 |
 | `--skip-audit` | 内蔵 `audit_mesh_exact` を省略し最速で `.obj` を書き出す |
 
 ---
@@ -293,30 +317,30 @@ python3 python/run_sota_gpu_comparison.py
 ## ディレクトリ
 
 ```text
+formal/        Phase 44 Lean 4 形式検証カーネル（外部依存ゼロ・全 17 定理・sorry ゼロ・CI 常設）
+                 P2M/FixedInt.lean / ExactPredicates.lean / Kuhn6Topology.lean / CertifiedChecker.lean
 include/p2m/   C++20 ヘッダオンリー本体（外部依存ゼロ）
-                 exact_int.hpp / exact_plane.hpp    固定幅厳密整数 FixedInt & 同次平面述語
+                 sv_ver.hpp                         Phase 39–45 最新主力 SV-VER++（4-Tier・CED-Quadric・重調和 PDE・水密 Frontier）
+                 mesh_udf.hpp                       Phase 33–45 連続 MLS-UDF エッジ正規化 Kuhn-6・Dual-Graph BFS 配向（無孔開放単面）
+                 surface_fairing.hpp                並列 FairOD・AdaptSubdiv-OD・CreaseSnap-QEF・Decimate-SI0・二進有理スナップ
+                 viscous_envelope.hpp               Phase 37–38 粘性包絡糊塗り Studio・自律ペインター
+                 homotopy_peel.hpp                  27-bit 整数 BFS HomotopyPeel-3D（密・疎狭帯域対応）
+                 exact_int.hpp / exact_plane.hpp    固定幅厳密整数 FixedInt<5>/<13> & 同次平面述語
                  harmonic_dwg.hpp / morton_treecode.hpp  Patch-DWG・OD-GWN・Morton 八分木・Gauss 較正
                  octbsp_contouring.hpp              GpuBrickKuhn・OctBSP・厳密凸半空間 B-Rep・共面縮約
                  analytic_csg.hpp                   Weingarten 形状作用素・円柱/球/平面 CSG-VHO
-                 open_surface.hpp                   SensorLattice LiDAR・開曲面バルーン切除
-                 mesh_udf.hpp                       Phase 33–36 エッジ正規化 Kuhn-6 MeshUDF・Dual-Graph BFS 配向（ゼロ厚み/非向き付け可能曲面）
-                 polyfit_lite.hpp                   Phase 34–36 非凸多面体 B-Rep（厳密 FixedInt 平面配置 BSP＋Dinic s-t Min-Cut＋共面縮約）
-                 parallel_for.hpp                   Phase 36 ゼロ依存・決定論 C++20 マルチスレッド並列化（OpenMP 不要・WASM 自動単スレッド）
-                 real_world_io.hpp                  汎用 .ply/.las/.xyz/.bin I/O・自動 SOR・自動開曲面判定・RGB 色転写
-                 spatial_tiling.hpp                 異方性アウトオブコア空間タイリング（6 面厳密クリップ・大域 SI=0）
-                 temporal_4d.hpp                    4D Block-Flow 法線移流 & .p2mn バイナリ I/O
-                 hybrid_crease.hpp                  HybridCrease-Snap（局所厳密 SI ゲート付き稜線検証）
-                 topology_audit.hpp                 厳密 orient3d_exact 位相・自己交差監査器
-src/           CLI・CUDA カーネル・ベンチマーク
-                 p2m_sota_runner.cpp                統一再構成 CLI（Auto-Dispatch）
-                 p2m_audit_obj.cpp                  独立厳密 OBJ 監査 CLI
-                 harmonic_dwg_cuda.cu               CUDA 並列 GPU-PCA・OD-GWN・Brick フロンティア閉包・Kuhn-6
+                 polyfit_lite.hpp                   非凸多面体 B-Rep（厳密 FixedInt BSP＋Dinic s-t Min-Cut）
+                 open_surface.hpp                   SensorLattice LiDAR（64–256ch）・開曲面バルーン切除
+                 parallel_for.hpp                   ゼロ依存・決定論 C++20 マルチスレッド並列化（WASM 自動単スレッド）
+                 real_world_io.hpp / spatial_tiling.hpp / temporal_4d.hpp  実世界 I/O・空間タイリング・4D 移流
+                 topology_audit.hpp                 厳密 FixedInt orient3d_exact 位相・自己交差監査器（適応スケール量子化）
+src/           CLI・CUDA カーネル（p2m_sota_runner.cpp・p2m_audit_obj.cpp・harmonic_dwg_cuda.cu）
 wasm/          WebAssembly ビルド（p2m_wasm.cpp・build_wasm.sh・deploy_gh_pages.sh）
-web/           GitHub Pages ブラウザ版 WebAssembly + WebGL2 3D スタジオ（index.html・worker.js）
+web/           GitHub Pages ブラウザ版 WASM v45 Studio（index.html・mobile.html・worker.js・walkthrough.html）
 demo/          ローカルネイティブ WebGL2 デモサーバー（server.py・index.html・generate_presets.py）
-paper/         論文一式（p2m.pdf・p2m.tex・300 DPI 3D 比較図 PNG 7 点・Makefile）
-docs/          詳細実験レポート（Phase 1–24・SOTA 調査・アーキテクチャ・LaTeX 表・生データ JSON）
-python/        自己教師あり高次 AI エンジン（p2m_hyper_ai.py）・定量評価・SOTA 再現・3D 論文図レンダラ
+paper/         論文一式（p2m.pdf・p2m.tex・300 DPI 比較図 PNG・Makefile）
+docs/          詳細実験レポート（Phase 1–45・ベンチマーク表・生データ JSON）
+python/        自己教師あり高次 AI エンジン（p2m_hyper_ai.py）・定量評価・SOTA 再現・レンダラ
 ```
 
 <details>

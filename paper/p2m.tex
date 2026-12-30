@@ -38,7 +38,7 @@
 
 \title{\bfseries Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds}
 \author{cetusk}
-\date{December 29, 2026}
+\date{December 31, 2026}
 
 \begin{document}
 \twocolumn[
@@ -123,8 +123,20 @@ vs.\ Oracle $4.28$ / $48.2^{\circ}$, ultra-thin claws $\mathrm{ang}_{90}=41.6^{\
 vs.\ $43.9^{\circ}$; \texttt{bunny\_02}: $\chi=2$, $\mathrm{FtNC}=0.9641$,
 ultra-thin ear-rim $\mathrm{ang}_{90}=24.1^{\circ}$ vs.\ $38.0^{\circ}$, smooth
 $\mathrm{ang}_{90}=11.4^{\circ}$, $\mathrm{SI}=0$) while beating Oracle CD and
-normal fidelity on $1.0\%$-noise \texttt{bunny} ($\chi=2$, $\mathrm{SI}=0$). We
-also report quantified negative results and honest high-noise tail limits.
+normal fidelity on $1.0\%$-noise \texttt{bunny} ($\chi=2$, $\mathrm{SI}=0$).
+In Phases~35--45 we further unify these ideas into \texttt{SV-VER++}
+(\emph{Spatially-Varying Viscous Envelope Reconstruction++}), combining
+$4$-tier noise calibration, Weickert $3\text{D}$ anisotropic curved-strip
+quadric groove rescue, a biharmonic hole-bridging PDE with unilateral
+exterior barrier, sparse $2\times$ watertight brick-frontier refinement
+($\mathrm{BndE}=0$ on $100\%$ of closed scans), and a continuous local-PCA
+\texttt{MLS-UDF} plus open-sheet \texttt{FairOD} pass that eliminates
+Voronoi-gap holes on sparse open scans ($\chi=1$, $\mathrm{NMV}=0$),
+alongside $17$ machine-checked, \texttt{sorry}-free Lean~4 theorems
+certifying our exact arithmetic bit-widths, geometric predicates, all $256$
+Kuhn-6 sign configurations, rollback safety, and discrete variational
+uniqueness. We also report quantified negative results and honest high-noise
+tail limits.
 \end{abstract}
 \vspace{3mm}
 \end{@twocolumnfalse}
@@ -2183,6 +2195,105 @@ P4B: \texttt{Cone 30$^\circ$} & Ours P32 (before) & 83.7K & 3.819 & 74.95\% & 0 
 \end{tabular}}
 \end{table}
 
+\subsection{SV-VER++, MLS-UDF, and Lean~4 formal verification (Phases~35--45)}\label{sec:svver_lean}
+
+To bridge interactive sculpting, automatic hole bridging, noisy ridge
+preservation, and hole-free zero-thickness open scans in a single
+deterministic C++20/WASM engine, Phases~35--45 introduce:
+(i)~zero-dependency deterministic C++20 work-stealing parallelism
+(\texttt{parallel\_for.hpp}, up to $8.45\times$ CPU speedup with exact
+$2\times$ SHA-256 bit identity) and $128/256$-channel rotating LiDAR support
+($5\text{M}$ points in $99.4$\,ms, $50.3$\,Mpts/s);
+(ii)~an interactive and autonomous Viscous Paste Studio
+(\texttt{viscous\_\allowbreak envelope.hpp}) supporting real-time $\mathrm{SI}=0$
+macro envelope sculpting on desktop and mobile PWA; and
+(iii)~the unified $4$-pillar \texttt{SV-VER++} engine (\texttt{sv\_ver.hpp},
+\texttt{-{}-sv-ver}).
+
+\paragraph{Four-pillar SV-VER++ and MLS-UDF.}
+Given an unoriented cloud, \texttt{SV-VER++} first classifies local physical
+noise into four tiers (clean, mild $0.08$--$0.20\%$, moderate
+$0.25$--$0.55\%$, heavy $\ge 0.6\%$), applying Weickert $3\text{D}$
+coherence-enhancing structure tensors and $5$-DOF anisotropic curved-strip
+quadrics (\texttt{CED-Quadric}) only where directional curvature energy
+exceeds noise ($0/24{,}000$ false positives on $1.0\%$-noise smooth spheres).
+Second, it solves a discrete variational PDE minimising data fidelity,
+anisotropic harmonic tension, biharmonic thin-plate curvature
+$(\Delta F)^2$, and a unilateral exterior envelope barrier
+$[\max(0, F - F_{\mathrm{env}})]^2$, automatically short-circuiting the
+PDE ($110\text{\,ms}\to 1$--$2$\,ms) when no holes require bridging.
+Third, sparse $2\times$ narrow-band brick refinement ($N_{\mathrm{eff}}=2N$)
+runs dynamic frontier expansion until zero active-to-inactive faces hold a
+negative corner, guaranteeing $\mathrm{BndE}=0$ on $100\%$ of closed scans,
+followed by parallel \texttt{FairOD} polish ($4\times$ fewer clean slivers,
+$3.16\%\to 0.82\%$) and optional curvature-adaptive \texttt{-{}-decimate}
+($-28\%$ triangles, $+0.001\times 10^{-3}$ CD, $\mathrm{SI}=0$).
+Fourth, for open sheets, Phase~45 upgrades \texttt{MeshUDF}
+(\texttt{mesh\_udf.hpp}) from raw $1$-NN point vectors (which punch
+Voronoi-gap holes whenever $h \lesssim \bar{\varepsilon}$) to a locally
+consistent Gaussian \texttt{MLS-UDF} tangent-plane unsigned distance field
+followed by boundary-locked open-sheet \texttt{FairOD}. On an open
+hemisphere scan this collapses spurious boundary edges $30.7\times$
+($12{,}359\to 403$), non-manifold vertices from $1{,}155$ to $0$, and Euler
+characteristic from $\chi=-513$ to an exact topological disc $\chi=1$; on
+a real $45\text{K}$-point Stanford Armadillo front range scan it achieves
+$\mathrm{CD}=1.699\times 10^{-3}$, $\mathrm{P95}=4.721\times 10^{-3}$
+($-19.1\%$), and $\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$
+(Table~\ref{tab:p45_svver}).
+
+\begin{table}[t]\centering\scriptsize
+\caption{Phase~45 \texttt{SV-VER++} + \texttt{MLS-UDF} benchmark on real
+Stanford scans ($N_{\mathrm{eff}}=128$, CD/P95 in $10^{-3}$ of diagonal)
+and open sheets (all outputs $\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$,
+$2\times$ SHA-256 identical).}
+\label{tab:p45_svver}
+\setlength{\tabcolsep}{2.4pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}l r r r r r r@{}}
+\toprule
+Scan / Dataset & Time (ms) & Tris & CD$\downarrow$ & P95$\downarrow$ & BndE & $\chi$ \\
+\midrule
+\texttt{Armadillo} (50K) & 1{,}028 & 145.6K & \textbf{2.092} & 6.202 & 0 & 2 \\
+\texttt{Armadillo} Hole+0.35\% & 2{,}004 & 139.8K & \textbf{2.445} & 6.446 & 0 & $-18$ \\
+\texttt{Bunny} (35.9K) & 1{,}218 & 218.8K & \textbf{2.918} & 7.070 & 0 & 2 \\
+\texttt{Dragon} (50K) & 1{,}080 & 149.4K & \textbf{2.680} & 7.457 & 0 & 0 \\
+\texttt{Arma} Front Scan (45K) & 555 & 83.2K & \textbf{1.699} & \textbf{4.721} & open & $-15$ \\
+\midrule
+\texttt{Open Hemisphere} (12K) & 232 & 41.1K & --- & --- & 403 & \textbf{1} \\
+\texttt{Open Wavy Sheet} & 304 & 59.8K & \textbf{10.75} & \textbf{21.51} & 760 & \textbf{1} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\paragraph{Lean~4 formal verification kernel and closed soundness gaps.}
+Rather than claiming an unverifiable formal proof over noisy heuristics,
+Phase~44 formalises the exact topological and arithmetic safety kernel in
+pure Lean~4.37.1 (\texttt{formal/P2M/}, zero external dependencies, zero
+\texttt{sorry}, zero \texttt{native\_decide}, audited automatically in CI):
+(1)~\texttt{FixedInt.lean} proves overflow freedom for $320$-bit
+\texttt{intersect3} and $832$-bit \texttt{orient3d\_exact}, constructs an
+explicit counterexample showing the legacy $768$-bit \texttt{FixedInt<12>}
+accumulator could overflow on maximal $128$-bit inputs, and proves exact
+IEEE-754 binary64 representability of our $2^{-40}$ dyadic snapping lattice;
+(2)~\texttt{ExactPredicates.lean} proves positive-scale invariance of
+\texttt{orient3d}, exact \texttt{FixedInt<8>} cross-product dominant-axis
+non-degeneracy, and non-coplanar edge-adjacent separation;
+(3)~\texttt{Kuhn6Topology.lean} exhaustively verifies via kernel
+\texttt{decide} unit tet volumes, interior/opposite-face conformality, and
+all $2^8=256$ sign configurations ($\mathrm{Deg}=0$, exact manifold edge
+valence, and $\mathrm{BndE}=0$ under exterior boundary positivity); and
+(4)~\texttt{CertifiedChecker.lean} proves inductive $\mathrm{SI}=0$ safety
+preservation across arbitrary rollback-gated \texttt{FairOD} passes and
+global minimizer uniqueness of the discrete \texttt{SV-VER} variational
+energy. Formalising this kernel directly exposed and closed four concrete
+C++20 soundness gaps: widening \texttt{intersect3} and
+\texttt{orient3d\_exact} to \texttt{FixedInt<5>} and \texttt{FixedInt<13>},
+replacing floating-point \texttt{dominant\_\allowbreak normal\_axis} with
+exact \texttt{FixedInt<8>} cross products, removing an unsound normal-dot
+shortcut in the edge-adjacent filter, and snapping emitted vertices to exact
+$2^{-40}$ dyadic doubles with scale-adaptive audit quantisation for
+large-coordinate scans.
+
 \section{Negative results and limits}\label{sec:limit}
 
 Recording what did not work is as informative as recording what did.
@@ -2375,7 +2486,12 @@ winding shield + top-down homotopy peeling + exact-$\mathrm{SI}{=}0$
 CSG in \texttt{EMBER++} $4/4$ without mesh repair, and extending identically
 to real colored RGB-D fragments, $5\%$-outlier MVS clouds, $43.1$\,Hz KITTI
 64-channel LiDAR \texttt{.bin} frames and $200\times 200\times 25$\,m urban ALS
-\texttt{.las} tiles with $\mathrm{SI}=0$ across every output. Exact manifold
+\texttt{.las} tiles with $\mathrm{SI}=0$ across every output. Phases~35--45
+further consolidate this architecture into \texttt{SV-VER++} with
+\texttt{MLS-UDF} hole-free open-sheet reconstruction ($\chi=1$), interactive
+WebAssembly sculpting, and $17$ CI-checked \texttt{sorry}-free Lean~4
+theorems certifying the exact arithmetic, predicate, Kuhn-6, rollback, and
+variational uniqueness kernel. Exact manifold
 topology need not be sacrificed for speed, noise resilience, real-world sensor
 diversity or sharp CAD geometry.
 

@@ -190,9 +190,22 @@
         </select>
       </div>
       <div class="ctrl-row">
+        <label for="engineSel">Engine Mode</label>
+        <select id="engineSel">
+          <option value="sv_ver" selected>SV-VER++ (Phase 45 · MLS-UDF / BndE=0)</option>
+          <option value="sv_ver_4x">SV-VER++ 4x SuperRes + CreaseSnap</option>
+          <option value="legacy">Legacy Hybrid (Exact CAD B-Rep / CSG)</option>
+          <option value="udf">Zero-Thickness MLS-UDF (--udf)</option>
+        </select>
+      </div>
+      <div class="ctrl-row">
         <label for="noiseRange">Inject Noise: <strong id="noiseVal" style="color:var(--text)">0.0%</strong></label>
         <input id="noiseRange" type="range" min="0" max="1.0" step="0.1" value="0.0" style="width:125px" />
       </div>
+      <label class="toggle-row">
+        <span>Adaptive SI=0 Decimate (<code>--decimate</code>)</span>
+        <input type="checkbox" id="decimateToggle" />
+      </label>
       <label class="toggle-row">
         <span>Open-Surface Trim (<code>--open</code>)</span>
         <input type="checkbox" id="openToggle" />
@@ -801,6 +814,8 @@
         preset_id: state.customFile ? null : state.activePreset,
         resolution: parseInt(document.getElementById("resSel").value, 10),
         noise_pct: parseFloat(document.getElementById("noiseRange").value),
+        engine_mode: document.getElementById("engineSel").value,
+        decimate: document.getElementById("decimateToggle").checked,
         open_mode: document.getElementById("openToggle").checked,
         smooth_only: document.getElementById("smoothOnlyToggle").checked,
       };

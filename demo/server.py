@@ -32,12 +32,12 @@ os.makedirs(OUTPUTS_DIR, exist_ok=True)
 
 def find_binary(base_name: str) -> str:
     candidates = [
-        os.path.join(REPO_DIR, "build_local", f"{base_name}.exe"),
         os.path.join(REPO_DIR, "build", f"{base_name}.exe"),
         os.path.join(REPO_DIR, "build_cuda", f"{base_name}.exe"),
-        os.path.join(REPO_DIR, "build_local", base_name),
+        os.path.join(REPO_DIR, "build_local", f"{base_name}.exe"),
         os.path.join(REPO_DIR, "build", base_name),
         os.path.join(REPO_DIR, "build_cuda", base_name),
+        os.path.join(REPO_DIR, "build_local", base_name),
     ]
     for p in candidates:
         if os.path.isfile(p):
@@ -261,6 +261,8 @@ class DemoHandler(BaseHTTPRequestHandler):
             open_mode = bool(req.get("open_mode", False))
             open_mult = float(req.get("open_mult", 3.0))
             smooth_only = bool(req.get("smooth_only", False))
+            engine_mode = str(req.get("engine_mode", "sv_ver"))
+            decimate = bool(req.get("decimate", False))
             custom_name = req.get("custom_name")
             custom_b64 = req.get("custom_b64")
 
@@ -291,8 +293,16 @@ class DemoHandler(BaseHTTPRequestHandler):
             write_binary_ply(tmp_in, pts)
 
             cmd = [SOTA_BIN, "--ply", tmp_in, "--res", str(resolution), "--out", LAST_OBJ_PATH, "--skip-audit"]
-            if open_mode:
+            if engine_mode == "sv_ver":
+                cmd.append("--sv-ver")
+            elif engine_mode == "sv_ver_4x":
+                cmd.append("--sv-ver-4x")
+            elif engine_mode == "udf":
+                cmd.append("--udf")
+            elif open_mode:
                 cmd.extend(["--open", "--open-mult", f"{open_mult:.2f}"])
+            if decimate:
+                cmd.append("--decimate")
             if smooth_only:
                 cmd.extend(["--no-analytic-csg", "--no-cad-lock"])
 

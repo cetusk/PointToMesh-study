@@ -1,4 +1,4 @@
-name: Build WASM v36 and Compressed Paper PDF
+name: Build WASM v45 and Compressed Paper PDF
 
 on:
   workflow_dispatch:
@@ -14,12 +14,12 @@ jobs:
         with:
           version: latest
 
-      - name: Compile WebAssembly v36 (p2m_wasm.js + p2m_wasm.wasm)
+      - name: Compile WebAssembly v45 (p2m_wasm.js + p2m_wasm.wasm)
         run: |
           em++ --version
           bash wasm/build_wasm.sh web/wasm
 
-      - name: Node.js WASM v36 Smoke Test (Closed + MeshUDF + PolyFit-Lite + Viscous Auto + SV-VER)
+      - name: Node.js WASM v45 Smoke Test (Closed + MLS-UDF + PolyFit-Lite + Viscous + SV-VER++ + Open Disk)
         run: |
           node - <<'EOF'
           const fs = require('fs');
@@ -151,20 +151,34 @@ jobs:
             if (!rAuto.ok || rAuto.audit.si !== 0 || rAuto.audit.bnd_e !== 0 || rAuto.audit.nme !== 0 || rAuto.audit.chi !== 2) {
               throw new Error('WASM auto_run audit failed');
             }
-            // 6. Phase 39: 4-Pillar SV-VER (openMode=4 -> --sv-ver)
+            // 6. Phase 39-45: 4-Pillar SV-VER++ (openMode=4 -> --sv-ver)
             ok = M._p2m_wasm_reconstruct_v20(24, 4, 3.0, 0, 0, 2, 0, 0.0, 0);
             let rSv = JSON.parse(M.UTF8ToString(M._p2m_get_json_ptr()));
             console.log('WASM SV-VER:', rSv.audit, rSv.run.method);
             if (!ok || !rSv.ok || !rSv.run.sv_ver || rSv.audit.si !== 0 || rSv.audit.bnd_e !== 0 || rSv.audit.nme !== 0 || rSv.audit.chi !== 2) {
               throw new Error('WASM SV-VER smoke failed');
             }
-            console.log('WASM_V36_SMOKE_ALL_PASS');
+            // 7. Phase 45: Open Hemisphere MLS-UDF + Open FairOD (hole-free topological disk chi=1, NMV=0)
+            let bowl = [];
+            for (let i = 0; i < 4000; i++) {
+              const u = rng(), th = rng() * Math.PI * 2;
+              const s = Math.sqrt(Math.max(0, 1 - u * u));
+              bowl.push(`${(s*Math.cos(th)).toFixed(5)} ${(s*Math.sin(th)).toFixed(5)} ${u.toFixed(5)}`);
+            }
+            M.FS.writeFile('/in.xyz', Buffer.from(bowl.join('\n')));
+            ok = M._p2m_wasm_reconstruct_v20(24, 4, 3.0, 0, 0, 2, 0, 0.0, 0);
+            let rBowl = JSON.parse(M.UTF8ToString(M._p2m_get_json_ptr()));
+            console.log('WASM OPEN MLS-UDF:', rBowl.audit, rBowl.run.method);
+            if (!ok || !rBowl.ok || !rBowl.run.sv_zopen || rBowl.audit.si !== 0 || rBowl.audit.nme !== 0 || rBowl.audit.nmv !== 0 || rBowl.audit.chi !== 1) {
+              throw new Error('WASM Open MLS-UDF disk smoke failed');
+            }
+            console.log('WASM_V45_SMOKE_ALL_PASS');
           })();
           EOF
 
       - uses: actions/upload-artifact@v4
         with:
-          name: wasm-v36
+          name: wasm-v45
           path: |
             web/wasm/p2m_wasm.js
             web/wasm/p2m_wasm.wasm

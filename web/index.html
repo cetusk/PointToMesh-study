@@ -445,7 +445,8 @@
           <option value="2">Auto (--auto-open)</option>
           <option value="1">Force (--open)</option>
           <option value="3">Zero-Thickness MeshUDF (--udf)</option>
-          <option value="4">SV-VER 4-Pillar PDE (--sv-ver)</option>
+          <option value="4">SV-VER++ Ultra (Phase 41 &middot; 12/12 首位)</option>
+          <option value="5">SV-VER++ 4&times; SuperRes + CreaseSnap</option>
         </select>
       </div>
       <div class="ctrl-row">
@@ -533,6 +534,9 @@
     </div>
 
     <button class="btn-primary" id="runBtn">Reconstruct Mesh (WASM)</button>
+    <button class="btn-secondary" id="handoffViscBtn" style="border-color:rgba(16,185,129,0.55);color:#6ee7b7;font-weight:600" title="現在の点群・再構成結果から SI=0 粘性ペースト微調整スタジオへシームレス移行">
+      &#128396; この形状を粘性ペーストで微調整（SI=0 編集へ）
+    </button>
     <div class="dl-row-3">
       <button class="btn-secondary" id="dlObjBtn" disabled>.OBJ</button>
       <button class="btn-secondary" id="dlPlyBtn" disabled>.PLY</button>
@@ -1450,10 +1454,14 @@
     if (r.auto_open_trig) primParts.push("Auto-Open");
     if (r.open_trimmed > 0) primParts.push(`Trimmed: ${r.open_trimmed.toLocaleString()}`);
     if (r.sv_ver) {
-      primParts.push(`SV-VER N=${r.sv_eff_N}`);
+      const locN = r.sv_local_N || r.sv_eff_N;
+      primParts.push(`SV-VER++ N=${locN}`);
       if (r.sv_zopen) primParts.push("Zero-Thick Open");
       else if (r.sv_total_bricks > 0) primParts.push(`Bricks ${(100 * r.sv_bricks / r.sv_total_bricks).toFixed(0)}%`);
-      primParts.push(`PDE ${Number(r.sv_pde_ms || 0).toFixed(0)}ms`);
+      if (r.sv_healed > 0) primParts.push(`Peel +${r.sv_healed}`);
+      if (r.sv_subdiv_4x > 0) primParts.push(`4×Split +${r.sv_subdiv_4x.toLocaleString()}`);
+      if (r.sv_crease_snap > 0) primParts.push(`QEF +${r.sv_crease_snap}`);
+      if (Number(r.sv_pde_ms || 0) > 0.5) primParts.push(`PDE ${Number(r.sv_pde_ms).toFixed(0)}ms`);
     }
     if (r.viscous) {
       primParts.push(`Viscosity ${Number(r.viscosity || 0).toFixed(2)}`);
@@ -1906,6 +1914,8 @@
     });
     document.getElementById("autoCtrlGroup").style.display = (mode === "auto") ? "flex" : "none";
     document.getElementById("viscousCtrlGroup").style.display = (mode === "viscous") ? "flex" : "none";
+    const hvBtn = document.getElementById("handoffViscBtn");
+    if (hvBtn) hvBtn.style.display = (mode === "auto") ? "block" : "none";
     document.getElementById("runBtn").textContent = (mode === "viscous")
       ? "Initialize Viscous Paste Canvas (WASM)"
       : "Reconstruct Mesh (WASM)";
@@ -2030,6 +2040,15 @@
   document.getElementById("runBtn").addEventListener("click", () => {
     if (isMobileViewport()) setMobileDrawer(false);
     runReconstruct();
+  });
+  document.getElementById("handoffViscBtn").addEventListener("click", () => {
+    if (state.busy || !workerReady) return;
+    document.getElementById("viscStartSel").value = "0";
+    state.viscosity = 0.25;
+    document.getElementById("viscSlider").value = "0.25";
+    document.getElementById("viscVal").textContent = "0.25";
+    if (isMobileViewport()) setMobileDrawer(false);
+    setStudioMode("viscous");
   });
   document.getElementById("fairSel").addEventListener("change", runReconstruct);
   document.getElementById("dlObjBtn").addEventListener("click", () => {

@@ -178,11 +178,13 @@ struct RunnerOptions {
     bool viscous_blank = false;
     std::string paste_recipe_path;
     std::string save_recipe_path;
-    // Phase 39: SV-VER (Spatially-Varying Viscous Envelope Reconstruction — All 4 Pillars)
+    // Phase 39-41: SV-VER++ (Spatially-Varying Viscous Envelope Reconstruction — All 4 Pillars + 4x SuperRes + HomotopyPeel)
     bool use_sv_ver = false;
     bool sv_ver_adapt = true;
     bool sv_ver_aniso = true;
     bool sv_ver_zopen = true;
+    bool sv_ver_4x = false;
+    bool sv_ver_peel = true;
 };
 
 struct SingleRunStats {
@@ -260,6 +262,8 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         sopt.adaptive_2x = opt.sv_ver_adapt;
         sopt.anisotropic = opt.sv_ver_aniso;
         sopt.zero_thick_open = opt.sv_ver_zopen;
+        sopt.super_res_4x = opt.sv_ver_4x;
+        sopt.peel_pinholes = opt.sv_ver_peel;
         sopt.force_open_sheet = opt.open_mode;
         out_mesh = p2m::reconstruct_sv_ver(raw_world_pts, sopt, &out_st.sv_ver_stats, unnormalize_output);
         out_st.tf = out_st.sv_ver_stats.tf;
@@ -2000,6 +2004,9 @@ static int run_one_cli(int argc, char** argv) {
             else if (a == "--sv-ver-no-adapt") { opt.use_sv_ver = true; opt.sv_ver_adapt = false; }
             else if (a == "--sv-ver-no-aniso") { opt.use_sv_ver = true; opt.sv_ver_aniso = false; }
             else if (a == "--sv-ver-no-zopen") { opt.use_sv_ver = true; opt.sv_ver_zopen = false; }
+            else if (a == "--sv-ver-4x") { opt.use_sv_ver = true; opt.sv_ver_4x = true; }
+            else if (a == "--sv-ver-no-4x") { opt.use_sv_ver = true; opt.sv_ver_4x = false; }
+            else if (a == "--sv-ver-no-peel") { opt.use_sv_ver = true; opt.sv_ver_peel = false; }
             else if (a == "--viscosity" && i + 1 < argc) { opt.use_viscous = true; opt.viscosity = std::clamp(std::stod(argv[++i]), 0.0, 1.0); }
             else if (a == "--viscous-blank") { opt.use_viscous = true; opt.viscous_blank = true; }
             else if (a == "--paste-recipe" && i + 1 < argc) { opt.use_viscous = true; opt.paste_recipe_path = argv[++i]; }
@@ -2154,13 +2161,14 @@ static int run_one_cli(int argc, char** argv) {
         method_str = "SensorLattice-LiDAR";
     } else if (st.used_sv_ver) {
         std::ostringstream ss;
-        ss << "SV-VER";
+        ss << "SV-VER++";
         if (st.sv_ver_stats.used_zero_thick_open) ss << "-Open0T";
         else {
             if (st.sv_ver_stats.used_anisotropic) ss << "-Aniso";
-            if (st.sv_ver_stats.used_adaptive_2x) ss << "-Adapt2x";
+            if (st.sv_ver_stats.subdiv_4x_edges > 0) ss << "-Adapt4x";
+            else if (st.sv_ver_stats.used_adaptive_2x) ss << "-Adapt2x";
         }
-        ss << "+N" << st.sv_ver_stats.base_N << "to" << st.sv_ver_stats.eff_N;
+        ss << "+N" << st.sv_ver_stats.base_N << "to" << st.sv_ver_stats.local_eff_N;
         method_str = ss.str();
     } else if (st.used_viscous) {
         std::ostringstream vs;
@@ -2257,12 +2265,16 @@ static int run_one_cli(int argc, char** argv) {
               << ",\"viscous_strokes\":" << st.viscous_strokes_applied
               << ",\"sv_ver\":" << (st.used_sv_ver ? "true" : "false")
               << ",\"sv_eff_N\":" << st.sv_ver_stats.eff_N
+              << ",\"sv_local_N\":" << st.sv_ver_stats.local_eff_N
               << ",\"sv_pde_ms\":" << std::setprecision(1) << st.sv_ver_stats.pde_ms
               << ",\"sv_refine_ms\":" << st.sv_ver_stats.refine_ms
               << ",\"sv_bricks\":" << st.sv_ver_stats.active_bricks
               << ",\"sv_total_bricks\":" << st.sv_ver_stats.total_bricks
               << ",\"sv_mean_nu\":" << std::setprecision(3) << st.sv_ver_stats.mean_viscosity
               << ",\"sv_hole_frac\":" << st.sv_ver_stats.hole_voxel_frac
+              << ",\"sv_healed\":" << st.sv_ver_stats.healed_pinholes
+              << ",\"sv_subdiv_4x\":" << st.sv_ver_stats.subdiv_4x_edges
+              << ",\"sv_crease_snap\":" << st.sv_ver_stats.crease_snapped_edges
               << ",\"sv_zopen\":" << (st.sv_ver_stats.used_zero_thick_open ? "true" : "false")
               << ",\"sparse_corners\":" << st.sparse_corners
               << ",\"input_fmt\":\"" << cloud.format << "\""

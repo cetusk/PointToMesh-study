@@ -212,37 +212,66 @@ struct HPointHash {
     }
 };
 
-// Exact 3-plane intersection using Cramer's rule in exact 128-bit arithmetic.
-// Returns std::nullopt iff the 3 plane normals are linearly dependent (det == 0).
+// Exact 3-plane intersection using Cramer's rule in overflow-free 320-bit FixedInt<5> arithmetic.
+// Returns std::nullopt iff the 3 plane normals are linearly dependent (det == 0) or unrepresentable in i128.
 inline std::optional<HPointD> intersect3(const PlaneD& p1, const PlaneD& p2, const PlaneD& p3) noexcept {
-    // 2x2 minors of rows 2 & 3 (normals):
-    const i128 m_yz = static_cast<i128>(p2.b) * p3.c - static_cast<i128>(p2.c) * p3.b;
-    const i128 m_zx = static_cast<i128>(p2.c) * p3.a - static_cast<i128>(p2.a) * p3.c;
-    const i128 m_xy = static_cast<i128>(p2.a) * p3.b - static_cast<i128>(p2.b) * p3.a;
+    auto mul64 = [](int64_t a, int64_t b) noexcept -> FixedInt<3> {
+        return FixedInt<3>(static_cast<i128>(a) * static_cast<i128>(b));
+    };
+    auto det2 = [&](int64_t a, int64_t b, int64_t c, int64_t d) noexcept -> FixedInt<3> {
+        return mul64(a, d) - mul64(b, c);
+    };
+    auto mul_c = [](int64_t a, const FixedInt<3>& m) noexcept -> FixedInt<5> {
+        return mul_exact(FixedInt<2>(static_cast<i128>(a)), m);
+    };
+    auto mul_c128 = [](i128 a, const FixedInt<3>& m) noexcept -> FixedInt<5> {
+        return mul_exact(FixedInt<2>(a), m);
+    };
+    auto det2_d = [&](int64_t a, i128 b, int64_t c, i128 d) noexcept -> FixedInt<3> {
+        const FixedInt<4> p = mul128_exact(static_cast<i128>(a), d)
+                            - mul128_exact(b, static_cast<i128>(c));
+        FixedInt<3> r;
+        r.limbs[0] = p.limbs[0];
+        r.limbs[1] = p.limbs[1];
+        r.limbs[2] = p.limbs[2];
+        return r;
+    };
 
-    const i128 w = static_cast<i128>(p1.a) * m_yz
-                 + static_cast<i128>(p1.b) * m_zx
-                 + static_cast<i128>(p1.c) * m_xy;
-    if (w == 0) return std::nullopt;
+    // 2x2 minors of rows 2 & 3 (normals), exact in 192-bit FixedInt<3> (max <= 2^127)
+    const FixedInt<3> m_yz = det2(p2.b, p2.c, p3.b, p3.c);
+    const FixedInt<3> m_zx = det2(p2.c, p2.a, p3.c, p3.a);
+    const FixedInt<3> m_xy = det2(p2.a, p2.b, p3.a, p3.b);
 
-    // Solve A * x = -d => x_i = det(A with col i replaced by -d) / w
+    // 3x3 determinant in 320-bit FixedInt<5> (max <= 6 * 2^189 < 2^192 << 2^319: provably overflow-free!)
+    const FixedInt<5> w5 = mul_c(p1.a, m_yz) + mul_c(p1.b, m_zx) + mul_c(p1.c, m_xy);
+    if (w5.is_zero()) return std::nullopt;
+
     const i128 d1 = -static_cast<i128>(p1.d);
     const i128 d2 = -static_cast<i128>(p2.d);
     const i128 d3 = -static_cast<i128>(p3.d);
 
-    const i128 x = d1 * m_yz
-                 + static_cast<i128>(p1.b) * (static_cast<i128>(p2.c) * d3 - d2 * p3.c)
-                 + static_cast<i128>(p1.c) * (d2 * p3.b - static_cast<i128>(p2.b) * d3);
+    const FixedInt<5> x5 = mul_c128(d1, m_yz)
+                         + mul_c(p1.b, det2_d(p2.c, d2, p3.c, d3))
+                         + mul_c(p1.c, det2_d(p3.b, d3, p2.b, d2));
+    const FixedInt<5> y5 = mul_c(p1.a, det2_d(p3.c, d3, p2.c, d2))
+                         + mul_c128(d1, m_zx)
+                         + mul_c(p1.c, det2_d(p2.a, d2, p3.a, d3));
+    const FixedInt<5> z5 = mul_c(p1.a, det2_d(p2.b, d2, p3.b, d3))
+                         + mul_c(p1.b, det2_d(p3.a, d3, p2.a, d2))
+                         + mul_c128(d1, m_xy);
 
-    const i128 y = static_cast<i128>(p1.a) * (d2 * p3.c - static_cast<i128>(p2.c) * d3)
-                 + d1 * m_zx
-                 + static_cast<i128>(p1.c) * (static_cast<i128>(p2.a) * d3 - d2 * p3.a);
+    auto fits_i128 = [](const FixedInt<5>& v) noexcept -> bool {
+        const uint64_t sign_ext = ((v.limbs[1] >> 63) != 0) ? ~uint64_t{0} : uint64_t{0};
+        return v.limbs[2] == sign_ext && v.limbs[3] == sign_ext && v.limbs[4] == sign_ext;
+    };
+    if (!fits_i128(x5) || !fits_i128(y5) || !fits_i128(z5) || !fits_i128(w5)) {
+        return std::nullopt;
+    }
+    auto to_i128 = [](const FixedInt<5>& v) noexcept -> i128 {
+        return static_cast<i128>((static_cast<u128>(v.limbs[1]) << 64) | static_cast<u128>(v.limbs[0]));
+    };
 
-    const i128 z = static_cast<i128>(p1.a) * (static_cast<i128>(p2.b) * d3 - d2 * p3.b)
-                 + static_cast<i128>(p1.b) * (d2 * p3.a - static_cast<i128>(p2.a) * d3)
-                 + d1 * m_xy;
-
-    HPointD hp{x, y, z, w};
+    HPointD hp{to_i128(x5), to_i128(y5), to_i128(z5), to_i128(w5)};
     hp.canonicalize();
     return hp;
 }
@@ -289,10 +318,10 @@ inline int orient3d_exact(const HPointD& a, const HPointD& b,
     const FixedInt<8> cy = mul_exact(u[2], v[0]) - mul_exact(u[0], v[2]);
     const FixedInt<8> cz = mul_exact(u[0], v[1]) - mul_exact(u[1], v[0]);
 
-    // Dot (u x v) . t in FixedInt<12> (768-bit exact)
-    const FixedInt<12> det = mul_exact(cx, t[0])
-                           + mul_exact(cy, t[1])
-                           + mul_exact(cz, t[2]);
+    // Dot (u x v) . t in FixedInt<13> (832-bit exact: max 3 * 2^766 < 2^768 << 2^831, provably overflow-free!)
+    const FixedInt<13> det = mul_exact(cx, t[0]).widen<13>()
+                           + mul_exact(cy, t[1]).widen<13>()
+                           + mul_exact(cz, t[2]).widen<13>();
     int s = det.sign();
     // Positive scale factor wa^3 * wb * wc * wd: since canonical w > 0, sign is preserved!
     int wsign = 1;

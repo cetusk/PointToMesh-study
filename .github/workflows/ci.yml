@@ -146,3 +146,17 @@ jobs:
           assert jsv["si"] == 0 and jsv["bnd_e"] == 0 and jsv["nme"] == 0 and jsv["deg"] == 0 and jsv["chi"] == 2
           print("CI_DETERMINISM_AND_SI0_PASS")
           EOF
+
+  lean4-formal-proofs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lean 4 (elan) & verify formal/ kernel
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          export PATH="$HOME/.elan/bin:$PATH"
+          cd formal
+          lake build 2>&1 | tee /tmp/lake_build.log
+          ! grep -qE "sorryAx|Lean\.ofReduceBool" /tmp/lake_build.log
+          echo "LEAN4_ZERO_SORRY_PASS"

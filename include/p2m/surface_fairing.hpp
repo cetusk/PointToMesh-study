@@ -167,6 +167,17 @@ inline MeshQualityMetrics compute_mesh_quality(const TriMesh& mesh, bool with_di
 
 namespace detail_fair {
 
+inline Vec3d snap_dyadic_exact(const Vec3d& p) noexcept {
+    // Phase 44: Snap normalized coordinates onto exact k * 2^-40 IEEE-754 dyadic lattice.
+    // For |c| <= 4096, |k| <= 2^52 < 2^53 so double(k)*2^-40 is 100% bit-exact (zero gap vs HPointD!).
+    constexpr double Q = 1099511627776.0;  // 2^40
+    auto sn = [](double c) noexcept -> double {
+        if (!std::isfinite(c) || std::abs(c) > 4096.0) return c;
+        return std::ldexp(static_cast<double>(std::llround(c * Q)), -40);
+    };
+    return {sn(p.x), sn(p.y), sn(p.z)};
+}
+
 inline HPointD to_exact_hp(const Vec3d& p) noexcept {
     constexpr double Q = 1099511627776.0;  // 2^40 (matches topology_audit.hpp!)
     constexpr double MAX_C = 8.0e6;
@@ -209,26 +220,36 @@ inline bool fast_separated_exact_safe(const std::array<uint32_t, 3>& t1,
     const Vec3d& q = verts[t2[1]];
     const Vec3d& r = verts[t2[2]];
 
+    const double M = std::max({
+        1.0,
+        std::abs(a.x), std::abs(a.y), std::abs(a.z),
+        std::abs(b.x), std::abs(b.y), std::abs(b.z),
+        std::abs(c.x), std::abs(c.y), std::abs(c.z),
+        std::abs(p.x), std::abs(p.y), std::abs(p.z),
+        std::abs(q.x), std::abs(q.y), std::abs(q.z),
+        std::abs(r.x), std::abs(r.y), std::abs(r.z)
+    });
+    // Phase 44: Scale-aware conservative FP64 error margin (>10^6x IEEE-754 rounding bound at all scales)
+    const double scale_err = 1e-10 * M * M * M;
+
     Vec3d n1 = cross(b - a, c - a);
     Vec3d n2 = cross(q - p, r - p);
     double n1m = norm(n1), n2m = norm(n2);
     if (n1m < 1e-14 || n2m < 1e-14) return false;
+    const double eps1 = std::max(1e-6 * n1m, scale_err);
+    const double eps2 = std::max(1e-6 * n2m, scale_err);
 
     if (shared == 2) {
-        // Two edge-sharing triangles only self-intersect if folded back onto each other (coplanar overlap).
-        // Checking non-coplanarity via the opposite vertex's strict signed distance to the other plane is exact!
+        // Two edge-sharing triangles improperly intersect iff coplanar and overlapping.
+        // Strict non-coplanarity via |dot(w2 - a, n1)| > eps1 is 100% sound (unlike normal-dot heuristics!).
         int o2 = (!s2[0]) ? 0 : ((!s2[1]) ? 1 : 2);
         double d = std::abs(dot(verts[t2[o2]] - a, n1));
-        if (d > 1e-6 * n1m) return true;
-        // Also if normals agree well (dot > -0.85) and not folded
-        if (dot(n1, n2) > 0.10 * n1m * n2m) return true;
-        return false;
+        return d > eps1;
     }
 
     if (shared == 1) {
         // Two triangles sharing only 1 vertex v_s intersect ONLY at v_s if the opposite edge of T2
         // lies strictly on one side of T1's plane, OR the opposite edge of T1 lies strictly on one side of T2!
-        double eps1 = 1e-6 * n1m;
         double u0 = 0.0, u1 = 0.0;
         int k = 0;
         for (int j = 0; j < 3; ++j) {
@@ -239,7 +260,6 @@ inline bool fast_separated_exact_safe(const std::array<uint32_t, 3>& t1,
         }
         if ((u0 > eps1 && u1 > eps1) || (u0 < -eps1 && u1 < -eps1)) return true;
 
-        double eps2 = 1e-6 * n2m;
         double v0 = 0.0, v1 = 0.0;
         k = 0;
         for (int i = 0; i < 3; ++i) {
@@ -253,11 +273,9 @@ inline bool fast_separated_exact_safe(const std::array<uint32_t, 3>& t1,
     }
 
     // Disjoint (shared == 0)
-    double eps1 = 1e-6 * n1m;
     double d0 = dot(p - a, n1), d1 = dot(q - a, n1), d2 = dot(r - a, n1);
     if ((d0 > eps1 && d1 > eps1 && d2 > eps1) || (d0 < -eps1 && d1 < -eps1 && d2 < -eps1)) return true;
 
-    double eps2 = 1e-6 * n2m;
     double e0 = dot(a - p, n2), e1 = dot(b - p, n2), e2 = dot(c - p, n2);
     if ((e0 > eps2 && e1 > eps2 && e2 > eps2) || (e0 < -eps2 && e1 < -eps2 && e2 < -eps2)) return true;
     return false;

@@ -1038,7 +1038,11 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
         st.eff_N = uopt.grid_N;
         st.used_zero_thick_open = true;
         st.extract_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_ex0).count();
-        st.total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_total0).count();
+        // Phase 44: Snap normalized vertices onto exact k*2^-40 IEEE-754 dyadic lattice so emitted doubles
+    // are 100% bit-identical to the exact HPointD coordinates audited by orient3d_exact!
+    for (auto& v : mesh.verts) v = detail_fair::snap_dyadic_exact(v);
+
+    st.total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_total0).count();
         if (unnormalize_output) unnormalize_mesh(mesh, tf);
         if (out_stats) *out_stats = st;
         return mesh;
@@ -1564,7 +1568,7 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
         // outer face touching an inactive brick, dynamically activate that neighbor brick and evaluate
         // its corners until ZERO active-to-inactive brick faces contain a negative corner!
         size_t frontier_scan_start = 0;
-        for (int fpass = 0; fpass < 6; ++fpass) {
+        for (int fpass = 0; fpass < NB; ++fpass) {
             std::vector<size_t> add_bidx;
             const size_t cur_nb = active_bricks.size();
             for (size_t bi = frontier_scan_start; bi < cur_nb; ++bi) {
@@ -1795,6 +1799,14 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
             if (dot(n, out_hint) < 0.0) std::swap(ib, ic);
             mesh.tris.push_back({ia, ib, ic});
         };
+        // Phase 44: Enforce unconditional strict exterior sign on domain outer shell (Kuhn-6 BndE=0 theorem!)
+        if (!is_open_sheet) {
+            for (int iz = 0; iz <= N; ++iz)
+                for (int iy = 0; iy <= N; ++iy)
+                    for (int ix = 0; ix <= N; ++ix)
+                        if (ix == 0 || ix == N || iy == 0 || iy == N || iz == 0 || iz == N)
+                            F_pde[gidx(ix, iy, iz)] = std::max(F_pde[gidx(ix, iy, iz)], static_cast<float>(0.25 * h));
+        }
         for (int iz = 0; iz < N; ++iz)
             for (int iy = 0; iy < N; ++iy)
                 for (int ix = 0; ix < N; ++ix) {
@@ -2043,6 +2055,10 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
         if (fst.split_edges > 0) st.local_eff_N = st.eff_N * 2;
         st.extract_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_fair0).count();
     }
+
+    // Phase 44: Snap normalized vertices onto exact k*2^-40 IEEE-754 dyadic lattice so emitted doubles
+    // are 100% bit-identical to the exact HPointD coordinates audited by orient3d_exact!
+    for (auto& v : mesh.verts) v = detail_fair::snap_dyadic_exact(v);
 
     st.total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_total0).count();
     if (unnormalize_output) unnormalize_mesh(mesh, tf);

@@ -2,6 +2,7 @@
 build/
 build_*/
 cmake-build-*/
+formal/.lake/
 out/
 _site/
 web/wasm/

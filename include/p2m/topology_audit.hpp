@@ -62,12 +62,24 @@ inline int orient2d_proj_exact(const HPointD& a, const HPointD& b,
 }
 
 inline int dominant_normal_axis(const HPointD& a, const HPointD& b, const HPointD& c) noexcept {
-    Vec3d u = b.to_double() - a.to_double();
-    Vec3d v = c.to_double() - a.to_double();
-    Vec3d n = cross(u, v);
-    double ax = std::abs(n.x), ay = std::abs(n.y), az = std::abs(n.z);
-    if (ax >= ay && ax >= az) return 0;
-    if (ay >= az) return 1;
+    // Phase 44: 100% exact FixedInt<8> cross-product axis selection (zero FP64 underflow risk!)
+    auto diff = [](const HPointD& p, const HPointD& q) noexcept -> std::array<FixedInt<4>, 3> {
+        return {
+            mul128_exact(p.x, q.w) - mul128_exact(q.x, p.w),
+            mul128_exact(p.y, q.w) - mul128_exact(q.y, p.w),
+            mul128_exact(p.z, q.w) - mul128_exact(q.z, p.w)
+        };
+    };
+    const auto u = diff(b, a);
+    const auto v = diff(c, a);
+    const FixedInt<8> cx = mul_exact(u[1], v[2]) - mul_exact(u[2], v[1]);
+    const FixedInt<8> cy = mul_exact(u[2], v[0]) - mul_exact(u[0], v[2]);
+    const FixedInt<8> cz = mul_exact(u[0], v[1]) - mul_exact(u[1], v[0]);
+    const FixedInt<8> ax = cx.is_neg() ? -cx : cx;
+    const FixedInt<8> ay = cy.is_neg() ? -cy : cy;
+    const FixedInt<8> az = cz.is_neg() ? -cz : cz;
+    if (!(ax < ay) && !(ax < az)) return 0;
+    if (!(ay < az)) return 1;
     return 2;
 }
 
@@ -272,16 +284,28 @@ inline TopologyAuditResult audit_mesh_exact(const TriMesh& mesh) {
     res.num_tris = mesh.tris.size();
     if (res.num_tris == 0) return res;
 
-    // Build exact HPointD array (either native exact vertices or safe clamped 40-bit quantized doubles)
+    // Build exact HPointD array (native exact vertices OR scale-adaptive overflow-free dyadic integers!)
+    // Phase 44: Eliminates hard 8e6 clamping & preserves bit-exact 2^40 dyadic grid for |coord| <= 4096.
+    double max_abs_coord = 0.0;
+    for (const auto& v : mesh.verts) {
+        if (std::isfinite(v.x)) max_abs_coord = std::max(max_abs_coord, std::abs(v.x));
+        if (std::isfinite(v.y)) max_abs_coord = std::max(max_abs_coord, std::abs(v.y));
+        if (std::isfinite(v.z)) max_abs_coord = std::max(max_abs_coord, std::abs(v.z));
+    }
     std::vector<HPointD> exact_v(mesh.verts.size());
     if (mesh.has_exact && mesh.exact_verts.size() == mesh.verts.size()) {
         exact_v = mesh.exact_verts;
     } else {
-        constexpr double Q = 1099511627776.0;  // 2^40
-        constexpr double MAX_COORD = 8.0e6;    // safely below 2^63 / 2^40 (~8.39e6)
+        int q_exp = 40;
+        if (max_abs_coord > 4096.0) {
+            int e_hi = 0;
+            std::frexp(max_abs_coord, &e_hi);
+            q_exp = std::max(0, 52 - e_hi);
+        }
+        const double Q = std::ldexp(1.0, q_exp);
         auto qcoord = [&](double c) noexcept -> i128 {
             if (!std::isfinite(c)) return 0;
-            return static_cast<i128>(std::llround(std::clamp(c, -MAX_COORD, MAX_COORD) * Q));
+            return static_cast<i128>(std::llround(c * Q));
         };
         for (size_t i = 0; i < mesh.verts.size(); ++i) {
             exact_v[i] = HPointD{qcoord(mesh.verts[i].x), qcoord(mesh.verts[i].y), qcoord(mesh.verts[i].z), 1};
@@ -419,7 +443,7 @@ inline TopologyAuditResult audit_mesh_exact(const TriMesh& mesh) {
         const Vec3d& a = mesh.verts[t[0]];
         const Vec3d& b = mesh.verts[t[1]];
         const Vec3d& c = mesh.verts[t[2]];
-        constexpr double eps = 1e-9;
+        const double eps = std::max(1e-9, max_abs_coord * 1e-11);
         tbox[i] = {
             std::min({a.x, b.x, c.x}) - eps, std::min({a.y, b.y, c.y}) - eps, std::min({a.z, b.z, c.z}) - eps,
             std::max({a.x, b.x, c.x}) + eps, std::max({a.y, b.y, c.y}) + eps, std::max({a.z, b.z, c.z}) + eps

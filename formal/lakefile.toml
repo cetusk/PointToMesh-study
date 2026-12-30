@@ -1,0 +1,6 @@
+name = "p2m_formal"
+version = "0.44.0"
+defaultTargets = ["P2M"]
+
+[[lean_lib]]
+name = "P2M"

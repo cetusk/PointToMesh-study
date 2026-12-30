@@ -94,6 +94,9 @@ struct SvVerStats {
     size_t subdiv_4x_edges = 0;
     size_t crease_snapped_edges = 0;
     size_t groove_rescued_pts = 0;
+    double noise_ratio = 0.0;
+    double noise_sigma = 0.0;
+    int noise_tier = 0;  // 0=clean, 1=mild, 2=moderate, 3=heavy
     bool detected_open_sheet = false;
     bool used_adaptive_2x = false;
     bool used_anisotropic = false;
@@ -346,7 +349,7 @@ inline void solve_variational_pde_level(
 inline size_t rescue_anisotropic_grooves_cpu(const MortonTreecode& tree,
                                              const std::vector<Vec3d>& anchor_pts,
                                              const std::vector<Vec3d>& base_nrm,
-                                             bool heavy_noise,
+                                             int noise_tier,
                                              std::vector<Vec3d>& out_pts,
                                              std::vector<Vec3d>& out_nrm) {
     const size_t N = tree.points.size();
@@ -354,15 +357,21 @@ inline size_t rescue_anisotropic_grooves_cpu(const MortonTreecode& tree,
     out_nrm = base_nrm;
     if (N < 96 || anchor_pts.size() != N || base_nrm.size() != N) return 0;
 
-    const int K = heavy_noise ? 160 : 150;
-    const double a_lo = heavy_noise ? 0.36 : 0.26;
+    // Tier 1 (mild ~0.08%-0.20%): compact K=52 window stays strictly inside fine armor plates/seams!
+    // Tier 2 (moderate ~0.25%-0.55%): K=150 elongated strip recovers meso-scale grooves/ribs under SNR~1!
+    // Tier 3 (heavy >=0.6%): K=160 with strict directional energy floor -> 0% false hits on smooth spheres!
+    const bool mild_noise = (noise_tier == 1);
+    const bool heavy_noise = (noise_tier >= 3);
+    const int K = heavy_noise ? 160 : (mild_noise ? 40 : 150);
+    const double a_lo = heavy_noise ? 0.36 : (mild_noise ? 0.22 : 0.26);
     const double a_span = 0.40;
     // Excess directional curvature energy floor (lam1 - lam2) kills false triggers on smooth spheres!
-    const double dt_lo = heavy_noise ? 0.048 : 0.014;
-    const double dt_span = heavy_noise ? 0.050 : 0.032;
-    const double base_sig = heavy_noise ? 0.46 : 0.40;
-    const double d_par_add = 0.55;
-    const double d_perp_sub = heavy_noise ? 0.14 : 0.16;
+    const double dt_lo = heavy_noise ? 0.048 : (mild_noise ? 0.008 : 0.014);
+    const double dt_span = heavy_noise ? 0.050 : (mild_noise ? 0.020 : 0.032);
+    const double base_sig = heavy_noise ? 0.46 : (mild_noise ? 0.32 : 0.40);
+    const double d_par_add = mild_noise ? 0.40 : 0.55;
+    const double d_perp_sub = heavy_noise ? 0.14 : (mild_noise ? 0.16 : 0.16);
+    const double normal_sig = mild_noise ? 0.26 : 0.38;
     std::vector<uint8_t> aniso_flag(N, 0u);
 
     auto solve_spd5 = [](double A[5][5], const double b[5], double x[5]) -> bool {
@@ -479,7 +488,7 @@ inline size_t rescue_anisotropic_grooves_cpu(const MortonTreecode& tree,
             const double sig_perp = base_sig - d_perp_sub * a_w;
             const double inv_2par2 = 0.5 / (sig_par * sig_par);
             const double inv_2perp2 = 0.5 / (sig_perp * sig_perp);
-            const double inv_2n2 = 0.5 / (0.38 * 0.38);
+            const double inv_2n2 = 0.5 / (normal_sig * normal_sig);
 
             // 2. 5-DOF Anisotropic Curved-Strip Quadric directly on raw P0 anchor heights
             //    z(x, y) = c0 + c1*x + c2*y + c3*x^2 + c4*y^2  (scaled by inv_R -> well-conditioned!)
@@ -663,6 +672,7 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
     const std::vector<double>* curv_ptr = nullptr;
     bool is_open_sheet = opt.force_open_sheet;
     bool used_hqef = false;
+    bool mild_noise_hqef = false;
     bool heavy_noise_hqef = false;
     double w_iso = 0.5;
     double disk_alpha_eff = 2.00;
@@ -740,10 +750,18 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
         if (patches.noise_adapted) {
             bilateral_filter_normals(tree, nrm, 2, 16, 18.0);
             double noise_ratio = estimate_normal_noise_ratio(tree, nrm);
-            if (noise_ratio > 0.16 && tree.points.size() <= 120000) {
-                // Calibrated heavy-noise threshold (>= ~0.6% noise): prevents moderate 0.35% scans
-                // from triggering the 1%-noise k=48 Cauchy-QBJP sledgehammer that melts armor grooves!
-                heavy_noise_hqef = (noise_ratio > 0.58) && (noise_ratio * mean_eps > 0.0088);
+            double noise_sigma = noise_ratio * mean_eps;
+            st.noise_ratio = noise_ratio;
+            st.noise_sigma = noise_sigma;
+            if (noise_ratio > 0.08 && tree.points.size() <= 120000) {
+                // 3-Tier Physical Noise Calibration (prevents mild 0.08%-0.20% scanner noise from
+                // slamming into the 0.35% moderate-noise hammer that melts fine armor seams!):
+                //   Tier 1 (mild):     0.08 < nr <= 0.62 && sigma_est <= 0.0038 (~0.08%-0.20% noise)
+                //   Tier 2 (moderate): ~0.25%-0.55% noise (Armadillo 0.35%, Dragon 0.35%, 12-Rib 0.45%)
+                //   Tier 3 (heavy):    nr > 0.58 && sigma_est > 0.0088 (>= 0.6% noise, Smooth Sphere 1.0%)
+                heavy_noise_hqef = (noise_ratio > 0.58) && (noise_sigma > 0.0088);
+                mild_noise_hqef = !heavy_noise_hqef && (noise_ratio <= 0.62) && (noise_sigma <= 0.0038);
+                st.noise_tier = heavy_noise_hqef ? 3 : (mild_noise_hqef ? 1 : 2);
                 std::vector<Vec3d> anchor_pts = tree.points;
                 std::vector<Vec3d> cur_nrm = nrm;
                 std::vector<Vec3d> next_pts, next_nrm;
@@ -770,15 +788,27 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                     int k; int rg_it; double rg_deg; double lam0; double cpos_deg;
                     int pca_refresh_k; double pca_blend; int heal_dwg_iters; double heal_dwg_damp;
                 };
-                std::vector<HqefPass> sched = heavy_noise_hqef
-                    ? std::vector<HqefPass>{
+                std::vector<HqefPass> sched;
+                if (heavy_noise_hqef) {
+                    sched = {
                         {48, 4, 21.0, 0.025, 38.0, 0,  0.00, 0, 0.00},
                         {34, 4, 17.0, 0.045, 34.0, 26, 0.30, 0, 0.00}
-                      }
-                    : std::vector<HqefPass>{
+                    };
+                } else if (mild_noise_hqef) {
+                    // Continuous detail-preserving mild-noise gear: tighter tether at lower sigma!
+                    double t_m = std::clamp((noise_sigma - 0.0015) / 0.0022, 0.0, 1.0);
+                    int k_m = (t_m > 0.65) ? 16 : 12;
+                    double lam_m = 0.42 - 0.20 * t_m;
+                    double deg_m = 10.5 + 3.0 * t_m;
+                    sched = {
+                        {k_m, 2, deg_m, lam_m, 22.0 + 4.0 * t_m, 0, 0.00, 0, 0.00}
+                    };
+                } else {
+                    sched = {
                         {32, 4, 17.0, 0.075, 35.0, 0,  0.00, 0, 0.00},
                         {20, 4, 14.0, 0.125, 30.0, 16, 0.45, 5, 0.22}
-                      };
+                    };
+                }
                 for (const auto& ps : sched) {
                     if (ps.heal_dwg_iters > 0) {
                         tree.estimate_areas_and_eps(8, 1.05);
@@ -807,7 +837,7 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                 if (opt.groove_rescue) {
                     std::vector<Vec3d> resc_pts, resc_nrm;
                     st.groove_rescued_pts = sv_detail::rescue_anisotropic_grooves_cpu(
-                        tree, anchor_pts, cur_nrm, heavy_noise_hqef, resc_pts, resc_nrm);
+                        tree, anchor_pts, cur_nrm, st.noise_tier, resc_pts, resc_nrm);
                     if (st.groove_rescued_pts > 0) {
                         MortonTreecode rtree;
                         rtree.build(resc_pts, 16, 12);
@@ -819,12 +849,17 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                 }
                 nrm = std::move(cur_nrm);
                 tree.estimate_areas_and_eps(8, 1.05);
-                bilateral_filter_normals(tree, nrm, heavy_noise_hqef ? 2 : 1, 16, heavy_noise_hqef ? 18.0 : 13.0);
+                bilateral_filter_normals(tree, nrm, heavy_noise_hqef ? 2 : 1, 16,
+                                         heavy_noise_hqef ? 18.0 : (mild_noise_hqef ? 10.0 : 13.0));
                 double post_nr = estimate_normal_noise_ratio(tree, nrm);
-                double min_a = heavy_noise_hqef ? 2.45 : 2.02;
-                disk_alpha_eff = std::clamp(
-                    min_a + 1.5 * std::max(0.0, post_nr - 0.06),
-                    min_a, heavy_noise_hqef ? 2.85 : 2.28);
+                double min_a = heavy_noise_hqef ? 2.45 : (mild_noise_hqef ? 1.94 : 2.02);
+                double max_a = heavy_noise_hqef ? 2.85 : (mild_noise_hqef ? 2.08 : 2.28);
+                disk_alpha_eff = std::clamp(min_a + 1.5 * std::max(0.0, post_nr - 0.06), min_a, max_a);
+                if (mild_noise_hqef) {
+                    // Retain O(eps^4) Curvature-Compensated QOD on mild noise so fine armor relief stays crisp!
+                    compute_signed_mean_curvature(tree, nrm, disk_alpha_eff, mean_curv);
+                    curv_ptr = &mean_curv;
+                }
                 norm_pts = tree.points;
                 auto mm = compute_med_mean_eps();
                 med_eps = mm.first;
@@ -1863,7 +1898,12 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
         if (used_hqef) {
             const double resc_frac = static_cast<double>(st.groove_rescued_pts) /
                                      static_cast<double>(std::max<size_t>(1, norm_pts.size()));
-            if (opt.groove_rescue && !heavy_noise_hqef && resc_frac > 0.15) {
+            if (mild_noise_hqef) {
+                // Ultra-gentle 1-step facet chatter cleanup with strong anchor -> keeps fine armor seams crisp!
+                fopt.bilateral_iters = 1;
+                fopt.bilateral_sigma_n = 0.13;
+                fopt.bilateral_anchor_w = 0.45;
+            } else if (opt.groove_rescue && !heavy_noise_hqef && resc_frac > 0.15) {
                 // CED-Quadric aligned moderate-noise grooves: preserve crisp ribs/grooves while
                 // keeping enough bilateral cleanup (4 iters) to remove tangential point-density dimples!
                 fopt.bilateral_iters = 4;

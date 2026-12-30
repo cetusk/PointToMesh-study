@@ -2279,6 +2279,9 @@ static int run_one_cli(int argc, char** argv) {
               << ",\"sv_subdiv_4x\":" << st.sv_ver_stats.subdiv_4x_edges
               << ",\"sv_crease_snap\":" << st.sv_ver_stats.crease_snapped_edges
               << ",\"sv_grooves\":" << st.sv_ver_stats.groove_rescued_pts
+              << ",\"sv_noise_tier\":" << st.sv_ver_stats.noise_tier
+              << ",\"sv_noise_nr\":" << st.sv_ver_stats.noise_ratio
+              << ",\"sv_noise_sig\":" << st.sv_ver_stats.noise_sigma
               << ",\"sv_zopen\":" << (st.sv_ver_stats.used_zero_thick_open ? "true" : "false")
               << ",\"sparse_corners\":" << st.sparse_corners
               << ",\"input_fmt\":\"" << cloud.format << "\""

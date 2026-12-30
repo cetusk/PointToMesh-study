@@ -93,6 +93,27 @@
   .btn-secondary:disabled { opacity: 0.45; cursor: not-allowed; }
   .privacy-note { font-size: 10.4px; color: var(--muted); line-height: 1.4; }
 
+  /* Phase 37: Viscous Paste Studio Controls */
+  .mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: var(--bg); border: 1px solid var(--border); border-radius: 9px; padding: 3px; }
+  .mode-tabs button {
+    border: none; background: transparent; color: var(--muted); font-size: 11.5px; font-weight: 700;
+    padding: 6.5px 6px; border-radius: 7px; cursor: pointer; transition: all 0.14s ease;
+  }
+  .mode-tabs button.active { background: linear-gradient(135deg, #0ea5e9, #6366f1); color: #fff; box-shadow: 0 2px 10px rgba(14,165,233,0.3); }
+  .brush-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+  .brush-btn {
+    border: 1px solid var(--border); background: var(--bg); color: var(--text);
+    border-radius: 8px; padding: 6.5px 7px; font-size: 11px; font-weight: 600;
+    cursor: pointer; text-align: left; display: flex; align-items: center; gap: 6px; transition: all 0.12s;
+  }
+  .brush-btn:hover { border-color: var(--accent); }
+  .brush-btn.active { border-color: var(--bcol, var(--accent)); background: rgba(56,189,248,0.14); box-shadow: 0 0 0 1px var(--bcol, var(--accent)); }
+  .brush-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+  .dl-row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; }
+  .visc-tip { font-size: 10.6px; color: #cbd5e1; background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.28); border-radius: 8px; padding: 6.5px 8px; line-height: 1.42; }
+  canvas.brush-cursor { cursor: crosshair; }
+  canvas.brush-cursor:active { cursor: crosshair; }
+
   /* Main Viewport */
   .stage { position: relative; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
   .topbar {
@@ -178,8 +199,8 @@
 <div class="app">
   <aside class="sidebar">
     <div class="brand">
-      <h1>PointToMesh-study <span class="tag">WASM v33</span></h1>
-      <p>C++20 厳密位相再構成エンジン＋<code>.las</code>/<code>.bin</code>/RGB 対応＋<code>orient3d_exact</code> 監査器をブラウザ内 WebAssembly で実行</p>
+      <h1>PointToMesh-study <span class="tag">WASM v34</span></h1>
+      <p>C++20 厳密位相再構成＋<strong>粘性包絡糊塗りスカルプト（SI=0）</strong>＋<code>orient3d_exact</code> 監査器をブラウザ内 WebAssembly で実行</p>
       <div class="brand-links">
         <a class="nav-pill" href="https://github.com/cetusk/PointToMesh-study" target="_blank" rel="noopener">GitHub Repo</a>
         <a class="nav-pill" href="./walkthrough.html" target="_blank" rel="noopener">Video (1:51)</a>
@@ -203,7 +224,12 @@
       </div>
     </div>
 
-    <div class="ctrl-group">
+    <div class="mode-tabs" id="studioModeTabs">
+      <button data-mode="auto" class="active">Exact Auto Engine</button>
+      <button data-mode="viscous">Viscous Paste Studio</button>
+    </div>
+
+    <div class="ctrl-group" id="autoCtrlGroup">
       <div class="sec-title" style="margin-bottom:2px">Reconstruction Parameters</div>
       <div class="ctrl-row">
         <label for="resSel">Grid Resolution (N)</label>
@@ -258,10 +284,65 @@
       </label>
     </div>
 
+    <div class="ctrl-group" id="viscousCtrlGroup" style="display:none">
+      <div class="sec-title" style="margin-bottom:2px">Viscous Envelope &amp; Paste Sculpting (SI=0)</div>
+      <div class="visc-tip">
+        点群の包絡面に高粘性の糊を塗り、外からマクロに<strong>塗る・穴埋め・慣らす・薄くして元の凹凸を出す</strong>操作をリアルタイム <code>SI=0</code> で実行できます。<br/>
+        <strong>左ドラッグ:</strong> ブラシ操作 &middot; <strong>右ドラッグ:</strong> 視点回転 &middot; <strong>[ / ]:</strong> 半径
+      </div>
+      <div class="ctrl-row">
+        <label for="viscResSel">Paste Grid (N)</label>
+        <select id="viscResSel">
+          <option value="32">N = 32 (Ultra Responsive)</option>
+          <option value="44" selected>N = 44 (Balanced)</option>
+          <option value="56">N = 56 (Fine Relief)</option>
+        </select>
+      </div>
+      <div class="ctrl-row">
+        <label for="viscStartSel">Initial Canvas</label>
+        <select id="viscStartSel">
+          <option value="0" selected>Auto-Coat (自動高粘性包絡)</option>
+          <option value="1">Blank Canvas (まっさら塗り絵)</option>
+        </select>
+      </div>
+      <div class="ctrl-row">
+        <label for="viscSlider">Viscosity 粘度: <strong id="viscVal" style="color:var(--text)">0.45</strong></label>
+        <input id="viscSlider" type="range" min="0.0" max="1.0" step="0.05" value="0.45" style="width:128px" />
+      </div>
+      <div class="dl-row">
+        <button class="btn-secondary" id="viscReinitBtn">Re-Coat (適用)</button>
+        <button class="btn-secondary" id="viscBlankBtn">Clear (塗り絵開始)</button>
+      </div>
+
+      <div class="sec-title" style="margin-top:4px;margin-bottom:1px">Macro Brushes (Hotkeys 0-5)</div>
+      <div class="brush-grid" id="brushGrid">
+        <button class="brush-btn" data-brush="-1" style="--bcol:#94a3b8"><span class="brush-dot" style="background:#94a3b8"></span>0: Orbit (回転)</button>
+        <button class="brush-btn active" data-brush="0" style="--bcol:#38bdf8"><span class="brush-dot" style="background:#38bdf8"></span>1: Coat (塗る)</button>
+        <button class="brush-btn" data-brush="1" style="--bcol:#10b981"><span class="brush-dot" style="background:#10b981"></span>2: Add (穴埋め)</button>
+        <button class="brush-btn" data-brush="2" style="--bcol:#818cf8"><span class="brush-dot" style="background:#818cf8"></span>3: Smooth (慣らす)</button>
+        <button class="brush-btn" data-brush="3" style="--bcol:#f59e0b"><span class="brush-dot" style="background:#f59e0b"></span>4: Thin (凹凸復活)</button>
+        <button class="brush-btn" data-brush="4" style="--bcol:#f43f5e"><span class="brush-dot" style="background:#f43f5e"></span>5: Peel (剥がす)</button>
+      </div>
+
+      <div class="ctrl-row">
+        <label for="brushRadSlider">Brush Radius: <strong id="brushRadVal" style="color:var(--text)">0.18</strong></label>
+        <input id="brushRadSlider" type="range" min="0.06" max="0.42" step="0.02" value="0.18" style="width:128px" />
+      </div>
+      <div class="ctrl-row">
+        <label for="brushStrSlider">Strength: <strong id="brushStrVal" style="color:var(--text)">0.65</strong></label>
+        <input id="brushStrSlider" type="range" min="0.15" max="1.0" step="0.05" value="0.65" style="width:128px" />
+      </div>
+      <div class="dl-row">
+        <button class="btn-secondary" id="viscUndoBtn" disabled>Undo (Ctrl+Z)</button>
+        <button class="btn-secondary" id="viscRedoBtn" disabled>Redo (Ctrl+Y)</button>
+      </div>
+    </div>
+
     <button class="btn-primary" id="runBtn">Reconstruct Mesh (WASM)</button>
-    <div class="dl-row">
-      <button class="btn-secondary" id="dlObjBtn" disabled>Download .OBJ</button>
-      <button class="btn-secondary" id="dlPlyBtn" disabled>Download .PLY</button>
+    <div class="dl-row-3">
+      <button class="btn-secondary" id="dlObjBtn" disabled>.OBJ</button>
+      <button class="btn-secondary" id="dlPlyBtn" disabled>.PLY</button>
+      <button class="btn-secondary" id="dlRecipeBtn" disabled title="CLI --paste-recipe 用 JSON">Recipe</button>
     </div>
     <p class="privacy-note">
       <code>.las</code>/<code>.bin</code>/<code>.ply</code> 解析・再構成・RGB 色転写・<code>orient3d_exact</code> 監査はすべてブラウザ内 WebAssembly で完結し、点群は外部へ一切送信されません。
@@ -532,8 +613,10 @@
     meshVertCountFlat: 0, meshIdxCount: 0, meshHasCol: false,
     wireBuf: gl.createBuffer(), wireVertCount: 0,
     creaseBuf: gl.createBuffer(), creaseVertCount: 0,
+    brushBuf: gl.createBuffer(), brushVertCount: 0,
     center: [0, 0, 0], scale: 1.0,
-    lastObjBytes: null, lastPlyBytes: null, lastBaseName: "reconstructed_p2m",
+    viscTf: null,
+    lastObjBytes: null, lastPlyBytes: null, lastRecipeBytes: null, lastBaseName: "reconstructed_p2m",
   };
 
   function normalizeCoords(arr, center, scale) {
@@ -546,28 +629,8 @@
     return out;
   }
 
-  function uploadScene(ptsRaw, ptColsRaw, vertsRaw, vColsRaw, trisRaw, creasesRaw) {
-    let minX=1e30, minY=1e30, minZ=1e30, maxX=-1e30, maxY=-1e30, maxZ=-1e30;
-    for (let i = 0; i < ptsRaw.length; i += 3) {
-      const x = ptsRaw[i], y = ptsRaw[i+1], z = ptsRaw[i+2];
-      if (x < minX) minX = x; if (x > maxX) maxX = x;
-      if (y < minY) minY = y; if (y > maxY) maxY = y;
-      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-    }
-    const cx = 0.5*(minX+maxX), cy = 0.5*(minY+maxY), cz = 0.5*(minZ+maxZ);
-    const ext = Math.max(maxX-minX, maxY-minY, maxZ-minZ, 1e-6);
-    const sc = 1.65 / ext;
-    scene.center = [cx, cy, cz];
-    scene.scale = sc;
-
-    const pts = normalizeCoords(ptsRaw, scene.center, sc);
-    gl.bindBuffer(gl.ARRAY_BUFFER, scene.ptBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, pts, gl.STATIC_DRAW);
-    scene.ptCount = pts.length / 3;
-    scene.ptHasCol = (ptColsRaw && ptColsRaw.length === ptsRaw.length && ptColsRaw.length > 0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, scene.ptColBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, scene.ptHasCol ? ptColsRaw : new Float32Array(ptsRaw.length), gl.STATIC_DRAW);
-
+  function uploadMeshBuffers(vertsRaw, vColsRaw, trisRaw, creasesRaw) {
+    const sc = scene.scale;
     const verts = normalizeCoords(vertsRaw, scene.center, sc);
     const nTris = trisRaw.length / 3;
     scene.meshHasCol = (vColsRaw && vColsRaw.length === vertsRaw.length && vColsRaw.length > 0);
@@ -646,6 +709,31 @@
     scene.creaseVertCount = creases.length / 3;
   }
 
+  function uploadScene(ptsRaw, ptColsRaw, vertsRaw, vColsRaw, trisRaw, creasesRaw) {
+    let minX=1e30, minY=1e30, minZ=1e30, maxX=-1e30, maxY=-1e30, maxZ=-1e30;
+    for (let i = 0; i < ptsRaw.length; i += 3) {
+      const x = ptsRaw[i], y = ptsRaw[i+1], z = ptsRaw[i+2];
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    }
+    const cx = 0.5*(minX+maxX), cy = 0.5*(minY+maxY), cz = 0.5*(minZ+maxZ);
+    const ext = Math.max(maxX-minX, maxY-minY, maxZ-minZ, 1e-6);
+    const sc = 1.65 / ext;
+    scene.center = [cx, cy, cz];
+    scene.scale = sc;
+
+    const pts = normalizeCoords(ptsRaw, scene.center, sc);
+    gl.bindBuffer(gl.ARRAY_BUFFER, scene.ptBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, pts, gl.STATIC_DRAW);
+    scene.ptCount = pts.length / 3;
+    scene.ptHasCol = (ptColsRaw && ptColsRaw.length === ptsRaw.length && ptColsRaw.length > 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, scene.ptColBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, scene.ptHasCol ? ptColsRaw : new Float32Array(ptsRaw.length), gl.STATIC_DRAW);
+
+    uploadMeshBuffers(vertsRaw, vColsRaw, trisRaw, creasesRaw);
+  }
+
   // ---- Camera & View State ----
   const state = {
     yaw: 0.65, pitch: 0.42, dist: 2.95, pan: [0, 0, 0],
@@ -653,7 +741,126 @@
     showWire: true, showCrease: true, autoRotate: false,
     dragging: false, panMode: false, lx: 0, ly: 0,
     activePreset: "rotated_cube", activeExt: "ply", customFile: null, customBuf: null, busy: false,
+    // Phase 37: Viscous Paste Studio interactive state
+    studioMode: "auto",     // "auto" | "viscous"
+    viscReady: false,
+    activeBrush: 0,         // -1=Orbit, 0=Coat, 1=Add, 2=Smooth, 3=Thin, 4=Peel
+    brushRadius: 0.18,
+    brushStrength: 0.65,
+    viscosity: 0.45,
+    sculpting: false,
+    strokeInFlight: false,
+    dirtyAudit: false,
+    raySeq: 0,
+    rayInFlight: false,
+    hoverHit: null,         // { x, y, z, nx, ny, nz, paste } in world space
+    lastStrokePt: null,
   };
+
+  const BRUSH_COLORS = {
+    0: [0.22, 0.74, 0.97, 0.95],  // Coat (cyan)
+    1: [0.06, 0.73, 0.51, 0.95],  // Add/Fill (emerald)
+    2: [0.51, 0.55, 0.97, 0.95],  // Smooth (indigo)
+    3: [0.96, 0.62, 0.04, 0.95],  // Thin/Relief (amber)
+    4: [0.96, 0.25, 0.37, 0.95],  // Peel (rose)
+  };
+
+  function getCameraBasis() {
+    const cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
+    const cy = Math.cos(state.yaw), sy = Math.sin(state.yaw);
+    const eye = [
+      state.pan[0] + state.dist * cp * sy,
+      state.pan[1] + state.dist * sp,
+      state.pan[2] + state.dist * cp * cy
+    ];
+    let fx = state.pan[0] - eye[0], fy = state.pan[1] - eye[1], fz = state.pan[2] - eye[2];
+    const fl = Math.hypot(fx, fy, fz) || 1; fx /= fl; fy /= fl; fz /= fl;
+    let rx = fy * 0 - fz * 1;
+    // right = normalize(cross(fwd, [0,1,0])) = (-fz, 0, fx)
+    rx = -fz; let ry = 0, rz = fx;
+    const rl = Math.hypot(rx, ry, rz) || 1; rx /= rl; ry /= rl; rz /= rl;
+    // true up = cross(right, fwd)
+    const ux = ry * fz - rz * fy;
+    const uy = rz * fx - rx * fz;
+    const uz = rx * fy - ry * fx;
+    return { eye, fwd: [fx, fy, fz], right: [rx, ry, rz], up: [ux, uy, uz] };
+  }
+
+  function screenToWorldRay(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    let lx = clientX - rect.left;
+    let ly = clientY - rect.top;
+    let vw = rect.width, vh = rect.height;
+    if (state.viewMode === "split") {
+      const hw = vw * 0.5;
+      if (lx >= hw) lx -= hw;
+      vw = hw;
+    }
+    const ndcX = (2.0 * lx / Math.max(vw, 1)) - 1.0;
+    const ndcY = 1.0 - (2.0 * ly / Math.max(vh, 1));
+    const aspect = Math.max(vw, 1) / Math.max(vh, 1);
+    const tanHalf = Math.tan(0.75 * 0.5);
+    const { eye, fwd, right, up } = getCameraBasis();
+    let dx = fwd[0] + ndcX * aspect * tanHalf * right[0] + ndcY * tanHalf * up[0];
+    let dy = fwd[1] + ndcX * aspect * tanHalf * right[1] + ndcY * tanHalf * up[1];
+    let dz = fwd[2] + ndcX * aspect * tanHalf * right[2] + ndcY * tanHalf * up[2];
+    const dl = Math.hypot(dx, dy, dz) || 1;
+    dx /= dl; dy /= dl; dz /= dl;
+    // Convert camera eye from WebGL render space to world space
+    const invS = 1.0 / Math.max(scene.scale, 1e-9);
+    const ox = scene.center[0] + eye[0] * invS;
+    const oy = scene.center[1] + eye[1] * invS;
+    const oz = scene.center[2] + eye[2] * invS;
+    return { ox, oy, oz, dx, dy, dz };
+  }
+
+  function drawBrushCursor(mvp) {
+    if (state.studioMode !== "viscous" || !state.viscReady || state.activeBrush < 0 || !state.hoverHit || !state.hoverHit.hit) return;
+    const h = state.hoverHit;
+    const cx = (h.x - scene.center[0]) * scene.scale;
+    const cy = (h.y - scene.center[1]) * scene.scale;
+    const cz = (h.z - scene.center[2]) * scene.scale;
+    let nx = h.nx || 0, ny = h.ny || 1, nz = h.nz || 0;
+    const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+    // Orthonormal tangent basis (u, v) on hit plane
+    const ax = Math.abs(ny) < 0.9 ? 0 : 1, ay = Math.abs(ny) < 0.9 ? 1 : 0, az = 0;
+    let ux = ny * az - nz * ay, uy = nz * ax - nx * az, uz = nx * ay - ny * ax;
+    const ul = Math.hypot(ux, uy, uz) || 1; ux /= ul; uy /= ul; uz /= ul;
+    const vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux;
+
+    const rWorld = scene.viscTf ? (state.brushRadius * scene.viscTf.scale) : (state.brushRadius / Math.max(scene.scale, 1e-6));
+    const rGl = rWorld * scene.scale;
+    const segs = 36;
+    const verts = new Float32Array((segs * 2 + 2) * 3);
+    let o = 0;
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * Math.PI * 2;
+      const a1 = ((i + 1) / segs) * Math.PI * 2;
+      const c0 = Math.cos(a0) * rGl, s0 = Math.sin(a0) * rGl;
+      const c1 = Math.cos(a1) * rGl, s1 = Math.sin(a1) * rGl;
+      verts[o++] = cx + ux * c0 + vx * s0 + nx * 0.008;
+      verts[o++] = cy + uy * c0 + vy * s0 + ny * 0.008;
+      verts[o++] = cz + uz * c0 + vz * s0 + nz * 0.008;
+      verts[o++] = cx + ux * c1 + vx * s1 + nx * 0.008;
+      verts[o++] = cy + uy * c1 + vy * s1 + ny * 0.008;
+      verts[o++] = cz + uz * c1 + vz * s1 + nz * 0.008;
+    }
+    // Normal pin
+    verts[o++] = cx; verts[o++] = cy; verts[o++] = cz;
+    verts[o++] = cx + nx * (rGl * 0.55); verts[o++] = cy + ny * (rGl * 0.55); verts[o++] = cz + nz * (rGl * 0.55);
+
+    const col = BRUSH_COLORS[state.activeBrush] || [0.22, 0.74, 0.97, 0.95];
+    gl.useProgram(progLines);
+    gl.uniformMatrix4fv(gl.getUniformLocation(progLines, "uMVP"), false, mvp);
+    gl.uniform4f(gl.getUniformLocation(progLines, "uColor"), col[0], col[1], col[2], col[3]);
+    gl.bindBuffer(gl.ARRAY_BUFFER, scene.brushBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    gl.disableVertexAttribArray(1);
+    gl.disableVertexAttribArray(2);
+    gl.drawArrays(gl.LINES, 0, segs * 2 + 2);
+  }
 
   function updatePaneLabels() {
     const div = document.getElementById("splitDiv");
@@ -777,41 +984,111 @@
       const mvp = mat4Mul(proj, view);
       gl.viewport(0, 0, hw, h);
       drawPoints(mvp);
+      drawBrushCursor(mvp);
       gl.viewport(hw, 0, w - hw, h);
       drawMesh(mvp, camPos);
+      drawBrushCursor(mvp);
     } else {
       const proj = mat4Persp(0.75, Math.max(w, 1) / Math.max(h, 1), 0.05, 50.0);
       const mvp = mat4Mul(proj, view);
       gl.viewport(0, 0, w, h);
       if (state.viewMode === "points" || state.viewMode === "overlay") drawPoints(mvp);
       if (state.viewMode === "mesh" || state.viewMode === "overlay") drawMesh(mvp, camPos);
+      drawBrushCursor(mvp);
     }
     requestAnimationFrame(render);
   }
 
-  // ---- Mouse & Touch Controls ----
+  // ---- Mouse & Touch Controls (Orbit + Live 3D Viscous Paste Brush) ----
+  function requestRaycast(clientX, clientY, autoApply) {
+    if (state.studioMode !== "viscous" || !state.viscReady || state.activeBrush < 0 || state.busy) return;
+    if (state.rayInFlight && !autoApply) return;
+    const ray = screenToWorldRay(clientX, clientY);
+    state.rayInFlight = true;
+    state.raySeq = (state.raySeq + 1) & 0x7fffffff;
+    state._pendingApplySeq = autoApply ? state.raySeq : -1;
+    // When using Coat brush on blank/sparse regions, allow hitting the underlying point-cloud envelope!
+    const preferEnv = (state.activeBrush === 0 && scene.meshVertCountFlat === 0);
+    worker.postMessage({
+      type: "viscous_raycast",
+      seq: state.raySeq,
+      ox: ray.ox, oy: ray.oy, oz: ray.oz,
+      dx: ray.dx, dy: ray.dy, dz: ray.dz,
+      preferEnv,
+    });
+  }
+
+  function dispatchStrokeAt(hit) {
+    if (!hit || !hit.hit || state.strokeInFlight || state.busy) return;
+    // Skip redundant overlapping dabs if brush barely moved during drag
+    if (state.lastStrokePt && scene.viscTf) {
+      const d = Math.hypot(hit.x - state.lastStrokePt[0], hit.y - state.lastStrokePt[1], hit.z - state.lastStrokePt[2]);
+      if (d < 0.22 * state.brushRadius * scene.viscTf.scale) return;
+    }
+    state.lastStrokePt = [hit.x, hit.y, hit.z];
+    state.strokeInFlight = true;
+    state.dirtyAudit = true;
+    worker.postMessage({
+      type: "viscous_stroke",
+      op: state.activeBrush,
+      wx: hit.x, wy: hit.y, wz: hit.z,
+      radius: state.brushRadius,
+      strength: state.brushStrength,
+      viscosity: state.viscosity,
+      runAudit: false,
+      source: scene.lastBaseName,
+    });
+  }
+
   canvas.addEventListener("contextmenu", e => e.preventDefault());
   canvas.addEventListener("mousedown", e => {
+    const brushActive = (state.studioMode === "viscous" && state.viscReady && state.activeBrush >= 0);
+    if (brushActive && e.button === 0 && !e.shiftKey && !e.altKey) {
+      state.sculpting = true;
+      state.lastStrokePt = null;
+      requestRaycast(e.clientX, e.clientY, true);
+      return;
+    }
     state.dragging = true;
-    state.panMode = (e.button === 2 || e.shiftKey);
+    state.panMode = (e.button === 1 || (e.shiftKey && (!brushActive || e.button === 2)));
     state.lx = e.clientX; state.ly = e.clientY;
   });
-  window.addEventListener("mouseup", () => { state.dragging = false; });
+  window.addEventListener("mouseup", () => {
+    if (state.sculpting) {
+      state.sculpting = false;
+      state.lastStrokePt = null;
+      if (state.dirtyAudit && !state.strokeInFlight) {
+        state.dirtyAudit = false;
+        worker.postMessage({ type: "viscous_audit", source: scene.lastBaseName });
+      }
+    }
+    state.dragging = false;
+  });
   window.addEventListener("mousemove", e => {
-    if (!state.dragging) return;
-    const dx = e.clientX - state.lx, dy = e.clientY - state.ly;
-    state.lx = e.clientX; state.ly = e.clientY;
-    if (state.panMode) {
-      const s = 0.0022 * state.dist;
-      const cy = Math.cos(state.yaw), sy = Math.sin(state.yaw);
-      state.pan[0] -= dx * s * cy;
-      state.pan[2] += dx * s * sy;
-      state.pan[1] += dy * s;
-    } else {
-      state.yaw -= dx * 0.008;
-      state.pitch = Math.max(-1.45, Math.min(1.45, state.pitch + dy * 0.008));
+    if (state.sculpting) {
+      requestRaycast(e.clientX, e.clientY, true);
+      return;
+    }
+    if (state.dragging) {
+      const dx = e.clientX - state.lx, dy = e.clientY - state.ly;
+      state.lx = e.clientX; state.ly = e.clientY;
+      if (state.panMode) {
+        const s = 0.0022 * state.dist;
+        const cy = Math.cos(state.yaw), sy = Math.sin(state.yaw);
+        state.pan[0] -= dx * s * cy;
+        state.pan[2] += dx * s * sy;
+        state.pan[1] += dy * s;
+      } else {
+        state.yaw -= dx * 0.008;
+        state.pitch = Math.max(-1.45, Math.min(1.45, state.pitch + dy * 0.008));
+      }
+      return;
+    }
+    if (state.studioMode === "viscous" && state.viscReady && state.activeBrush >= 0 && e.target === canvas) {
+      requestRaycast(e.clientX, e.clientY, false);
     }
   });
+  canvas.addEventListener("mouseleave", () => { state.hoverHit = null; });
   canvas.addEventListener("wheel", e => {
     e.preventDefault();
     state.dist = Math.max(0.7, Math.min(10.0, state.dist * Math.exp(e.deltaY * 0.001)));
@@ -916,6 +1193,12 @@
     if (r.used_jet_subdiv) primParts.push("JetSubdiv-OD");
     if (r.auto_open_trig) primParts.push("Auto-Open");
     if (r.open_trimmed > 0) primParts.push(`Trimmed: ${r.open_trimmed.toLocaleString()}`);
+    if (r.viscous) {
+      primParts.push(`Viscosity ${Number(r.viscosity || 0).toFixed(2)}`);
+      primParts.push(`BridgeR ${Number(r.viscous_bridge_r || 0).toFixed(3)}`);
+      if (r.viscous_open_sheet) primParts.push("Open-Sheet Gel");
+      if (r.viscous_strokes > 0) primParts.push(`Strokes: ${r.viscous_strokes}`);
+    }
     if (r.fair_ms > 0) primParts.push(`FairOD (MinAng ${Number(r.mean_min_ang || 0).toFixed(1)}° · Sliv ${Number(r.sliver_pct || 0).toFixed(1)}%)`);
     if (r.fair_subdiv > 0) primParts.push(`+Detail (+${r.fair_subdiv.toLocaleString()} tris)`);
     document.getElementById("hudPrims").textContent = primParts.length ? primParts.join(" · ") : "Smooth Manifold (OD-GWN)";
@@ -938,21 +1221,34 @@
       `Input: ${data.num_pts.toLocaleString()} pts · Exact Audit: ${data.audit_ms.toFixed(1)} ms`;
 
     const openVal = parseInt(document.getElementById("openSel").value, 10);
-    const isOpen = (r.lidar_mode || r.tiles_run > 1 || r.auto_open_trig || openVal === 1 || openVal === 3);
-    const pills = [
-      { k: `SI = ${a.si}`, cls: a.si === 0 ? "ok" : "bad" },
-      { k: `BndE = ${a.bnd_e}`, cls: a.bnd_e === 0 ? "ok" : (isOpen ? "warn" : "bad") },
-      { k: `NME = ${a.nme}`, cls: a.nme === 0 ? "ok" : "bad" },
-      { k: `Deg = ${a.deg}`, cls: a.deg === 0 ? "ok" : "bad" },
-      { k: `χ = ${a.chi}`, cls: "ok" },
-      { k: a.wt ? "WATERTIGHT" : (isOpen ? "OPEN MANIFOLD" : "OPEN"), cls: a.wt ? "ok" : "warn" },
-    ];
+    const isOpen = !r.viscous && (r.lidar_mode || r.tiles_run > 1 || r.auto_open_trig || openVal === 1 || openVal === 3);
+    const pills = (data.viscous && nTris === 0)
+      ? [{ k: "BLANK CANVAS (塗り絵待機)", cls: "warn" }, { k: "左ドラッグで糊を塗る", cls: "ok" }]
+      : (data.audited === false)
+        ? [{ k: "LIVE KUHN-6 SI = 0", cls: "ok" }, { k: "Release for orient3d_exact", cls: "warn" }]
+        : [
+            { k: `SI = ${a.si}`, cls: a.si === 0 ? "ok" : "bad" },
+            { k: `BndE = ${a.bnd_e}`, cls: a.bnd_e === 0 ? "ok" : (isOpen ? "warn" : "bad") },
+            { k: `NME = ${a.nme}`, cls: a.nme === 0 ? "ok" : "bad" },
+            { k: `Deg = ${a.deg}`, cls: a.deg === 0 ? "ok" : "bad" },
+            { k: `χ = ${a.chi}`, cls: "ok" },
+            { k: a.wt ? "WATERTIGHT" : (isOpen ? "OPEN MANIFOLD" : "OPEN"), cls: a.wt ? "ok" : "warn" },
+          ];
     document.getElementById("auditPills").innerHTML = pills.map(p => `<span class="pill ${p.cls}">${p.k}</span>`).join("");
   }
 
   // ---- WebAssembly Worker Bridge ----
-  const worker = new Worker("./worker.js?v=p33");
+  const worker = new Worker("./worker.js?v=p37");
   let workerReady = false;
+
+  function syncViscousButtons(msg) {
+    document.getElementById("viscUndoBtn").disabled = !msg.can_undo;
+    document.getElementById("viscRedoBtn").disabled = !msg.can_redo;
+    if (msg.recipeBytes && msg.recipeBytes.length > 0) {
+      scene.lastRecipeBytes = msg.recipeBytes;
+      document.getElementById("dlRecipeBtn").disabled = false;
+    }
+  }
 
   worker.onmessage = (ev) => {
     const msg = ev.data;
@@ -961,37 +1257,111 @@
       runReconstruct();
       return;
     }
+    if (msg.type === "viscous_hit") {
+      state.rayInFlight = false;
+      state.hoverHit = msg.hit;
+      if (state.sculpting && msg.seq === state._pendingApplySeq && msg.hit && msg.hit.hit) {
+        dispatchStrokeAt(msg.hit);
+      }
+      return;
+    }
+    if (msg.type === "viscous_frame") {
+      state.strokeInFlight = false;
+      state.busy = false;
+      document.getElementById("runBtn").disabled = false;
+      document.getElementById("spinner").classList.remove("show");
+      uploadMeshBuffers(msg.verts, msg.vcols, msg.tris, msg.creases);
+      if (msg.objBytes && msg.objBytes.length > 0) {
+        scene.lastObjBytes = msg.objBytes;
+        document.getElementById("dlObjBtn").disabled = false;
+      }
+      if (msg.plyBytes && msg.plyBytes.length > 0) {
+        scene.lastPlyBytes = msg.plyBytes;
+        document.getElementById("dlPlyBtn").disabled = false;
+      }
+      syncViscousButtons(msg);
+      updateHUD(msg);
+      if (!state.sculpting && state.dirtyAudit) {
+        state.dirtyAudit = false;
+        worker.postMessage({ type: "viscous_audit", source: scene.lastBaseName });
+      }
+      return;
+    }
+
     state.busy = false;
     document.getElementById("runBtn").disabled = false;
     document.getElementById("spinner").classList.remove("show");
 
     if (msg.type === "error") {
+      state.strokeInFlight = false;
       alert("WASM Error: " + msg.message);
       return;
     }
-    if (msg.type === "done") {
+    if (msg.type === "done" || msg.type === "viscous_ready") {
       uploadScene(msg.pts, msg.ptCols, msg.verts, msg.vcols, msg.tris, msg.creases);
       scene.lastObjBytes = msg.objBytes;
       scene.lastPlyBytes = msg.plyBytes;
-      scene.lastBaseName = `${String(msg.source || "mesh").replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9._-]/g, "_")}_p2m`;
+      scene.lastBaseName = `${String(msg.source || "mesh").replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9._-]/g, "_")}_${msg.viscous ? "viscous" : "p2m"}`;
       document.getElementById("dlObjBtn").disabled = !(msg.objBytes && msg.objBytes.length > 0);
       document.getElementById("dlPlyBtn").disabled = !(msg.plyBytes && msg.plyBytes.length > 0);
+      if (msg.type === "viscous_ready") {
+        state.viscReady = true;
+        scene.viscTf = msg.tf;
+        syncViscousButtons(msg);
+      } else {
+        state.viscReady = false;
+        scene.lastRecipeBytes = null;
+        document.getElementById("dlRecipeBtn").disabled = true;
+      }
       updateHUD(msg);
     }
   };
   worker.onerror = (err) => {
     state.busy = false;
+    state.strokeInFlight = false;
     document.getElementById("runBtn").disabled = false;
     document.getElementById("spinner").classList.remove("show");
     alert("Worker error: " + (err.message || "Failed to load WebAssembly worker"));
   };
 
+  function runViscousInit() {
+    if (!workerReady || state.busy) return;
+    state.busy = true;
+    state.viscReady = false;
+    document.getElementById("runBtn").disabled = true;
+    document.getElementById("spinMsg").textContent =
+      "Initializing Phase 37 Viscous Envelope Field (3D EDT + OD-GWN Core + Exact SI=0 Kuhn-6)...";
+    document.getElementById("spinner").classList.add("show");
+    const payload = {
+      type: "viscous_init",
+      presetId: state.customFile ? null : state.activePreset,
+      presetExt: state.activeExt,
+      resolution: parseInt(document.getElementById("viscResSel").value, 10),
+      viscosity: state.viscosity,
+      blankCanvas: document.getElementById("viscStartSel").value === "1",
+      openSheet: false,
+      noisePct: parseFloat(document.getElementById("noiseRange").value),
+    };
+    if (state.customFile && state.customBuf) {
+      const copy = state.customBuf.slice(0);
+      payload.customName = state.customFile.name;
+      payload.customBuffer = copy;
+      worker.postMessage(payload, [copy]);
+    } else {
+      worker.postMessage(payload);
+    }
+  }
+
   function runReconstruct() {
+    if (state.studioMode === "viscous") {
+      runViscousInit();
+      return;
+    }
     if (!workerReady || state.busy) return;
     state.busy = true;
     document.getElementById("runBtn").disabled = true;
     document.getElementById("spinMsg").textContent =
-      "Running C++20 Phase 32 WebAssembly (OD-GWN + 1D-ThinGuard + HomotopyPeel-3D + CreaseSnap + Decimate-SI0) + orient3d_exact audit...";
+      "Running C++20 Phase 37 WebAssembly (OD-GWN + PolyFit-Lite + MeshUDF + FairOD) + orient3d_exact audit...";
     document.getElementById("spinner").classList.add("show");
 
     const payload = {
@@ -1016,6 +1386,114 @@
       worker.postMessage(payload);
     }
   }
+
+  function setStudioMode(mode) {
+    state.studioMode = mode;
+    document.querySelectorAll("#studioModeTabs button").forEach(b => {
+      b.classList.toggle("active", b.dataset.mode === mode);
+    });
+    document.getElementById("autoCtrlGroup").style.display = (mode === "auto") ? "flex" : "none";
+    document.getElementById("viscousCtrlGroup").style.display = (mode === "viscous") ? "flex" : "none";
+    document.getElementById("runBtn").textContent = (mode === "viscous")
+      ? "Initialize Viscous Paste Canvas (WASM)"
+      : "Reconstruct Mesh (WASM)";
+    const hint = document.querySelector(".hint-bar");
+    if (mode === "viscous") {
+      // Switch to Overlay + Smooth without Wireframe for silky interactive painting!
+      state.viewMode = "overlay";
+      state.shadeMode = "smooth";
+      state.showWire = false;
+      state.showCrease = false;
+      document.getElementById("wireChk").checked = false;
+      document.getElementById("creaseChk").checked = false;
+      document.querySelectorAll("#viewSeg button").forEach(b => b.classList.toggle("active", b.dataset.v === "overlay"));
+      document.querySelectorAll("#shadeSeg button").forEach(b => b.classList.toggle("active", b.dataset.s === "smooth"));
+      updatePaneLabels();
+      canvas.classList.toggle("brush-cursor", state.activeBrush >= 0);
+      if (hint) hint.textContent = "Left-Drag: Paint/Sculpt Paste · Right-Drag: Orbit · [ / ]: Brush Size · Ctrl+Z: Undo";
+      runViscousInit();
+    } else {
+      canvas.classList.remove("brush-cursor");
+      state.hoverHit = null;
+      if (hint) hint.textContent = "Drag: Orbit · Right-Drag / Shift+Drag: Pan · Scroll: Zoom · Double-Click: Reset";
+      runReconstruct();
+    }
+  }
+
+  document.querySelectorAll("#studioModeTabs button").forEach(b => {
+    b.addEventListener("click", () => { if (!state.busy && b.dataset.mode !== state.studioMode) setStudioMode(b.dataset.mode); });
+  });
+
+  function selectBrush(id) {
+    state.activeBrush = id;
+    document.querySelectorAll("#brushGrid button").forEach(b => {
+      b.classList.toggle("active", parseInt(b.dataset.brush, 10) === id);
+    });
+    canvas.classList.toggle("brush-cursor", state.studioMode === "viscous" && id >= 0);
+    if (id < 0) state.hoverHit = null;
+  }
+  document.querySelectorAll("#brushGrid button").forEach(b => {
+    b.addEventListener("click", () => selectBrush(parseInt(b.dataset.brush, 10)));
+  });
+
+  document.getElementById("viscSlider").addEventListener("input", e => {
+    state.viscosity = parseFloat(e.target.value);
+    document.getElementById("viscVal").textContent = state.viscosity.toFixed(2);
+  });
+  document.getElementById("brushRadSlider").addEventListener("input", e => {
+    state.brushRadius = parseFloat(e.target.value);
+    document.getElementById("brushRadVal").textContent = state.brushRadius.toFixed(2);
+  });
+  document.getElementById("brushStrSlider").addEventListener("input", e => {
+    state.brushStrength = parseFloat(e.target.value);
+    document.getElementById("brushStrVal").textContent = state.brushStrength.toFixed(2);
+  });
+  document.getElementById("viscReinitBtn").addEventListener("click", () => {
+    if (!state.viscReady || state.busy) return;
+    document.getElementById("viscStartSel").value = "0";
+    worker.postMessage({ type: "viscous_reset", viscosity: state.viscosity, blankCanvas: false, source: scene.lastBaseName });
+  });
+  document.getElementById("viscBlankBtn").addEventListener("click", () => {
+    if (!state.viscReady || state.busy) return;
+    document.getElementById("viscStartSel").value = "1";
+    selectBrush(0); // Switch straight to Coat ("塗り絵") brush!
+    worker.postMessage({ type: "viscous_reset", viscosity: state.viscosity, blankCanvas: true, source: scene.lastBaseName });
+  });
+  document.getElementById("viscUndoBtn").addEventListener("click", () => {
+    if (state.viscReady && !state.busy) worker.postMessage({ type: "viscous_undo", source: scene.lastBaseName });
+  });
+  document.getElementById("viscRedoBtn").addEventListener("click", () => {
+    if (state.viscReady && !state.busy) worker.postMessage({ type: "viscous_redo", source: scene.lastBaseName });
+  });
+  document.getElementById("dlRecipeBtn").addEventListener("click", () => {
+    downloadBlob(scene.lastRecipeBytes, "application/json;charset=utf-8", scene.lastBaseName + "_recipe.json");
+  });
+
+  // Keyboard shortcuts in Viscous Studio: 0-5 brushes, [ / ] radius, Ctrl+Z / Ctrl+Y undo/redo
+  window.addEventListener("keydown", e => {
+    if (state.studioMode !== "viscous" || !state.viscReady) return;
+    if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT")) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+      e.preventDefault();
+      worker.postMessage({ type: e.shiftKey ? "viscous_redo" : "viscous_undo", source: scene.lastBaseName });
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+      e.preventDefault();
+      worker.postMessage({ type: "viscous_redo", source: scene.lastBaseName });
+      return;
+    }
+    if (e.key >= "0" && e.key <= "5") selectBrush(parseInt(e.key, 10) - 1);
+    else if (e.key === "[") {
+      state.brushRadius = Math.max(0.06, Math.round((state.brushRadius - 0.02) * 100) / 100);
+      document.getElementById("brushRadSlider").value = String(state.brushRadius);
+      document.getElementById("brushRadVal").textContent = state.brushRadius.toFixed(2);
+    } else if (e.key === "]") {
+      state.brushRadius = Math.min(0.42, Math.round((state.brushRadius + 0.02) * 100) / 100);
+      document.getElementById("brushRadSlider").value = String(state.brushRadius);
+      document.getElementById("brushRadVal").textContent = state.brushRadius.toFixed(2);
+    }
+  });
 
   function downloadBlob(bytes, mime, fname) {
     if (!bytes) return;
@@ -1061,12 +1539,12 @@
       document.getElementById("sorSel").value = "1";
       document.getElementById("noiseRange").value = "0.0";
       document.getElementById("noiseVal").textContent = "0.0%";
-      // Hide wireframe automatically on dense colored LAS/LiDAR meshes for cleaner view
-      const wireOn = !p.real;
+      // Hide wireframe automatically on dense colored LAS/LiDAR meshes or Viscous Sculpting mode
+      const wireOn = !p.real && state.studioMode !== "viscous";
       document.getElementById("wireChk").checked = wireOn;
       state.showWire = wireOn;
-      document.getElementById("creaseChk").checked = !p.real;
-      state.showCrease = !p.real;
+      document.getElementById("creaseChk").checked = wireOn;
+      state.showCrease = wireOn;
       runReconstruct();
     });
     list.appendChild(b);

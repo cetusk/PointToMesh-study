@@ -9,6 +9,8 @@
 #include "../src/p2m_sota_runner.cpp"
 #undef main
 
+#include "p2m/viscous_envelope.hpp"
+
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -35,6 +37,13 @@ std::vector<uint32_t> g_tris;
 std::vector<float> g_creases;
 std::string g_obj_text;
 std::vector<uint8_t> g_ply_bytes;
+std::string g_recipe_json;
+
+// Phase 37: Persistent interactive Viscous Envelope session in WASM memory
+p2m::ViscousEnvelopeSession g_visc_sess;
+p2m::PointCloudData g_visc_cloud;
+bool g_visc_has_rgb = false;
+int g_visc_stroke_count = 0;
 
 bool load_obj_file(const std::string& path, p2m::TriMesh& mesh, std::string& raw_out, std::vector<float>& out_vcols) {
     mesh.clear();
@@ -255,6 +264,110 @@ std::string json_escape(const std::string& s) {
         else if (static_cast<unsigned char>(c) >= 0x20) out += c;
     }
     return out;
+}
+
+// Helper: Extract live viscous mesh, update WebGL2 buffers, optionally run exact audit & export buffers.
+void finalize_viscous_frame(double edit_ms, double init_ms, bool run_audit, bool export_files) {
+    double ext_ms = 0.0;
+    p2m::TriMesh mesh = g_visc_sess.extract_mesh_normalized(&ext_ms);
+
+    p2m::TopologyAuditResult aud{};
+    double audit_ms = 0.0;
+    if (run_audit && !mesh.tris.empty()) {
+        auto ta0 = std::chrono::steady_clock::now();
+        aud = p2m::audit_mesh_exact(mesh);
+        audit_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - ta0).count();
+    } else {
+        aud.num_verts = mesh.verts.size();
+        aud.num_tris = mesh.tris.size();
+        aud.watertight = !mesh.tris.empty();
+    }
+
+    p2m::unnormalize_mesh(mesh, g_visc_sess.tf);
+
+    g_vcols.clear();
+    if (g_visc_has_rgb && !mesh.verts.empty()) {
+        p2m::transfer_vertex_colors(mesh, g_visc_cloud.pts, g_visc_cloud.colors, 3);
+        if (mesh.vert_colors.size() == mesh.verts.size()) {
+            g_vcols.resize(mesh.verts.size() * 3);
+            for (size_t i = 0; i < mesh.verts.size(); ++i) {
+                g_vcols[i * 3 + 0] = mesh.vert_colors[i][0] / 255.0f;
+                g_vcols[i * 3 + 1] = mesh.vert_colors[i][1] / 255.0f;
+                g_vcols[i * 3 + 2] = mesh.vert_colors[i][2] / 255.0f;
+            }
+        }
+    }
+
+    build_render_buffers(mesh);
+
+    if (export_files) {
+        g_obj_text.clear();
+        g_ply_bytes.clear();
+        if (!mesh.tris.empty()) {
+            if (mesh.write_obj("/out_visc.obj")) {
+                std::ifstream ifs("/out_visc.obj", std::ios::binary);
+                if (ifs) {
+                    std::ostringstream ss;
+                    ss << ifs.rdbuf();
+                    g_obj_text = ss.str();
+                }
+            }
+            if (mesh.write_ply("/out_visc.ply")) {
+                std::ifstream pf("/out_visc.ply", std::ios::binary | std::ios::ate);
+                if (pf) {
+                    auto sz = pf.tellg();
+                    if (sz > 0) {
+                        g_ply_bytes.resize(static_cast<size_t>(sz));
+                        pf.seekg(0, std::ios::beg);
+                        pf.read(reinterpret_cast<char*>(g_ply_bytes.data()), sz);
+                    }
+                }
+            }
+        }
+        g_recipe_json = g_visc_sess.serialize_recipe_json();
+    }
+
+    const double total_ms = init_ms + edit_ms + ext_ms;
+    std::ostringstream out;
+    out << "{\"ok\":true,\"viscous\":true,\"wall_ms\":" << std::fixed << std::setprecision(1) << total_ms
+        << ",\"edit_ms\":" << edit_ms
+        << ",\"extract_ms\":" << ext_ms
+        << ",\"audit_ms\":" << audit_ms
+        << ",\"audited\":" << (run_audit ? "true" : "false")
+        << ",\"num_pts\":" << g_visc_cloud.pts.size()
+        << ",\"has_rgb\":" << (!g_vcols.empty() ? "true" : "false")
+        << ",\"strokes\":" << g_visc_sess.recipe_strokes.size()
+        << ",\"can_undo\":" << (!g_visc_sess.undo_stack.empty() ? "true" : "false")
+        << ",\"can_redo\":" << (!g_visc_sess.redo_stack.empty() ? "true" : "false")
+        << ",\"tf\":{\"cx\":" << std::setprecision(6) << g_visc_sess.tf.center.x
+        << ",\"cy\":" << g_visc_sess.tf.center.y
+        << ",\"cz\":" << g_visc_sess.tf.center.z
+        << ",\"scale\":" << g_visc_sess.tf.scale << "}"
+        << ",\"run\":{\"method\":\"ViscousPaste(v=" << std::setprecision(2) << g_visc_sess.opts.viscosity
+        << ")+N" << g_visc_sess.N << "\""
+        << ",\"total_ms\":" << std::setprecision(1) << total_ms
+        << ",\"tree_ms\":" << g_visc_sess.init_stats.tight_ms
+        << ",\"prim_ms\":" << g_visc_sess.init_stats.envelope_ms
+        << ",\"contour_ms\":" << ext_ms
+        << ",\"viscous\":true"
+        << ",\"viscosity\":" << std::setprecision(2) << g_visc_sess.opts.viscosity
+        << ",\"viscous_open_sheet\":" << (g_visc_sess.init_stats.detected_open_sheet ? "true" : "false")
+        << ",\"viscous_bridge_r\":" << std::setprecision(4) << g_visc_sess.init_stats.bridge_radius
+        << ",\"viscous_strokes\":" << g_visc_sess.recipe_strokes.size()
+        << ",\"has_rgb\":" << (g_visc_has_rgb ? "true" : "false")
+        << ",\"input_fmt\":\"" << json_escape(g_visc_cloud.format) << "\"}"
+        << ",\"audit\":{\"verts\":" << aud.num_verts
+        << ",\"tris\":" << aud.num_tris
+        << ",\"si\":" << aud.self_intersections
+        << ",\"bnd_e\":" << aud.boundary_edges
+        << ",\"nme\":" << aud.non_manifold_edges
+        << ",\"nmv\":" << aud.non_manifold_verts
+        << ",\"deg\":" << aud.degenerate_tris
+        << ",\"chi\":" << aud.euler_chi
+        << ",\"wt\":" << (aud.watertight ? "true" : "false")
+        << "}}";
+    g_json = out.str();
 }
 
 }  // namespace
@@ -503,5 +616,164 @@ P2M_EXPORT const char* p2m_get_obj_ptr() { return g_obj_text.data(); }
 P2M_EXPORT int p2m_get_obj_len() { return static_cast<int>(g_obj_text.size()); }
 P2M_EXPORT const uint8_t* p2m_get_ply_ptr() { return g_ply_bytes.data(); }
 P2M_EXPORT int p2m_get_ply_len() { return static_cast<int>(g_ply_bytes.size()); }
+P2M_EXPORT const char* p2m_get_recipe_ptr() { return g_recipe_json.data(); }
+P2M_EXPORT int p2m_get_recipe_len() { return static_cast<int>(g_recipe_json.size()); }
+
+// ---- Phase 37: Interactive Viscous Envelope & Paste-Sculpting WASM API ----
+
+P2M_EXPORT int p2m_viscous_init(int res, double viscosity, int blank_canvas,
+                                int open_sheet, int fmt_code, double noise_pct) {
+    g_json.clear();
+    g_in_pts.clear();
+    g_in_cols.clear();
+    g_verts.clear();
+    g_vcols.clear();
+    g_tris.clear();
+    g_creases.clear();
+    g_obj_text.clear();
+    g_ply_bytes.clear();
+    g_recipe_json.clear();
+
+    res = std::clamp(res, 20, 72);
+    std::string in_path = "/in.ply";
+    if (fmt_code == 1) in_path = "/in.las";
+    else if (fmt_code == 2) in_path = "/in.xyz";
+    else if (fmt_code == 3) in_path = "/in.bin";
+    else if (fmt_code == 4) {
+        if (!load_obj_points_to_xyz("/in.obj", "/in_obj.xyz")) {
+            g_json = "{\"ok\":false,\"error\":\"Failed to extract vertices from OBJ file\"}";
+            return 0;
+        }
+        in_path = "/in_obj.xyz";
+    }
+
+    g_visc_cloud = p2m::PointCloudData{};
+    if (!p2m::load_point_cloud_auto(in_path, g_visc_cloud) || g_visc_cloud.pts.size() < 16) {
+        g_json = "{\"ok\":false,\"error\":\"Failed to load point cloud (>= 16 points)\"}";
+        return 0;
+    }
+    if (noise_pct > 0.0 && !g_visc_cloud.is_lidar_scan) {
+        add_noise_to_cloud(g_visc_cloud, noise_pct);
+    }
+
+    g_in_pts.resize(g_visc_cloud.pts.size() * 3);
+    for (size_t i = 0; i < g_visc_cloud.pts.size(); ++i) {
+        g_in_pts[i * 3 + 0] = static_cast<float>(g_visc_cloud.pts[i].x);
+        g_in_pts[i * 3 + 1] = static_cast<float>(g_visc_cloud.pts[i].y);
+        g_in_pts[i * 3 + 2] = static_cast<float>(g_visc_cloud.pts[i].z);
+    }
+    g_visc_has_rgb = (g_visc_cloud.colors.size() == g_visc_cloud.pts.size() && !g_visc_cloud.colors.empty());
+    if (g_visc_has_rgb) {
+        g_in_cols.resize(g_visc_cloud.colors.size() * 3);
+        for (size_t i = 0; i < g_visc_cloud.colors.size(); ++i) {
+            g_in_cols[i * 3 + 0] = g_visc_cloud.colors[i][0] / 255.0f;
+            g_in_cols[i * 3 + 1] = g_visc_cloud.colors[i][1] / 255.0f;
+            g_in_cols[i * 3 + 2] = g_visc_cloud.colors[i][2] / 255.0f;
+        }
+    }
+
+    p2m::ViscousEnvelopeOptions vopt{};
+    vopt.grid_res = res;
+    vopt.viscosity = std::clamp(viscosity, 0.0, 1.0);
+    vopt.blank_canvas = (blank_canvas != 0);
+    vopt.force_open_sheet = (open_sheet != 0);
+
+    if (!g_visc_sess.initialize(g_visc_cloud.pts, vopt)) {
+        g_json = "{\"ok\":false,\"error\":\"ViscousEnvelopeSession initialization failed\"}";
+        return 0;
+    }
+    g_visc_stroke_count = 0;
+    finalize_viscous_frame(0.0, g_visc_sess.init_stats.total_ms, true, true);
+    return 1;
+}
+
+P2M_EXPORT int p2m_viscous_raycast(double ox, double oy, double oz,
+                                   double dx, double dy, double dz, int prefer_env) {
+    if (!g_visc_sess.initialized) {
+        g_json = "{\"hit\":false}";
+        return 0;
+    }
+    p2m::Vec3d on = g_visc_sess.tf.to_norm({ox, oy, oz});
+    p2m::Vec3d dn = p2m::normalize({dx, dy, dz});
+    auto hit = g_visc_sess.raycast(on, dn, prefer_env != 0);
+    if (!hit.hit) {
+        g_json = "{\"hit\":false}";
+        return 0;
+    }
+    p2m::Vec3d pw = g_visc_sess.tf.to_world(hit.pos);
+    std::ostringstream os;
+    os << std::fixed << std::setprecision(6)
+       << "{\"hit\":true,\"paste\":" << (hit.hit_paste ? "true" : "false")
+       << ",\"x\":" << pw.x << ",\"y\":" << pw.y << ",\"z\":" << pw.z
+       << ",\"nx\":" << hit.normal.x << ",\"ny\":" << hit.normal.y << ",\"nz\":" << hit.normal.z << "}";
+    g_json = os.str();
+    return 1;
+}
+
+P2M_EXPORT int p2m_viscous_stroke(int op_code, double wx, double wy, double wz,
+                                  double norm_radius, double strength, double viscosity, int run_audit) {
+    if (!g_visc_sess.initialized) {
+        g_json = "{\"ok\":false,\"error\":\"Viscous session not initialized\"}";
+        return 0;
+    }
+    p2m::PasteStroke s{};
+    s.op = static_cast<p2m::PasteBrushOp>(std::clamp(op_code, 0, 4));
+    s.center = g_visc_sess.tf.to_norm({wx, wy, wz});
+    s.radius = norm_radius;
+    s.strength = strength;
+    s.viscosity = viscosity;
+
+    auto st = g_visc_sess.apply_stroke(s, true);
+    ++g_visc_stroke_count;
+    finalize_viscous_frame(st.edit_ms, 0.0, run_audit != 0, run_audit != 0);
+    return 1;
+}
+
+P2M_EXPORT int p2m_viscous_reset(double viscosity, int blank_canvas) {
+    if (!g_visc_sess.initialized) {
+        g_json = "{\"ok\":false,\"error\":\"Viscous session not initialized\"}";
+        return 0;
+    }
+    auto t0 = std::chrono::steady_clock::now();
+    g_visc_sess.opts.blank_canvas = (blank_canvas != 0);
+    if (blank_canvas != 0) {
+        if (std::abs(viscosity - g_visc_sess.opts.viscosity) > 1e-4) {
+            g_visc_sess.rebuild_envelope_field(viscosity);
+        }
+        g_visc_sess.reset_blank_canvas();
+    } else {
+        g_visc_sess.reset_auto_coat(viscosity);
+    }
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    finalize_viscous_frame(ms, 0.0, true, true);
+    return 1;
+}
+
+P2M_EXPORT int p2m_viscous_undo() {
+    if (!g_visc_sess.initialized || !g_visc_sess.undo()) {
+        g_json = "{\"ok\":false,\"error\":\"Nothing to undo\"}";
+        return 0;
+    }
+    finalize_viscous_frame(0.1, 0.0, true, true);
+    return 1;
+}
+
+P2M_EXPORT int p2m_viscous_redo() {
+    if (!g_visc_sess.initialized || !g_visc_sess.redo()) {
+        g_json = "{\"ok\":false,\"error\":\"Nothing to redo\"}";
+        return 0;
+    }
+    finalize_viscous_frame(0.1, 0.0, true, true);
+    return 1;
+}
+
+P2M_EXPORT int p2m_viscous_audit_export() {
+    if (!g_visc_sess.initialized) {
+        g_json = "{\"ok\":false,\"error\":\"Viscous session not initialized\"}";
+        return 0;
+    }
+    finalize_viscous_frame(0.0, 0.0, true, true);
+    return 1;
+}
 
 }  // extern "C"

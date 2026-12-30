@@ -112,5 +112,18 @@ jobs:
           print("CI POLYFIT-LITE:", jp)
           assert jp["polyfit_lite"] is True and jp["tris"] <= 32
           assert jp["si"] == 0 and jp["bnd_e"] == 0 and jp["nme"] == 0 and jp["deg"] == 0 and jp["chi"] == 2
+
+          # 4. Phase 37: Viscous Envelope + Macro Paste Recipe determinism & exact SI=0 audit
+          with open("ci_recipe.json", "w") as f:
+              f.write('{"resolution":32,"viscosity":0.6,"blank_canvas":false,"strokes":[{"op":"add","cx":0,"cy":0.6,"cz":0,"r":0.28,"strength":0.7,"viscosity":0.6},{"op":"smooth","cx":0,"cy":0.6,"cz":0,"r":0.30,"strength":0.7,"viscosity":0.6},{"op":"thin","cx":0,"cy":-0.6,"cz":0,"r":0.28,"strength":0.8,"viscosity":0.2}]}')
+          v_cmd = ["./build/p2m_sota_runner", "--in", "ci_sphere.xyz", "--res", "32",
+                   "--viscous", "--viscosity", "0.60", "--paste-recipe", "ci_recipe.json"]
+          rv1 = subprocess.run(v_cmd + ["--out", "ci_v1.obj"], capture_output=True, text=True, check=True)
+          subprocess.run(v_cmd + ["--out", "ci_v2.obj"], capture_output=True, text=True, check=True)
+          assert hashlib.sha256(open("ci_v1.obj", "rb").read()).hexdigest() == hashlib.sha256(open("ci_v2.obj", "rb").read()).hexdigest()
+          jv = json.loads([l for l in rv1.stdout.splitlines() if l.strip().startswith("{")][-1])
+          print("CI VISCOUS:", jv)
+          assert jv["viscous"] is True and jv["viscous_strokes"] == 3
+          assert jv["si"] == 0 and jv["bnd_e"] == 0 and jv["nme"] == 0 and jv["deg"] == 0 and jv["chi"] == 2
           print("CI_DETERMINISM_AND_SI0_PASS")
           EOF

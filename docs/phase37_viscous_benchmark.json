@@ -1,0 +1,163 @@
+{
+  "results": [
+    {
+      "case": "holed_sphere_32deg",
+      "mode": "Baseline OD-GWN (N=48)",
+      "tris": 6086,
+      "ms": 418.4,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 2,
+      "cd": 0.01765,
+      "rms": 0.02141,
+      "p95": 0.03989,
+      "extra": "cap_r=0.976, max_sag=0.121"
+    },
+    {
+      "case": "holed_sphere_32deg",
+      "mode": "ViscousEnvelope v=0.00",
+      "tris": 33436,
+      "ms": 114.6,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 2,
+      "cd": 0.02101,
+      "rms": 0.02604,
+      "p95": 0.04983,
+      "extra": "bridge_r=0.048, cap_r=0.934, max_sag=0.114"
+    },
+    {
+      "case": "holed_sphere_32deg",
+      "mode": "ViscousEnvelope v=0.45",
+      "tris": 33444,
+      "ms": 116.9,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 2,
+      "cd": 0.02089,
+      "rms": 0.02705,
+      "p95": 0.05102,
+      "extra": "bridge_r=0.142, cap_r=0.926, max_sag=0.128"
+    },
+    {
+      "case": "holed_sphere_32deg",
+      "mode": "ViscousEnvelope v=0.85",
+      "tris": 33572,
+      "ms": 112.5,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 2,
+      "cd": 0.02092,
+      "rms": 0.02692,
+      "p95": 0.04985,
+      "extra": "bridge_r=0.217, cap_r=0.928, max_sag=0.128"
+    },
+    {
+      "case": "holed_sphere_32deg",
+      "mode": "Macro Brush: Add+Smooth (3 strokes)",
+      "tris": 33708,
+      "ms": 120.5,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 2,
+      "cd": 0.01888,
+      "rms": 0.02085,
+      "p95": 0.04049,
+      "extra": "cap_r=0.981, max_sag=0.039"
+    },
+    {
+      "case": "bumpy_ribbed_sphere",
+      "mode": "Thick Paste Auto-Coat (v=0.90)",
+      "tris": 44792,
+      "ms": 152.0,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 2,
+      "cd": 0.02568,
+      "rms": 0.03374,
+      "p95": 0.08913,
+      "extra": "Thick rounded coat over ridges"
+    },
+    {
+      "case": "bumpy_ribbed_sphere",
+      "mode": "Macro Brush: Thin/Reveal Relief",
+      "tris": 45228,
+      "ms": 157.0,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 2,
+      "cd": 0.02337,
+      "rms": 0.03131,
+      "p95": 0.07863,
+      "extra": "CD improved -9.0% back to crisp ridges!"
+    },
+    {
+      "case": "torus_blank_canvas",
+      "mode": "Blank-Canvas Coat Paint (16 strokes)",
+      "tris": 15396,
+      "ms": 115.8,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 0,
+      "cd": 0.0793,
+      "rms": 0.07967,
+      "p95": 0.0913,
+      "extra": "Painted from 0 tris -> watertight torus (chi=0)!"
+    },
+    {
+      "case": "open_wavy_sheet",
+      "mode": "Auto Open-Sheet Viscous Coat (v=0.35)",
+      "tris": 25200,
+      "ms": 78.3,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 0,
+      "cd": 0.04577,
+      "rms": 0.04643,
+      "p95": 0.05577,
+      "extra": "open_sheet=True, bridge_r=0.118"
+    }
+  ],
+  "determinism": [
+    {
+      "case": "holed_visc_085",
+      "match": true,
+      "sha256": "e3487ad8b3f87460"
+    },
+    {
+      "case": "bumpy_thin_recipe",
+      "match": true,
+      "sha256": "934c07e44efe7469"
+    },
+    {
+      "case": "torus_blank_paint",
+      "match": true,
+      "sha256": "b5c19689972ed190"
+    },
+    {
+      "case": "open_sheet_coat",
+      "match": true,
+      "sha256": "f0d2f6c42107f228"
+    }
+  ],
+  "all_zero_defect": true,
+  "all_deterministic": true
+}

@@ -29,6 +29,7 @@
 #include "p2m/surface_fairing.hpp"
 #include "p2m/temporal_4d.hpp"
 #include "p2m/topology_audit.hpp"
+#include "p2m/viscous_envelope.hpp"
 
 #include <algorithm>
 #include <array>
@@ -169,6 +170,12 @@ struct RunnerOptions {
     double decimate_ang_deg = 2.2;// Max triangle normal rotation on flat collapse
     bool use_peel_pinholes = false;// Phase 31: Deterministic C++20 Top-Down Homotopy Pinhole Peeling
     bool use_udf = false;         // Phase 33: Clean-Room Edge-Canonical Kuhn-6 MeshUDF (Zero-Thickness / Non-Orientable)
+    // Phase 37: Viscous Envelope Reconstruction & Interactive SI=0 Paste-Sculpting
+    bool use_viscous = false;
+    double viscosity = 0.45;
+    bool viscous_blank = false;
+    std::string paste_recipe_path;
+    std::string save_recipe_path;
 };
 
 struct SingleRunStats {
@@ -214,6 +221,9 @@ struct SingleRunStats {
     p2m::HomotopyPeelStats peel_stats{};
     p2m::MeshUdfStats udf_stats{};
     bool used_udf = false;
+    bool used_viscous = false;
+    p2m::ViscousEnvelopeInitStats viscous_init{};
+    size_t viscous_strokes_applied = 0;
     int reported_N = 64;
     p2m::NormTransform tf{};
     bool has_normalized_mesh = false;
@@ -231,6 +241,42 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
     std::vector<p2m::Vec3d> pts = raw_world_pts;
     auto tf = p2m::normalize_point_cloud(pts, 0.80);
     out_st.tf = tf;
+
+    // Phase 37: Opt-in Viscous Envelope Reconstruction & Deterministic Paste-Recipe Replay
+    if (opt.use_viscous) {
+        p2m::ViscousEnvelopeOptions vopt{};
+        vopt.grid_res = std::clamp(opt.grid_N, 16, 128);
+        vopt.viscosity = std::clamp(opt.viscosity, 0.0, 1.0);
+        vopt.blank_canvas = opt.viscous_blank;
+        vopt.force_open_sheet = opt.open_mode;
+        p2m::ViscousEnvelopeSession sess;
+        if (!sess.initialize(raw_world_pts, vopt)) return false;
+        size_t applied = 0;
+        if (!opt.paste_recipe_path.empty()) {
+            applied = sess.apply_recipe_file(opt.paste_recipe_path);
+        }
+        if (!opt.save_recipe_path.empty()) {
+            std::ofstream ofs(opt.save_recipe_path);
+            if (ofs) ofs << sess.serialize_recipe_json();
+        }
+        double ext_ms = 0.0;
+        out_mesh = sess.extract_mesh_normalized(&ext_ms);
+        out_st.tf = sess.tf;
+        out_st.tree_ms = sess.init_stats.tight_ms;
+        out_st.prim_ms = sess.init_stats.envelope_ms;
+        out_st.contour_ms = ext_ms;
+        out_st.used_viscous = true;
+        out_st.viscous_init = sess.init_stats;
+        out_st.viscous_strokes_applied = applied;
+        out_st.reported_N = sess.N;
+        if (unnormalize_output) {
+            p2m::unnormalize_mesh(out_mesh, sess.tf);
+            out_st.has_normalized_mesh = false;
+        } else {
+            out_st.has_normalized_mesh = true;
+        }
+        return !out_mesh.tris.empty();
+    }
 
     // Phase 33: Opt-in Edge-Canonical Kuhn-6 MeshUDF mode for zero-thickness / non-orientable / T-junction sheets
     if (opt.use_udf) {
@@ -1913,6 +1959,11 @@ static int run_one_cli(int argc, char** argv) {
             else if (a == "--decimate-ang" && i + 1 < argc) { opt.use_fair = true; opt.use_decimate = true; opt.decimate_ang_deg = std::clamp(std::stod(argv[++i]), 0.5, 10.0); }
             else if (a == "--peel-pinholes") { opt.use_peel_pinholes = true; }
             else if (a == "--udf") { opt.use_udf = true; }
+            else if (a == "--viscous") { opt.use_viscous = true; }
+            else if (a == "--viscosity" && i + 1 < argc) { opt.use_viscous = true; opt.viscosity = std::clamp(std::stod(argv[++i]), 0.0, 1.0); }
+            else if (a == "--viscous-blank") { opt.use_viscous = true; opt.viscous_blank = true; }
+            else if (a == "--paste-recipe" && i + 1 < argc) { opt.use_viscous = true; opt.paste_recipe_path = argv[++i]; }
+            else if (a == "--save-recipe" && i + 1 < argc) { opt.use_viscous = true; opt.save_recipe_path = argv[++i]; }
             else if (a == "--subdiv" && i + 1 < argc) { opt.use_fair = true; opt.subdiv_iters = std::clamp(std::stoi(argv[++i]), 0, 2); }
             else if (a == "--sor") sor_mode = 2;
             else if (a == "--auto-sor") sor_mode = 1;
@@ -2061,6 +2112,11 @@ static int run_one_cli(int argc, char** argv) {
     std::string method_str;
     if (use_lidar) {
         method_str = "SensorLattice-LiDAR";
+    } else if (st.used_viscous) {
+        std::ostringstream vs;
+        vs << "ViscousEnvelope(v=" << std::fixed << std::setprecision(2) << opt.viscosity << ")+N" << st.reported_N;
+        if (st.viscous_strokes_applied > 0) vs << "+Edits(" << st.viscous_strokes_applied << ")";
+        method_str = vs.str();
     } else if (st.used_udf) {
         method_str = "EdgeCanonical-MeshUDF+N" + std::to_string(st.reported_N);
     } else if (use_tiling) {
@@ -2135,6 +2191,11 @@ static int run_one_cli(int argc, char** argv) {
               << ",\"cad_lock\":" << (st.used_cad_lock ? "true" : "false")
               << ",\"brep\":" << (st.used_brep ? "true" : "false")
               << ",\"polyfit_lite\":" << (st.used_polyfit_lite ? "true" : "false")
+              << ",\"viscous\":" << (st.used_viscous ? "true" : "false")
+              << ",\"viscosity\":" << std::setprecision(2) << opt.viscosity
+              << ",\"viscous_open_sheet\":" << (st.viscous_init.detected_open_sheet ? "true" : "false")
+              << ",\"viscous_bridge_r\":" << std::setprecision(4) << st.viscous_init.bridge_radius
+              << ",\"viscous_strokes\":" << st.viscous_strokes_applied
               << ",\"sparse_corners\":" << st.sparse_corners
               << ",\"input_fmt\":\"" << cloud.format << "\""
               << ",\"has_rgb\":" << (has_rgb ? "true" : "false")

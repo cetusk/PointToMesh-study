@@ -351,7 +351,7 @@
 <body>
 <div class="mob-backdrop" id="mobBackdrop"></div>
 <header class="mob-header">
-  <div class="mob-brand">P2M <span class="tag">v35</span></div>
+  <div class="mob-brand">P2M <span class="tag">v36</span></div>
   <div class="mob-mode-seg" id="mobModeSeg">
     <button data-mode="auto" class="active">Auto</button>
     <button data-mode="viscous">糊塗り</button>
@@ -387,7 +387,7 @@
       </div>
     </div>
     <div class="brand">
-      <h1>PointToMesh-study <span class="tag">WASM v35</span></h1>
+      <h1>PointToMesh-study <span class="tag">WASM v36</span></h1>
       <p>C++20 厳密位相再構成＋<strong>粘性包絡糊塗りスカルプト（SI=0）</strong>＋<code>orient3d_exact</code> 監査器をブラウザ内 WebAssembly で実行</p>
       <div class="brand-links">
         <a class="nav-pill" href="https://github.com/cetusk/PointToMesh-study" target="_blank" rel="noopener">GitHub Repo</a>
@@ -445,6 +445,7 @@
           <option value="2">Auto (--auto-open)</option>
           <option value="1">Force (--open)</option>
           <option value="3">Zero-Thickness MeshUDF (--udf)</option>
+          <option value="4">SV-VER 4-Pillar PDE (--sv-ver)</option>
         </select>
       </div>
       <div class="ctrl-row">
@@ -1448,6 +1449,12 @@
     if (r.used_jet_subdiv) primParts.push("JetSubdiv-OD");
     if (r.auto_open_trig) primParts.push("Auto-Open");
     if (r.open_trimmed > 0) primParts.push(`Trimmed: ${r.open_trimmed.toLocaleString()}`);
+    if (r.sv_ver) {
+      primParts.push(`SV-VER N=${r.sv_eff_N}`);
+      if (r.sv_zopen) primParts.push("Zero-Thick Open");
+      else if (r.sv_total_bricks > 0) primParts.push(`Bricks ${(100 * r.sv_bricks / r.sv_total_bricks).toFixed(0)}%`);
+      primParts.push(`PDE ${Number(r.sv_pde_ms || 0).toFixed(0)}ms`);
+    }
     if (r.viscous) {
       primParts.push(`Viscosity ${Number(r.viscosity || 0).toFixed(2)}`);
       primParts.push(`BridgeR ${Number(r.viscous_bridge_r || 0).toFixed(3)}`);
@@ -1476,7 +1483,7 @@
       `Input: ${data.num_pts.toLocaleString()} pts · Exact Audit: ${data.audit_ms.toFixed(1)} ms`;
 
     const openVal = parseInt(document.getElementById("openSel").value, 10);
-    const isOpen = !r.viscous && (r.lidar_mode || r.tiles_run > 1 || r.auto_open_trig || openVal === 1 || openVal === 3);
+    const isOpen = !r.viscous && (r.lidar_mode || r.tiles_run > 1 || r.auto_open_trig || r.sv_zopen || openVal === 1 || openVal === 3);
     const pills = (data.viscous && nTris === 0)
       ? [{ k: "BLANK CANVAS (塗り絵待機)", cls: "warn" }, { k: "左ドラッグで糊を塗る", cls: "ok" }]
       : (data.audited === false)
@@ -1508,7 +1515,7 @@
   }
 
   // ---- WebAssembly Worker Bridge ----
-  const worker = new Worker("./worker.js?v=p38");
+  const worker = new Worker("./worker.js?v=p39");
   let workerReady = false;
 
   const AUTO_PHASE_LABELS = {

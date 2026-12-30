@@ -86,8 +86,8 @@
   </div>
 
   <div class="note">
-    <strong>100% 実アルゴリズム・トレース描画:</strong>
-    この動画のすべての点群・法線ベクトル・粗密 RG 超点（<code>depth=2: 41</code> / <code>depth=3: 187</code>）・<code>Patch-DWG</code> 反復＆単一パッチ多数決スナップ（<code>93.50% → 99.83%</code>）・150 枚の実 <code>OD-GWN</code> 巻き数断面・<code>SubSec-1M</code> 3 層 Brick（粗 529 / 1 層膨張 +1,052 / フロンティア閉包 +21）・実 1 セルの <code>Kuhn-6</code> 6 四面体分割・<code>FairOD</code> 実変位緩和・<code>AdaptSubdiv-OD + CreaseSnap</code>・<code>Decimate-SI0</code> 4 パス縮約は、すべて C++20 本番ヘッダが出力した実中間データから直接レンダリングしています（全 13 段階で <code>SI=0 · BndE=0 · NME=0 · Deg=0</code> を厳密確認）。
+    <strong>100% 実アルゴリズム・トレース描画（基盤コア解説・Phase 32 収録）:</strong>
+    この動画は、最新主力 <code>SV-VER++</code>（Phase 45・<code>MLS-UDF</code>・Lean 4 形式検証カーネル）の土台となっている基盤 C++20 コアの動作を解説しています。すべての点群・法線ベクトル・粗密 RG 超点（<code>depth=2: 41</code> / <code>depth=3: 187</code>）・<code>Patch-DWG</code> 反復＆単一パッチ多数決スナップ（<code>93.50% → 99.83%</code>）・150 枚の実 <code>OD-GWN</code> 巻き数断面・<code>SubSec-1M</code> 3 層 Brick（粗 529 / 1 層膨張 +1,052 / フロンティア閉包 +21）・実 1 セルの <code>Kuhn-6</code> 6 四面体分割・<code>FairOD</code> 実変位緩和・<code>AdaptSubdiv-OD + CreaseSnap</code>・<code>Decimate-SI0</code> 4 パス縮約は、C++20 本番ヘッダの実中間データから直接レンダリングしています（全 13 段階で <code>SI=0 · BndE=0 · NME=0 · Deg=0</code> を厳密確認）。
   </div>
 </div>
 <script>

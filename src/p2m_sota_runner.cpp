@@ -170,8 +170,9 @@ struct RunnerOptions {
     double decimate_ang_deg = 2.2;// Max triangle normal rotation on flat collapse
     bool use_peel_pinholes = false;// Phase 31: Deterministic C++20 Top-Down Homotopy Pinhole Peeling
     bool use_udf = false;         // Phase 33: Clean-Room Edge-Canonical Kuhn-6 MeshUDF (Zero-Thickness / Non-Orientable)
-    // Phase 37: Viscous Envelope Reconstruction & Interactive SI=0 Paste-Sculpting
+    // Phase 37/38: Viscous Envelope Reconstruction & Autonomous Paste-Sculpting
     bool use_viscous = false;
+    bool use_viscous_auto = false;
     double viscosity = 0.45;
     bool viscous_blank = false;
     std::string paste_recipe_path;
@@ -222,7 +223,9 @@ struct SingleRunStats {
     p2m::MeshUdfStats udf_stats{};
     bool used_udf = false;
     bool used_viscous = false;
+    bool used_viscous_auto = false;
     p2m::ViscousEnvelopeInitStats viscous_init{};
+    p2m::AutoPaintPlan viscous_auto_plan{};
     size_t viscous_strokes_applied = 0;
     int reported_N = 64;
     p2m::NormTransform tf{};
@@ -242,7 +245,7 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
     auto tf = p2m::normalize_point_cloud(pts, 0.80);
     out_st.tf = tf;
 
-    // Phase 37: Opt-in Viscous Envelope Reconstruction & Deterministic Paste-Recipe Replay
+    // Phase 37/38: Opt-in Viscous Envelope Reconstruction, Autonomous Painter & Paste-Recipe Replay
     if (opt.use_viscous) {
         p2m::ViscousEnvelopeOptions vopt{};
         vopt.grid_res = std::clamp(opt.grid_N, 16, 128);
@@ -252,8 +255,13 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         p2m::ViscousEnvelopeSession sess;
         if (!sess.initialize(raw_world_pts, vopt)) return false;
         size_t applied = 0;
+        if (opt.use_viscous_auto) {
+            out_st.viscous_auto_plan = sess.run_auto_paint(opt.viscous_blank);
+            out_st.used_viscous_auto = true;
+            applied += out_st.viscous_auto_plan.steps.size();
+        }
         if (!opt.paste_recipe_path.empty()) {
-            applied = sess.apply_recipe_file(opt.paste_recipe_path);
+            applied += sess.apply_recipe_file(opt.paste_recipe_path);
         }
         if (!opt.save_recipe_path.empty()) {
             std::ofstream ofs(opt.save_recipe_path);
@@ -1960,6 +1968,7 @@ static int run_one_cli(int argc, char** argv) {
             else if (a == "--peel-pinholes") { opt.use_peel_pinholes = true; }
             else if (a == "--udf") { opt.use_udf = true; }
             else if (a == "--viscous") { opt.use_viscous = true; }
+            else if (a == "--viscous-auto") { opt.use_viscous = true; opt.use_viscous_auto = true; }
             else if (a == "--viscosity" && i + 1 < argc) { opt.use_viscous = true; opt.viscosity = std::clamp(std::stod(argv[++i]), 0.0, 1.0); }
             else if (a == "--viscous-blank") { opt.use_viscous = true; opt.viscous_blank = true; }
             else if (a == "--paste-recipe" && i + 1 < argc) { opt.use_viscous = true; opt.paste_recipe_path = argv[++i]; }
@@ -2114,8 +2123,12 @@ static int run_one_cli(int argc, char** argv) {
         method_str = "SensorLattice-LiDAR";
     } else if (st.used_viscous) {
         std::ostringstream vs;
-        vs << "ViscousEnvelope(v=" << std::fixed << std::setprecision(2) << opt.viscosity << ")+N" << st.reported_N;
-        if (st.viscous_strokes_applied > 0) vs << "+Edits(" << st.viscous_strokes_applied << ")";
+        if (st.used_viscous_auto) {
+            vs << "AutoViscousPainter+N" << st.reported_N << "+Strokes(" << st.viscous_strokes_applied << ")";
+        } else {
+            vs << "ViscousEnvelope(v=" << std::fixed << std::setprecision(2) << opt.viscosity << ")+N" << st.reported_N;
+            if (st.viscous_strokes_applied > 0) vs << "+Edits(" << st.viscous_strokes_applied << ")";
+        }
         method_str = vs.str();
     } else if (st.used_udf) {
         method_str = "EdgeCanonical-MeshUDF+N" + std::to_string(st.reported_N);
@@ -2192,6 +2205,11 @@ static int run_one_cli(int argc, char** argv) {
               << ",\"brep\":" << (st.used_brep ? "true" : "false")
               << ",\"polyfit_lite\":" << (st.used_polyfit_lite ? "true" : "false")
               << ",\"viscous\":" << (st.used_viscous ? "true" : "false")
+              << ",\"viscous_auto\":" << (st.used_viscous_auto ? "true" : "false")
+              << ",\"auto_holes\":" << st.viscous_auto_plan.detected_holes
+              << ",\"auto_noisy\":" << st.viscous_auto_plan.detected_noisy_patches
+              << ",\"auto_relief\":" << st.viscous_auto_plan.detected_relief_patches
+              << ",\"auto_noise_score\":" << std::setprecision(3) << st.viscous_auto_plan.global_noise_score
               << ",\"viscosity\":" << std::setprecision(2) << opt.viscosity
               << ",\"viscous_open_sheet\":" << (st.viscous_init.detected_open_sheet ? "true" : "false")
               << ",\"viscous_bridge_r\":" << std::setprecision(4) << st.viscous_init.bridge_radius

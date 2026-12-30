@@ -1,0 +1,153 @@
+{
+  "results": [
+    {
+      "case": "holed_sphere_32deg",
+      "mode": "Uniform Viscous v=0.55",
+      "tris": 33448,
+      "ms": 101.3,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 2,
+      "cd": 0.02025,
+      "rms": 0.02493,
+      "p95": 0.04752,
+      "extra": "max_sag=0.111, holes=0, strokes=0"
+    },
+    {
+      "case": "holed_sphere_32deg",
+      "mode": "Autonomous Painter (--viscous-auto)",
+      "tris": 33980,
+      "ms": 116.9,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 2,
+      "cd": 0.01922,
+      "rms": 0.02285,
+      "p95": 0.04278,
+      "extra": "max_sag=0.012, holes=1, strokes=55"
+    },
+    {
+      "case": "holed_sphere_32deg",
+      "mode": "Autonomous From Blank (--viscous-auto --viscous-blank)",
+      "tris": 34672,
+      "ms": 257.0,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 2,
+      "cd": 0.02333,
+      "rms": 0.02649,
+      "p95": 0.04558,
+      "extra": "max_sag=0.010, holes=1, strokes=136"
+    },
+    {
+      "case": "mixed_hole_ridges_noise",
+      "mode": "Uniform Thick Paste (v=0.85)",
+      "tris": 40580,
+      "ms": 121.6,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 2,
+      "cd": 0.02705,
+      "rms": 0.03529,
+      "p95": 0.08743,
+      "extra": "holes=0, noisy=0, relief=0, strokes=0"
+    },
+    {
+      "case": "mixed_hole_ridges_noise",
+      "mode": "Autonomous Painter (--viscous-auto)",
+      "tris": 40956,
+      "ms": 145.7,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 2,
+      "cd": 0.02329,
+      "rms": 0.02884,
+      "p95": 0.07092,
+      "extra": "holes=1, noisy=20, relief=32, strokes=54"
+    },
+    {
+      "case": "noisy_sphere_1.2pct",
+      "mode": "Uniform Low Viscous (v=0.10)",
+      "tris": 30716,
+      "ms": 112.8,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 2,
+      "cd": 0.01847,
+      "rms": 0.02029,
+      "p95": 0.03938,
+      "extra": "noise=0.00, noisy=0, strokes=0"
+    },
+    {
+      "case": "noisy_sphere_1.2pct",
+      "mode": "Autonomous Painter (--viscous-auto)",
+      "tris": 30320,
+      "ms": 133.7,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 2,
+      "cd": 0.01859,
+      "rms": 0.02038,
+      "p95": 0.03968,
+      "extra": "noise=0.71, noisy=20, strokes=21"
+    },
+    {
+      "case": "open_wavy_sheet",
+      "mode": "Autonomous Painter (--viscous-auto)",
+      "tris": 24876,
+      "ms": 77.8,
+      "si": 0,
+      "bnd_e": 0,
+      "nme": 0,
+      "deg": 0,
+      "chi": 2,
+      "cd": 0.05538,
+      "rms": 0.05678,
+      "p95": 0.0718,
+      "extra": "open_sheet=True, strokes=35"
+    }
+  ],
+  "determinism": [
+    {
+      "case": "auto_holed_sphere",
+      "match": true,
+      "sha256": "630151aca8edbb7e"
+    },
+    {
+      "case": "auto_holed_from_blank",
+      "match": true,
+      "sha256": "3dd086e181766741"
+    },
+    {
+      "case": "auto_mixed_defect",
+      "match": true,
+      "sha256": "cfcc4853a70278d5"
+    },
+    {
+      "case": "auto_noisy_sphere",
+      "match": true,
+      "sha256": "bfd18abea8b55f11"
+    },
+    {
+      "case": "auto_recipe_save_replay_roundtrip",
+      "match": true,
+      "sha256": "dbe81627e47b6627"
+    }
+  ],
+  "all_zero_defect": true,
+  "all_deterministic": true
+}

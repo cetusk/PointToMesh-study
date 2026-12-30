@@ -1,4 +1,4 @@
-name: Build WASM v34 and Compressed Paper PDF
+name: Build WASM v35 and Compressed Paper PDF
 
 on:
   workflow_dispatch:
@@ -14,12 +14,12 @@ jobs:
         with:
           version: latest
 
-      - name: Compile WebAssembly v34 (p2m_wasm.js + p2m_wasm.wasm)
+      - name: Compile WebAssembly v35 (p2m_wasm.js + p2m_wasm.wasm)
         run: |
           em++ --version
           bash wasm/build_wasm.sh web/wasm
 
-      - name: Node.js WASM v34 Smoke Test (Closed + MeshUDF + PolyFit-Lite + Viscous Paste Studio)
+      - name: Node.js WASM v35 Smoke Test (Closed + MeshUDF + PolyFit-Lite + Viscous Auto-Painter)
         run: |
           node - <<'EOF'
           const fs = require('fs');
@@ -140,13 +140,24 @@ jobs:
             if (!rvCoat.ok || rvCoat.audit.tris < 40 || rvCoat.audit.si !== 0 || rvCoat.audit.bnd_e !== 0 || rvCoat.audit.nme !== 0) {
               throw new Error('WASM Viscous blank coat failed');
             }
-            console.log('WASM_V34_SMOKE_ALL_PASS');
+            // 5. Phase 38: Autonomous Viscous Painter (_p2m_viscous_auto_plan + _p2m_viscous_auto_run)
+            if (!M._p2m_viscous_auto_plan(1)) throw new Error('WASM auto_plan failed');
+            let rPlan = JSON.parse(M.UTF8ToString(M._p2m_get_json_ptr()));
+            console.log('WASM AUTO PLAN:', rPlan.steps.length, 'steps, holes=', rPlan.holes);
+            if (!rPlan.ok || rPlan.steps.length < 10) throw new Error('WASM auto_plan too few steps');
+            if (!M._p2m_viscous_auto_run(0)) throw new Error('WASM auto_run failed');
+            let rAuto = JSON.parse(M.UTF8ToString(M._p2m_get_json_ptr()));
+            console.log('WASM AUTO RUN:', rAuto.audit, 'strokes=', rAuto.strokes);
+            if (!rAuto.ok || rAuto.audit.si !== 0 || rAuto.audit.bnd_e !== 0 || rAuto.audit.nme !== 0 || rAuto.audit.chi !== 2) {
+              throw new Error('WASM auto_run audit failed');
+            }
+            console.log('WASM_V35_SMOKE_ALL_PASS');
           })();
           EOF
 
       - uses: actions/upload-artifact@v4
         with:
-          name: wasm-v34
+          name: wasm-v35
           path: |
             web/wasm/p2m_wasm.js
             web/wasm/p2m_wasm.wasm

@@ -119,6 +119,22 @@ struct ViscousRaycastHit {
     double t = 0.0;
 };
 
+struct AutoPaintStep {
+    PasteStroke stroke{};
+    uint8_t phase = 0;  // 1=Coat, 2=HoleBridge, 3=NoiseSmooth, 4=ReliefThin
+    Vec3d normal{0.0, 1.0, 0.0};
+};
+
+struct AutoPaintPlan {
+    std::vector<AutoPaintStep> steps;
+    double plan_ms = 0.0;
+    double global_noise_score = 0.0;
+    int detected_holes = 0;
+    int detected_noisy_patches = 0;
+    int detected_relief_patches = 0;
+    bool from_blank = false;
+};
+
 namespace detail {
 
 // Exact 1D Felzenszwalb-Huttenlocher squared Euclidean distance transform.
@@ -896,6 +912,50 @@ public:
         }
     }
 
+    // Seal any trapped hollow air pocket enclosed inside a closed painted viscous envelope!
+    // Keeps partial/open painted patches untouched (interior still reachable from outside),
+    // while seamlessly solidifying the interior the instant the outer coat closes all around!
+    void fill_enclosed_cavities() {
+        const size_t total = static_cast<size_t>(M) * M * M;
+        const size_t M2 = static_cast<size_t>(M) * M;
+        std::vector<uint8_t> ext(total, 0);
+        std::vector<uint32_t> q;
+        q.reserve(total / 2);
+        auto try_push = [&](int ix, int iy, int iz) {
+            size_t id = gidx(ix, iy, iz);
+            if (ext[id] || f_live[id] < 0.0f) return;
+            ext[id] = 1;
+            q.push_back(static_cast<uint32_t>(id));
+        };
+        for (int a = 0; a < M; ++a) {
+            for (int b = 0; b < M; ++b) {
+                try_push(0, a, b); try_push(N, a, b);
+                try_push(a, 0, b); try_push(a, N, b);
+                try_push(a, b, 0); try_push(a, b, N);
+            }
+        }
+        size_t head = 0;
+        while (head < q.size()) {
+            uint32_t cur = q[head++];
+            int iz = static_cast<int>(cur / M2);
+            int rem = static_cast<int>(cur - static_cast<size_t>(iz) * M2);
+            int iy = rem / M;
+            int ix = rem - iy * M;
+            if (ix > 0) try_push(ix - 1, iy, iz);
+            if (ix < N) try_push(ix + 1, iy, iz);
+            if (iy > 0) try_push(ix, iy - 1, iz);
+            if (iy < N) try_push(ix, iy + 1, iz);
+            if (iz > 0) try_push(ix, iy, iz - 1);
+            if (iz < N) try_push(ix, iy, iz + 1);
+        }
+        const float seal_val = static_cast<float>(-0.5 * h);
+        for (size_t i = 0; i < total; ++i) {
+            if (!ext[i] && f_live[i] >= 0.0f) {
+                f_live[i] = std::min(f_tight[i], seal_val);
+            }
+        }
+    }
+
     // Apply a single macro brush stroke on the local 3D bounding box of f_live.
     // Records a compact UndoPatch + deterministic PasteStroke log.
     ViscousStrokeStats apply_stroke(const PasteStroke& in_stroke, bool record_undo = true) {
@@ -1149,6 +1209,9 @@ public:
         }
 
         enforce_outer_shell(f_live);
+        if (s.op == PasteBrushOp::Coat && !init_stats.detected_open_sheet) {
+            fill_enclosed_cavities();
+        }
 
         if (record_undo) {
             UndoPatch patch;
@@ -1449,10 +1512,344 @@ public:
         return mesh;
     }
 
-    // Export deterministic JSON recipe of all brush strokes (CLI <-> WebAssembly Studio)
-    std::string serialize_recipe_json() const {
+    // Phase 38: Autonomous Viscous Painter Planner (100% deterministic, zero pretrained weights).
+    // Inspects the point cloud from the outside via 3 geometric diagnostics:
+    //   1. Hole/Gap Detector (high D(x) on surface band + Hermite tangent-cone sag estimator)
+    //   2. Local Noise Detector (RMS |F_tight(p_i)| / h per spatial bin)
+    //   3. Clean Relief Detector (dense clean regions where |F_env - F_tight| is large)
+    // Synthesizes a 4-phase macro stroke sequence (Coat -> Hole Bridge -> Noise Level -> Relief Thin).
+    AutoPaintPlan plan_auto_paint(bool from_blank_canvas = false) const {
+        auto t0 = std::chrono::steady_clock::now();
+        AutoPaintPlan plan{};
+        plan.from_blank = from_blank_canvas;
+        if (!initialized) return plan;
+
+        const double h_d = h;
+        const size_t n_pts = norm_pts.size();
+
+        // 0. Coarse 8x8x8 spatial bin local noise diagnostic: RMS(|F_tight(p)|) / h
+        constexpr int BN = 8;
+        constexpr size_t BN3 = static_cast<size_t>(BN) * BN * BN;
+        std::vector<double> bin_sq(BN3, 0.0);
+        std::vector<uint32_t> bin_cnt(BN3, 0u);
+        std::vector<Vec3d> bin_cen(BN3, {0.0, 0.0, 0.0});
+        auto b_index = [&](const Vec3d& p) noexcept -> size_t {
+            int bx = std::clamp(static_cast<int>(std::floor((p.x + B) / (2.0 * B) * BN)), 0, BN - 1);
+            int by = std::clamp(static_cast<int>(std::floor((p.y + B) / (2.0 * B) * BN)), 0, BN - 1);
+            int bz = std::clamp(static_cast<int>(std::floor((p.z + B) / (2.0 * B) * BN)), 0, BN - 1);
+            return (static_cast<size_t>(bz) * BN + by) * BN + bx;
+        };
+
+        const size_t pt_step = std::max<size_t>(1, n_pts / 6000);
+        double glob_sq = 0.0;
+        size_t glob_n = 0;
+        for (size_t i = 0; i < n_pts; i += pt_step) {
+            const Vec3d& p = norm_pts[i];
+            double fv = init_stats.detected_open_sheet
+                ? static_cast<double>(sample_field(dist_pts, p))
+                : static_cast<double>(sample_field(f_tight, p));
+            double sq = fv * fv;
+            glob_sq += sq;
+            ++glob_n;
+            size_t bi = b_index(p);
+            bin_sq[bi] += sq;
+            bin_cnt[bi] += 1u;
+            bin_cen[bi] = bin_cen[bi] + p;
+        }
+        std::vector<double> bin_noise(BN3, 0.0);
+        for (size_t bi = 0; bi < BN3; ++bi) {
+            if (bin_cnt[bi] >= 4) {
+                bin_noise[bi] = std::sqrt(bin_sq[bi] / static_cast<double>(bin_cnt[bi])) / h_d;
+                bin_cen[bi] = bin_cen[bi] / static_cast<double>(bin_cnt[bi]);
+            }
+        }
+        plan.global_noise_score = (glob_n > 0) ? (std::sqrt(glob_sq / static_cast<double>(glob_n)) / h_d) : 0.0;
+
+        // Helper: collect surface-band voxels
+        struct SurfCand {
+            Vec3d pos;
+            double score;
+            size_t id;
+        };
+
+        // 1. Phase 1 (Optional Blank-Canvas Exterior Spiral Coat):
+        //    When animating from blank canvas, greedily sweep Coat strokes top-to-bottom around the envelope!
+        if (from_blank_canvas) {
+            std::vector<Vec3d> surf_pts;
+            surf_pts.reserve(static_cast<size_t>(N) * N * 2);
+            const float band = static_cast<float>(0.85 * h_d);
+            for (int iz = 1; iz < N; ++iz) {
+                for (int iy = 1; iy < N; ++iy) {
+                    for (int ix = 1; ix < N; ++ix) {
+                        size_t id = gidx(ix, iy, iz);
+                        float v = init_stats.detected_open_sheet ? dist_pts[id] : std::abs(f_env[id]);
+                        if (v <= band) surf_pts.push_back(gpos(ix, iy, iz));
+                    }
+                }
+            }
+            // Sort top-to-bottom in graceful spiral bands for visually natural painting sweep!
+            std::sort(surf_pts.begin(), surf_pts.end(), [](const Vec3d& a, const Vec3d& b) {
+                int band_a = static_cast<int>(std::floor((1.0 - a.y) * 5.0));
+                int band_b = static_cast<int>(std::floor((1.0 - b.y) * 5.0));
+                if (band_a != band_b) return band_a < band_b;
+                double aa = std::atan2(a.z, a.x);
+                double ab = std::atan2(b.z, b.x);
+                if (std::abs(aa - ab) > 1e-6) return aa < ab;
+                return a.y > b.y;
+            });
+
+            const double r_coat = init_stats.detected_open_sheet ? 0.36 : 0.42;
+            const double cov_r2 = (0.64 * r_coat) * (0.64 * r_coat);
+            std::vector<Vec3d> chosen;
+            for (const auto& p : surf_pts) {
+                bool covered = false;
+                for (const auto& c : chosen) {
+                    Vec3d d = p - c;
+                    if (dot(d, d) < cov_r2) { covered = true; break; }
+                }
+                if (!covered) {
+                    chosen.push_back(p);
+                    AutoPaintStep st{};
+                    st.phase = 1;
+                    st.stroke.op = PasteBrushOp::Coat;
+                    st.stroke.center = p;
+                    st.stroke.radius = r_coat;
+                    st.stroke.strength = 0.95;
+                    st.stroke.viscosity = 0.55;
+                    st.normal = sample_grad(f_env, p);
+                    plan.steps.push_back(st);
+                    if (chosen.size() >= 96) break;
+                }
+            }
+        }
+
+        // 2. Phase 2 (Automatic Hole Detection & Hermite Tangent-Cone Bridging):
+        //    Locates gaps on volumetric solids where D(x) >> h_pt, estimates dome lift from rim normals,
+        //    and schedules Add + Smooth strokes right across each hole!
+        if (!init_stats.detected_open_sheet) {
+            const float hole_thresh = static_cast<float>(std::max(2.1 * h_d, 2.7 * init_stats.point_spacing));
+            const float surf_band = static_cast<float>(1.15 * h_d);
+            std::vector<SurfCand> hole_cands;
+            for (int iz = 1; iz < N; ++iz) {
+                for (int iy = 1; iy < N; ++iy) {
+                    for (int ix = 1; ix < N; ++ix) {
+                        size_t id = gidx(ix, iy, iz);
+                        if (std::abs(f_tight[id]) <= surf_band && dist_pts[id] > hole_thresh) {
+                            hole_cands.push_back({gpos(ix, iy, iz), static_cast<double>(dist_pts[id]), id});
+                        }
+                    }
+                }
+            }
+            std::sort(hole_cands.begin(), hole_cands.end(), [](const SurfCand& a, const SurfCand& b) {
+                if (a.score != b.score) return a.score > b.score;
+                return a.id < b.id;
+            });
+
+            std::vector<std::pair<Vec3d, double>> holes;
+            for (const auto& hc : hole_cands) {
+                bool near_existing = false;
+                for (const auto& ex : holes) {
+                    if (norm(hc.pos - ex.first) < std::max(0.20, 0.90 * ex.second)) {
+                        near_existing = true;
+                        break;
+                    }
+                }
+                if (near_existing) continue;
+                const double r_hole = std::clamp(1.22 * hc.score + 1.1 * h_d, 0.18, 0.42);
+                holes.push_back({hc.pos, r_hole});
+
+                // Estimate outward dome lift from surrounding observed rim points via Hermite tangent cone!
+                const double rim_min = 0.85 * hc.score;
+                const double rim_max = 2.35 * hc.score + 2.0 * h_d;
+                double lift_sum = 0.0;
+                int rim_cnt = 0;
+                for (size_t i = 0; i < n_pts; i += pt_step) {
+                    double dp = norm(norm_pts[i] - hc.pos);
+                    if (dp >= rim_min && dp <= rim_max) {
+                        Vec3d rn = sample_grad(f_tight, norm_pts[i]);
+                        lift_sum += dot(norm_pts[i] - hc.pos, rn);
+                        ++rim_cnt;
+                    }
+                }
+                const double est_lift = (rim_cnt >= 6)
+                    ? std::clamp(0.45 * (lift_sum / static_cast<double>(rim_cnt)), 0.0, 0.25)
+                    : (0.18 * r_hole);
+                const Vec3d hn = sample_grad(f_tight, hc.pos);
+
+                if (est_lift > 0.012) {
+                    // Add 1-2 viscous bridging strokes scaled to estimated dome sag
+                    const double total_amp = est_lift / std::max(0.34 * r_hole, 1e-4);
+                    const int n_adds = (total_amp > 0.90) ? 2 : 1;
+                    const double per_str = std::clamp(total_amp / static_cast<double>(n_adds), 0.35, 0.92);
+                    for (int k = 0; k < n_adds; ++k) {
+                        AutoPaintStep st{};
+                        st.phase = 2;
+                        st.stroke.op = PasteBrushOp::Add;
+                        st.stroke.center = hc.pos + hn * (0.25 * est_lift * static_cast<double>(k));
+                        st.stroke.radius = r_hole;
+                        st.stroke.strength = per_str;
+                        st.stroke.viscosity = 0.72;
+                        st.normal = hn;
+                        plan.steps.push_back(st);
+                    }
+                }
+                // Always finish each bridged hole with a smooth spatula pass to blend the rim!
+                {
+                    AutoPaintStep st{};
+                    st.phase = 2;
+                    st.stroke.op = PasteBrushOp::Smooth;
+                    st.stroke.center = hc.pos;
+                    st.stroke.radius = std::min(0.44, r_hole * 1.12);
+                    st.stroke.strength = 0.78;
+                    st.stroke.viscosity = 0.70;
+                    st.normal = hn;
+                    plan.steps.push_back(st);
+                }
+                ++plan.detected_holes;
+                if (plan.detected_holes >= 6) break;
+            }
+        }
+
+        // 3. Phase 3 (Automatic Noise / Roughness Spatula Leveling):
+        //    Only fires on spatial bins whose local point scatter exceeds 0.25*h!
+        {
+            struct BinCand { size_t bi; double noise; };
+            std::vector<BinCand> noisy_bins;
+            for (size_t bi = 0; bi < BN3; ++bi) {
+                if (bin_cnt[bi] >= 8 && bin_noise[bi] > 0.25) {
+                    noisy_bins.push_back({bi, bin_noise[bi]});
+                }
+            }
+            std::sort(noisy_bins.begin(), noisy_bins.end(), [](const BinCand& a, const BinCand& b) {
+                if (a.noise != b.noise) return a.noise > b.noise;
+                return a.bi < b.bi;
+            });
+            std::vector<Vec3d> sm_centers;
+            for (const auto& nb : noisy_bins) {
+                const Vec3d& c = bin_cen[nb.bi];
+                bool near_ex = false;
+                for (const auto& ex : sm_centers) {
+                    if (norm(c - ex) < 0.22) { near_ex = true; break; }
+                }
+                if (near_ex) continue;
+                sm_centers.push_back(c);
+                AutoPaintStep st{};
+                st.phase = 3;
+                st.stroke.op = PasteBrushOp::Smooth;
+                st.stroke.center = c;
+                st.stroke.radius = 0.26;
+                st.stroke.strength = std::clamp((nb.noise - 0.20) * 1.45, 0.35, 0.85);
+                st.stroke.viscosity = 0.50;
+                st.normal = sample_grad(f_tight, c);
+                plan.steps.push_back(st);
+                ++plan.detected_noisy_patches;
+                if (plan.detected_noisy_patches >= 20) break;
+            }
+        }
+
+        // 4. Phase 4 (Automatic Clean-Relief Thinning / Reveal):
+        //    Wipes away excess paste thickness ONLY on dense, clean, high-discrepancy relief regions
+        //    (|f_env - f_tight| large while D(x) small and local bin noise <= 0.26)!
+        {
+            const float dense_thresh = static_cast<float>(std::max(1.35 * h_d, 1.8 * init_stats.point_spacing));
+            const float surf_band = static_cast<float>(1.1 * h_d);
+            const float relief_thresh = static_cast<float>(0.20 * h_d);
+            std::vector<SurfCand> rel_cands;
+            for (int iz = 1; iz < N; ++iz) {
+                for (int iy = 1; iy < N; ++iy) {
+                    for (int ix = 1; ix < N; ++ix) {
+                        size_t id = gidx(ix, iy, iz);
+                        if (dist_pts[id] > dense_thresh) continue;
+                        if (std::abs(f_tight[id]) > surf_band) continue;
+                        float disc = std::abs(f_env[id] - f_tight[id]);
+                        if (disc < relief_thresh) continue;
+                        Vec3d p = gpos(ix, iy, iz);
+                        size_t bi = b_index(p);
+                        if (bin_noise[bi] > 0.26) continue;  // Never undo smoothing on noisy regions!
+                        rel_cands.push_back({p, static_cast<double>(disc), id});
+                    }
+                }
+            }
+            std::sort(rel_cands.begin(), rel_cands.end(), [](const SurfCand& a, const SurfCand& b) {
+                if (a.score != b.score) return a.score > b.score;
+                return a.id < b.id;
+            });
+            std::vector<Vec3d> rel_centers;
+            for (const auto& rc : rel_cands) {
+                bool near_ex = false;
+                for (const auto& ex : rel_centers) {
+                    if (norm(rc.pos - ex) < 0.20) { near_ex = true; break; }
+                }
+                if (near_ex) continue;
+                rel_centers.push_back(rc.pos);
+                AutoPaintStep st{};
+                st.phase = 4;
+                st.stroke.op = PasteBrushOp::Thin;
+                st.stroke.center = rc.pos;
+                st.stroke.radius = 0.26;
+                st.stroke.strength = 0.90;
+                st.stroke.viscosity = 0.15;
+                st.normal = sample_grad(f_tight, rc.pos);
+                plan.steps.push_back(st);
+                ++plan.detected_relief_patches;
+                if (plan.detected_relief_patches >= 32) break;
+            }
+        }
+
+        plan.plan_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t0).count();
+        return plan;
+    }
+
+    // Execute the full autonomous viscous painting pipeline instantaneously (CLI & Instant mode).
+    AutoPaintPlan run_auto_paint(bool from_blank_canvas = false) {
+        if (!initialized) return AutoPaintPlan{};
+        if (from_blank_canvas) {
+            if (std::abs(opts.viscosity - 0.55) > 0.05) rebuild_envelope_field(0.55);
+            reset_blank_canvas();
+        } else {
+            reset_auto_coat(0.55);
+        }
+        AutoPaintPlan plan = plan_auto_paint(from_blank_canvas);
+        for (const auto& st : plan.steps) {
+            apply_stroke(st.stroke, true);
+        }
+        return plan;
+    }
+
+    // Export an AutoPaintPlan as JSON (with world-space coordinates for live 3D brush animation in WASM!)
+    std::string serialize_auto_plan_json(const AutoPaintPlan& plan) const {
         std::ostringstream os;
         os << std::fixed << std::setprecision(5);
+        os << "{\"ok\":true,\"plan_ms\":" << std::setprecision(1) << plan.plan_ms
+           << ",\"noise_score\":" << std::setprecision(3) << plan.global_noise_score
+           << ",\"holes\":" << plan.detected_holes
+           << ",\"noisy_patches\":" << plan.detected_noisy_patches
+           << ",\"relief_patches\":" << plan.detected_relief_patches
+           << ",\"from_blank\":" << (plan.from_blank ? "true" : "false")
+           << ",\"steps\":[";
+        os << std::setprecision(5);
+        for (size_t i = 0; i < plan.steps.size(); ++i) {
+            const auto& st = plan.steps[i];
+            Vec3d pw = tf.to_world(st.stroke.center);
+            os << "{\"op\":" << static_cast<int>(st.stroke.op)
+               << ",\"phase\":" << static_cast<int>(st.phase)
+               << ",\"wx\":" << pw.x << ",\"wy\":" << pw.y << ",\"wz\":" << pw.z
+               << ",\"nx\":" << st.normal.x << ",\"ny\":" << st.normal.y << ",\"nz\":" << st.normal.z
+               << ",\"r\":" << st.stroke.radius
+               << ",\"strength\":" << st.stroke.strength
+               << ",\"viscosity\":" << st.stroke.viscosity << "}"
+               << (i + 1 < plan.steps.size() ? "," : "");
+        }
+        os << "]}";
+        return os.str();
+    }
+
+    // Export deterministic JSON recipe of all brush strokes (CLI <-> WebAssembly Studio)
+    // Uses 17 significant digits for bit-exact IEEE-754 double roundtrip!
+    std::string serialize_recipe_json() const {
+        std::ostringstream os;
+        os << std::setprecision(17);
         os << "{\n"
            << "  \"resolution\": " << N << ",\n"
            << "  \"viscosity\": " << opts.viscosity << ",\n"

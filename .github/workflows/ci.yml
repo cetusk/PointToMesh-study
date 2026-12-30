@@ -125,5 +125,14 @@ jobs:
           print("CI VISCOUS:", jv)
           assert jv["viscous"] is True and jv["viscous_strokes"] == 3
           assert jv["si"] == 0 and jv["bnd_e"] == 0 and jv["nme"] == 0 and jv["deg"] == 0 and jv["chi"] == 2
+
+          # 5. Phase 38: Autonomous Viscous Painter (--viscous-auto) determinism & SI=0 audit
+          va_cmd = ["./build/p2m_sota_runner", "--in", "ci_sphere.xyz", "--res", "32", "--viscous-auto"]
+          rva1 = subprocess.run(va_cmd + ["--out", "ci_va1.obj"], capture_output=True, text=True, check=True)
+          subprocess.run(va_cmd + ["--out", "ci_va2.obj"], capture_output=True, text=True, check=True)
+          assert hashlib.sha256(open("ci_va1.obj", "rb").read()).hexdigest() == hashlib.sha256(open("ci_va2.obj", "rb").read()).hexdigest()
+          jva = json.loads([l for l in rva1.stdout.splitlines() if l.strip().startswith("{")][-1])
+          print("CI VISCOUS AUTO:", jva)
+          assert jva["viscous_auto"] is True and jva["si"] == 0 and jva["bnd_e"] == 0 and jva["nme"] == 0 and jva["deg"] == 0 and jva["chi"] == 2
           print("CI_DETERMINISM_AND_SI0_PASS")
           EOF

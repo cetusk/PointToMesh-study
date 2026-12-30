@@ -776,4 +776,38 @@ P2M_EXPORT int p2m_viscous_audit_export() {
     return 1;
 }
 
+// Phase 38: Autonomous Viscous Painter WASM API
+P2M_EXPORT int p2m_viscous_auto_plan(int from_blank) {
+    if (!g_visc_sess.initialized) {
+        g_json = "{\"ok\":false,\"error\":\"Viscous session not initialized\"}";
+        return 0;
+    }
+    g_visc_sess.opts.blank_canvas = (from_blank != 0);
+    if (from_blank != 0) {
+        if (std::abs(g_visc_sess.opts.viscosity - 0.55) > 0.05) {
+            g_visc_sess.rebuild_envelope_field(0.55);
+        }
+        g_visc_sess.reset_blank_canvas();
+    } else {
+        g_visc_sess.reset_auto_coat(0.55);
+    }
+    auto plan = g_visc_sess.plan_auto_paint(from_blank != 0);
+    g_json = g_visc_sess.serialize_auto_plan_json(plan);
+    return 1;
+}
+
+P2M_EXPORT int p2m_viscous_auto_run(int from_blank) {
+    if (!g_visc_sess.initialized) {
+        g_json = "{\"ok\":false,\"error\":\"Viscous session not initialized\"}";
+        return 0;
+    }
+    auto t0 = std::chrono::steady_clock::now();
+    g_visc_sess.opts.blank_canvas = (from_blank != 0);
+    auto plan = g_visc_sess.run_auto_paint(from_blank != 0);
+    double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    (void)plan;
+    finalize_viscous_frame(ms, 0.0, true, true);
+    return 1;
+}
+
 }  // extern "C"

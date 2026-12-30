@@ -351,7 +351,7 @@
 <body>
 <div class="mob-backdrop" id="mobBackdrop"></div>
 <header class="mob-header">
-  <div class="mob-brand">P2M <span class="tag">v34</span></div>
+  <div class="mob-brand">P2M <span class="tag">v35</span></div>
   <div class="mob-mode-seg" id="mobModeSeg">
     <button data-mode="auto" class="active">Auto</button>
     <button data-mode="viscous">糊塗り</button>
@@ -366,7 +366,8 @@
   <div class="mob-fab-grp">
     <button class="mob-fab" id="mobUndoBtn" disabled title="Undo">&#8630;</button>
     <button class="mob-fab" id="mobRedoBtn" disabled title="Redo">&#8631;</button>
-    <button class="mob-fab accent" id="mobClearBtn" title="まっさら塗り絵">塗り絵</button>
+    <button class="mob-fab accent" id="mobAutoPaintBtn" title="完全自動塗り絵">&#129302; 自動</button>
+    <button class="mob-fab" id="mobClearBtn" title="まっさら塗り絵">白紙</button>
   </div>
   <div class="mob-fab-grp">
     <button class="mob-fab" id="mobRadDec">&minus;</button>
@@ -386,7 +387,7 @@
       </div>
     </div>
     <div class="brand">
-      <h1>PointToMesh-study <span class="tag">WASM v34</span></h1>
+      <h1>PointToMesh-study <span class="tag">WASM v35</span></h1>
       <p>C++20 厳密位相再構成＋<strong>粘性包絡糊塗りスカルプト（SI=0）</strong>＋<code>orient3d_exact</code> 監査器をブラウザ内 WebAssembly で実行</p>
       <div class="brand-links">
         <a class="nav-pill" href="https://github.com/cetusk/PointToMesh-study" target="_blank" rel="noopener">GitHub Repo</a>
@@ -474,9 +475,13 @@
 
     <div class="ctrl-group" id="viscousCtrlGroup" style="display:none">
       <div class="sec-title" style="margin-bottom:2px">Viscous Envelope &amp; Paste Sculpting (SI=0)</div>
-      <div class="visc-tip">
+      <div class="visc-tip" id="viscTipBox">
         点群の包絡面に高粘性の糊を塗り、外からマクロに<strong>塗る・穴埋め・慣らす・薄くして元の凹凸を出す</strong>操作をリアルタイム <code>SI=0</code> で実行できます。<br/>
         <strong>左ドラッグ:</strong> ブラシ操作 &middot; <strong>右ドラッグ:</strong> 視点回転 &middot; <strong>[ / ]:</strong> 半径
+      </div>
+      <div class="dl-row">
+        <button class="btn-primary" id="viscAutoAnimBtn" style="padding:7.5px 6px;font-size:11.3px">&#129302; 自動塗り絵 (再生)</button>
+        <button class="btn-secondary" id="viscAutoInstantBtn" style="border-color:rgba(56,189,248,0.45);color:var(--accent)">&#9889; 一発全自動</button>
       </div>
       <div class="ctrl-row">
         <label for="viscResSel">Paste Grid (N)</label>
@@ -943,6 +948,11 @@
     rayInFlight: false,
     hoverHit: null,         // { x, y, z, nx, ny, nz, paste } in world space
     lastStrokePt: null,
+    // Phase 38: Live Animated Autonomous Painter state
+    autoPlaying: false,
+    autoPlan: null,
+    autoIdx: 0,
+    autoTimer: null,
   };
 
   const BRUSH_COLORS = {
@@ -1498,8 +1508,66 @@
   }
 
   // ---- WebAssembly Worker Bridge ----
-  const worker = new Worker("./worker.js?v=p37b");
+  const worker = new Worker("./worker.js?v=p38");
   let workerReady = false;
+
+  const AUTO_PHASE_LABELS = {
+    1: "1/4 外包絡を自動塗布 (Coat)",
+    2: "2/4 穴を自動検出・架橋 (Add+Smooth)",
+    3: "3/4 ザラつきを自動慣らし (Smooth)",
+    4: "4/4 元の凹凸を自動拭き出し (Thin)",
+  };
+
+  function stopAutoPaint(runAuditNow) {
+    if (state.autoTimer) { clearTimeout(state.autoTimer); state.autoTimer = null; }
+    const wasPlaying = state.autoPlaying;
+    state.autoPlaying = false;
+    state.autoPlan = null;
+    state.autoIdx = 0;
+    state.hoverHit = null;
+    const bAnim = document.getElementById("viscAutoAnimBtn");
+    const bMob = document.getElementById("mobAutoPaintBtn");
+    if (bAnim) bAnim.innerHTML = "&#129302; 自動塗り絵 (再生)";
+    if (bMob) bMob.innerHTML = "&#129302; 自動";
+    if (wasPlaying && runAuditNow && state.viscReady) {
+      worker.postMessage({ type: "viscous_audit", source: scene.lastBaseName });
+    }
+  }
+
+  function stepAutoPaint() {
+    if (!state.autoPlaying || !state.autoPlan) return;
+    const steps = state.autoPlan.steps || [];
+    if (state.autoIdx >= steps.length) {
+      stopAutoPaint(true);
+      return;
+    }
+    const st = steps[state.autoIdx++];
+    // Move live 3D glowing brush cursor to show where the AI painter is brushing!
+    selectBrush(st.op);
+    state.hoverHit = { hit: true, paste: true, x: st.wx, y: st.wy, z: st.wz, nx: st.nx, ny: st.ny, nz: st.nz };
+    const savedRad = state.brushRadius;
+    state.brushRadius = st.r;
+    const phTxt = AUTO_PHASE_LABELS[st.phase] || "自動塗り絵中";
+    const mobStat = document.getElementById("mobStatPill");
+    if (mobStat) mobStat.innerHTML = `<span class="mob-stat-ok">${phTxt}</span> (${state.autoIdx}/${steps.length})`;
+    const hp = document.getElementById("hudPrims");
+    if (hp) hp.textContent = `Auto-Painter ${phTxt} · Step ${state.autoIdx}/${steps.length} · Holes:${state.autoPlan.holes} Noisy:${state.autoPlan.noisy_patches} Relief:${state.autoPlan.relief_patches}`;
+
+    state.strokeInFlight = true;
+    state.dirtyAudit = true;
+    const isLast = (state.autoIdx >= steps.length);
+    worker.postMessage({
+      type: "viscous_stroke",
+      op: st.op,
+      wx: st.wx, wy: st.wy, wz: st.wz,
+      radius: st.r,
+      strength: st.strength,
+      viscosity: st.viscosity,
+      runAudit: isLast,
+      source: scene.lastBaseName,
+    });
+    state.brushRadius = savedRad;
+  }
 
   function syncViscousButtons(msg) {
     document.getElementById("viscUndoBtn").disabled = !msg.can_undo;
@@ -1529,6 +1597,24 @@
       }
       return;
     }
+    if (msg.type === "viscous_plan") {
+      state.busy = false;
+      document.getElementById("runBtn").disabled = false;
+      document.getElementById("spinner").classList.remove("show");
+      state.autoPlan = msg.plan;
+      state.autoIdx = 0;
+      state.autoPlaying = true;
+      const bAnim = document.getElementById("viscAutoAnimBtn");
+      const bMob = document.getElementById("mobAutoPaintBtn");
+      if (bAnim) bAnim.textContent = "■ 停止 (途中から手動可)";
+      if (bMob) bMob.textContent = "■ 停止";
+      if (!msg.plan.steps || msg.plan.steps.length === 0) {
+        stopAutoPaint(true);
+      } else {
+        stepAutoPaint();
+      }
+      return;
+    }
     if (msg.type === "viscous_frame") {
       state.strokeInFlight = false;
       state.busy = false;
@@ -1544,7 +1630,17 @@
         document.getElementById("dlPlyBtn").disabled = false;
       }
       syncViscousButtons(msg);
-      updateHUD(msg);
+      if (!state.autoPlaying) {
+        updateHUD(msg);
+      } else {
+        if (state.autoPlan && state.autoIdx >= state.autoPlan.steps.length) {
+          stopAutoPaint(false);
+          updateHUD(msg);
+        } else {
+          state.autoTimer = setTimeout(stepAutoPaint, 32);
+        }
+        return;
+      }
       if (!state.sculpting && state.dirtyAudit) {
         state.dirtyAudit = false;
         worker.postMessage({ type: "viscous_audit", source: scene.lastBaseName });
@@ -1756,8 +1852,32 @@
   document.getElementById("mobRedoBtn").addEventListener("click", () => {
     if (state.viscReady && !state.busy) worker.postMessage({ type: "viscous_redo", source: scene.lastBaseName });
   });
+  function startAutoPaintAnim() {
+    if (!state.viscReady || state.busy) return;
+    if (state.autoPlaying) {
+      stopAutoPaint(true);
+      return;
+    }
+    if (isMobileViewport()) setMobileDrawer(false);
+    // Visually start from Blank Canvas so the user watches Coat -> HoleBridge -> Smooth -> Thin live!
+    worker.postMessage({ type: "viscous_auto_plan", fromBlank: true });
+  }
+  function runAutoPaintInstant() {
+    if (!state.viscReady || state.busy) return;
+    stopAutoPaint(false);
+    if (isMobileViewport()) setMobileDrawer(false);
+    state.busy = true;
+    document.getElementById("spinMsg").textContent = "Running Autonomous Viscous Painter (Hole Bridge + Noise Level + Relief Thin)...";
+    document.getElementById("spinner").classList.add("show");
+    worker.postMessage({ type: "viscous_auto_run", fromBlank: false, source: scene.lastBaseName });
+  }
+  document.getElementById("viscAutoAnimBtn").addEventListener("click", startAutoPaintAnim);
+  document.getElementById("viscAutoInstantBtn").addEventListener("click", runAutoPaintInstant);
+  document.getElementById("mobAutoPaintBtn").addEventListener("click", startAutoPaintAnim);
+
   document.getElementById("mobClearBtn").addEventListener("click", () => {
     if (!state.viscReady || state.busy) return;
+    stopAutoPaint(false);
     document.getElementById("viscStartSel").value = "1";
     selectBrush(0);
     renderMobileDock();

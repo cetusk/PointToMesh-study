@@ -2,7 +2,7 @@
 // Runs 100% locally off main thread (zero COOP/COEP required).
 // Includes Phase 20-37 Deterministic Exact-SI=0 Surface Engine +
 // Interactive Viscous Envelope & Macro Paste-Sculpting Studio (Coat / Add / Smooth / Thin / Peel).
-const WASM_VER = 'p37b';
+const WASM_VER = 'p38';
 importScripts('./wasm/p2m_wasm.js?v=' + WASM_VER);
 
 let wasmReady = null;
@@ -226,6 +226,22 @@ self.onmessage = async (ev) => {
       const ok = M._p2m_viscous_audit_export();
       const res = JSON.parse(M.UTF8ToString(M._p2m_get_json_ptr()));
       if (ok && res.ok) postMeshPayload(M, res, 'viscous_frame', msg.source || 'viscous', false);
+      return;
+    }
+
+    if (msg.type === 'viscous_auto_plan') {
+      const ok = M._p2m_viscous_auto_plan(msg.fromBlank ? 1 : 0);
+      const plan = JSON.parse(M.UTF8ToString(M._p2m_get_json_ptr()));
+      if (!ok || !plan.ok) throw new Error(plan.error || 'Auto-paint planning failed');
+      self.postMessage({ type: 'viscous_plan', plan });
+      return;
+    }
+
+    if (msg.type === 'viscous_auto_run') {
+      const ok = M._p2m_viscous_auto_run(msg.fromBlank ? 1 : 0);
+      const res = JSON.parse(M.UTF8ToString(M._p2m_get_json_ptr()));
+      if (!ok || !res.ok) throw new Error(res.error || 'Auto-paint execution failed');
+      postMeshPayload(M, res, 'viscous_frame', msg.source || 'viscous', false);
       return;
     }
   } catch (err) {

@@ -18,11 +18,17 @@
 
 ---
 
-## 論文
+## 論文（4 部作シリーズ ＋ 完全統合モノグラフ）
 
-| 時期 | 論文 | 内容 |
-|---|---|---|
-| 2026-12 | [Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | **A4 2 段組・高精細 3D 比較図 15 点・表 13 点（Phase 45 反映版）**: `Patch-DWG`・`OD-GWN`・`QBJP`・`JetSubdiv-OD`・GPU 反復 Brick フロンティア閉包・7 方向 Kuhn-6（`SubSec-1M`）・厳密整数凸 B-Rep・`Weingarten-CSG`・`PolyFit-Lite`・`HyperManifold-SDF` AI・**Phase 35–45 最新主力 `SV-VER++`（4-Tier ノイズ階層・Weickert 3D `CED-Quadric`・重調和 PDE・水密 Frontier `BndE=0`・`MLS-UDF` + Open `FairOD`）・`Viscous Paste Studio`・Lean 4 形式検証カーネル（17 定理・`sorry` ゼロ）** までを網羅収録 |
+研究の全体ボリュームを主題ごとに読みやすく **4 編の独立論文（Paper I〜IV）** へ分割しつつ、従来リンク互換のため **完全統合版モノグラフ（`p2m.pdf`）** も維持しています。すべて GitHub Actions 上で `pdflatex` 3 パス＋**0 Overfull / 0 Undefined / 0 LaTeX Warning** を機械監査済みです。
+
+| 編 | タイトル / PDF・TeX | 分量 | 収録内容 |
+|---|---|---|---|
+| **Paper I** | [**Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds**](paper/p2m_paper1_core.pdf) ([TeX](paper/p2m_paper1_core.tex)) | 14 頁 (`494 KB`) | **コア厳密位相エンジン（Phases 0–19）**: 厳密 `orient3d_exact` 監査・`Patch-DWG`・閉形式 `OD-GWN`・`QBJP`・`JetSubdiv-OD`・GPU `SubSec-1M`（100 万点 0.90 s）・厳密凸 B-Rep / `Weingarten-CSG`・同一 T4 8 手法×23 形状 SOTA 比較・Track 4（`.pcc3` / 4D / `EMBER++`）・実世界 RGB-D / MVS / KITTI LiDAR / ALS・負の結果 I |
+| **Paper II** | [**Breaking the Local Orientation Ceiling: FairOD, Harmonic-Tropical SDF AI, and the Four-Paradigm Taxonomy**](paper/p2m_paper2_detail_ai.pdf) ([TeX](paper/p2m_paper2_detail_ai.tex)) | 16 頁 (`1.39 MB`) | **等方フェアリング・自己教師あり AI・4 パラダイム体系（Phases 20–33）**: `FairOD` / `AdaptSubdiv-OD`（細長 15–42× 削減）・`Hybrid-HQEF`・`HyperManifold-SDF`・`DimDecomp-SDF`（MP-RMT）・Focal-OHEM / LOO-SURE・`Harmonic-Tropical SDF` + `HomotopyPeel-3D` + `CreaseSnap-QEF`・4 パラダイム網羅ベンチ（Delaunay / `MeshUDF` / `FlexiCubes` / `SAP-DPSR` / `PolyFit-Lite`）・単一形状シャノン雑音限界 |
+| **Paper III** | [**SV-VER++: Spatially-Varying Viscous Envelope Reconstruction, Continuous MLS-UDF, and Real-Time Sculpting**](paper/p2m_paper3_svver.pdf) ([TeX](paper/p2m_paper3_svver.tex)) | 5 頁 (`407 KB`) | **粘性包絡 PDE・無孔開放曲面・対話スタジオ（Phases 35–45）**: 対話／自律 `Viscous Paste Studio`・4-Tier 自動ノイズ階層＋Weickert 3D `CED-Quadric`・重調和穴埋め PDE（$\Delta^2 F=0$ + 外側バリア + 遊休短絡）・水密 2× Brick Frontier（`BndE=0`）・並列 `FairOD`＋`--decimate`・**連続局所 PCA `MLS-UDF` + Open `FairOD`（開放半球 $\chi: -513\to 1$ / 実スキャン P95 `-19.1%`）**・新規 300 DPI 図版 2 点＋TikZ/pgfplots 図 2 点 |
+| **Paper IV** | [**Certifying Zero-Defect Surface Reconstruction in Lean 4**](paper/p2m_paper4_lean4.pdf) ([TeX](paper/p2m_paper4_lean4.tex)) | 3 頁 (`142 KB`) | **Pure Lean 4.37.1 形式検証カーネル（Phase 44）**: 外部ライブラリゼロ・`sorry` ゼロ・`native_decide` ゼロの全 17 定理（`FixedInt<5>/<13>` 無オーバーフロー＆旧 `<12>` 反例・$2^{-40}$ IEEE-754 厳密表現・`orient3d` スケール不変性＆`dominantAxis` 健全性・Kuhn-6 全 256 符号構成の完全機械検査・ロールバック不変性・離散 PDE 大域最小解一意性）・形式化が発見した実 C++20 バグ 4 件・検証境界マップ |
+| **統合版** | [**Complete Unified Monograph (All Phases 0–45)**](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | 30 頁 (`1.76 MB`) | 上記すべての研究記録を 1 冊にまとめた統合アーカイブ版（従来リンク互換） |
 
 ---
 

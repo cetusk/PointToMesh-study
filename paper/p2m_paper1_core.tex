@@ -1,0 +1,1444 @@
+\documentclass[twocolumn,a4paper,10pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage[margin=18mm,columnsep=6mm]{geometry}
+\usepackage{caption}
+\usepackage{placeins}
+\captionsetup{font=small,labelfont=bf,skip=4pt}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{pdftitle={Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds (Paper I)},pdfauthor={cetusk}}
+\usepackage{url}
+
+\setlength{\parindent}{1em}
+\renewcommand{\topfraction}{0.92}
+\renewcommand{\dbltopfraction}{0.92}
+\renewcommand{\bottomfraction}{0.6}
+\renewcommand{\textfraction}{0.06}
+\renewcommand{\floatpagefraction}{0.60}
+\renewcommand{\dblfloatpagefraction}{0.55}
+\setcounter{topnumber}{3}
+\setcounter{dbltopnumber}{2}
+\setcounter{totalnumber}{4}
+\renewcommand{\arraystretch}{1.12}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{definition}{Definition}
+
+\title{\bfseries Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds:\\Exact-Topology Implicit Fields, Analytic CAD/CSG Dispatch, and Real-World Ecosystem Integration}
+\author{cetusk \\ \small PointToMesh-study Series --- Paper I}
+\date{December 31, 2026}
+
+\begin{document}
+\twocolumn[
+\begin{@twocolumnfalse}
+\maketitle
+\begin{abstract}
+\noindent
+Surface reconstruction methods are routinely judged by Chamfer distance, yet
+few are audited for topological validity under exact arithmetic, and most hand
+every input --- smooth organic shapes, sharp polyhedral CAD, noisy scans and
+open laser sweeps --- to one smooth implicit solver. Audited with exact
+fixed-width integer predicates (\texttt{orient3d\_exact}), standard Screened
+Poisson and recent GPU winding-number baselines produce self-intersections,
+open cracks or non-manifold edges on $52$--$100\%$ of benchmark shapes, while
+replacing an $8$-to-$12$-triangle convex solid with roughly $10^{5}$ rounded
+triangles.
+
+We present a single zero-flag reconstruction pipeline that separates
+orientation, field evaluation, topological contouring and analytic primitive
+recovery from first principles, with zero learned weights and zero external
+geometry libraries. Unoriented points are oriented by a tangent-safe parity
+forest synchronised against a GPU dipole field (\texttt{Patch-DWG}); smooth
+surfaces are evaluated with a closed-form oblate-spheroidal harmonic disc
+winding kernel (\texttt{OD-GWN}) enhanced with curvature-debiased quadratic
+bilateral jet projection (\texttt{QBJP}) under noise, 7-point osculating
+quadric-jet dipole subdivision (\texttt{JetSubdiv-OD}) on ultra-sparse clouds,
+and Gauss-integral area self-calibration, then extracted on GPU via iterative
+brick-frontier closure and canonical 7-direction Kuhn-6 triangulation; planar
+and curved CAD solids are dispatched deterministically to exact integer
+half-space intersection or Weingarten shape-operator CSG.
+
+Evaluated on 23 shapes across four tracks against seven baselines --- including
+official SIGGRAPH Asia 2024 (\texttt{WNNC}) and SIGGRAPH 2025
+(\texttt{DWG\_CUDA}) GPU implementations on the same Tesla T4 GPU --- our
+pipeline is the only method to achieve $21/21$ ($100\%$) exact zero-defect
+manifold meshes on Tracks~A--C ($23/23$ in all-closed mode), against $4/21$
+($19.0\%$) for \texttt{WNNC+SPSR}, $10/21$ ($47.6\%$) for PCL Poisson and
+$0/21$ for \texttt{DWG\_CUDA}. Across the 21 shapes, GPU-resident multipole
+updates, GPU \texttt{QBJP}/\texttt{AnalyticPrimitiveVHO} and persistent VRAM
+filtering cut mean runtime to $548$\,ms cold CLI ($291$\,ms warm \texttt{-{}-batch},
+median $256$\,ms --- $25.4\times$ faster than \texttt{WNNC+SPSR} and
+$13.3\times$ faster than \texttt{DWG\_CUDA}) while attaining the lowest mean
+Chamfer distance ($2.991\times 10^{-3}$), highest mean normal consistency
+($0.9700$) and $2.45\times$ sharper CAD edges with $127\times$ fewer median
+CAD triangles. On $10^{6}$ unoriented points it reconstructs watertight
+zero-defect meshes in $0.90$--$2.91$\,s, processes a $797\text{K}$ open laser
+scan in $1.19$\,s warm, and extends identically to lossless \texttt{.pcc3}
+archives, $10.3$--$12.0\times$ accelerated 4D sequences, $4/4$ zero-repair
+exact Boolean CSG in \texttt{EMBER++}, and six real-world RGB-D, MVS, $43.1$\,Hz
+KITTI LiDAR and urban ALS \texttt{.las} suites with $\mathrm{SI}=0$ throughout.
+\end{abstract}
+\vspace{3mm}
+\end{@twocolumnfalse}
+]
+
+\section{Introduction}
+
+Surface reconstruction from unoriented point clouds is commonly treated as a
+single continuous regression problem: orient the normals, fit a smooth implicit
+function (typically Screened Poisson \cite{spsr} or a generalised winding
+number \cite{gwn}), and run Marching Cubes \cite{mc} or Dual Contouring
+\cite{dc}. When methods are compared, the headline metric is two-sided Chamfer
+distance.
+
+Audit the resulting meshes under exact geometric predicates, however, and a
+different picture emerges. Across 21 standard shapes spanning organic models,
+sharp CAD solids and noisy scans, Open3D's Screened Poisson ($d=8$) produces
+self-intersections on 17 of 21 outputs; even when paired with GPU winding-number
+orientation (\texttt{WNNC}, SIGGRAPH Asia 2024 \cite{wnnc}), 17 of 21 outputs
+still contain exact self-intersections. PCL's Poisson implementation leaves open
+boundary edges on 10 of 21 outputs. Ball Pivoting \cite{bpa} and Greedy
+Projection Triangulation \cite{gp3} leave open holes on all 21. Official
+\texttt{DWG\_CUDA} (SIGGRAPH 2025 \cite{dwg}) produces thousands of
+self-intersections and boundary edges on all 21 under our Linux build. None of
+these defects moves Chamfer distance by more than noise, so a benchmark that
+omits an exact topological audit never sees them.
+
+A second flaw is architectural. A $20^{\circ}$ wedge, a $20{:}1$ thin plate, a
+drilled cube, a genus-4 statue and a noisy $35\text{K}$ scan do not share a
+geometric prior. Handing a six-face polyhedron to an octree Poisson solver
+produces $94{,}000$ triangles with rounded edges; handing a $1.0\%$-noise
+organic scan to local minimum-spanning-tree (MST) orientation collapses the
+normals before surface extraction begins.
+
+This paper builds a unified, zero-flag reconstruction pipeline from first
+principles --- in C++20 and CUDA with zero external geometry libraries and zero
+trained weights --- in which exact manifold topology is enforced by
+construction rather than repaired after the fact.
+
+\subsection{Contributions}
+
+\begin{enumerate}\setlength{\itemsep}{2pt}
+\item An exact fixed-width integer audit protocol (\texttt{orient3d\_exact}
+      plus symmetric coplanar overlap) applied identically to every method,
+      showing that Chamfer distance hides systematic topological failure in
+      standard and recent GPU baselines (\S\ref{sec:audit}, \S\ref{sec:res}).
+\item \texttt{Patch-DWG} (\S\ref{sec:patchdwg}): tangent-safe parity-forest
+      decomposition synchronised against a two-stage GPU dipole field, reducing
+      normal flip rates on non-star-shaped and high-genus meshes by
+      $19$--$273\times$ without crossing sharp CAD creases.
+\item \texttt{OD-GWN}, \texttt{QBJP}, \texttt{JetSubdiv-OD} and Gauss-integral
+      self-calibration (\S\ref{sec:odgwn}): an exact closed-form
+      oblate-spheroidal harmonic disc winding kernel paired with
+      quadratic-residual noise denoising, 7-point osculating quadric dipole
+      subdivision on sparse clouds, and linearity-based area recalibration.
+\item \texttt{SubSec-1M} GPU contouring (\S\ref{sec:brick}): a 2-level brick
+      page table with iterative GPU frontier closure and canonical 7-direction
+      Kuhn-6 edge ownership, proving $\mathrm{BndE}=\mathrm{SI}=\mathrm{NME}=
+      \mathrm{Deg}=0$ constructively while extracting $2.53\times 10^{6}$
+      triangles from $10^{6}$ unoriented points in $2.91$\,s on a single Tesla
+      T4, plus GPU-resident open-scan balloon trimming ($1.19$\,s warm /
+      $1.41$\,s cold on $797\text{K}$ points).
+\item Deterministic zero-flag regime dispatch (\S\ref{sec:cad}) and Track~4
+      ecosystem integration (\S\ref{sec:track4}): exact integer half-space
+      B-Rep ($8$--$12$ triangles), Weingarten-CSG, \texttt{.pcc3} archival
+      interoperability, 4D temporal warm-start ($10.3$--$12.0\times$ diffusion
+      speedup, $99.9\%$ coherence) and $4/4$ zero-repair exact Boolean CSG
+      hand-off to \texttt{EMBER++}.
+\item A same-GPU 8-method, 23-shape evaluation (\S\ref{sec:res}) with visual
+      comparisons, controlled ablations, and quantified negative results
+      (\S\ref{sec:limit}, \S\ref{sec:disc}).
+\end{enumerate}
+
+\begin{figure*}[t]\centering
+\includegraphics[width=\textwidth]{fig_visual_gallery.png}
+\caption{Visual gallery of reconstructions produced by our single zero-flag
+pipeline from raw unoriented point clouds (porcelain blue, sharp dihedral
+creases $>28^{\circ}$ highlighted in amber), spanning exact convex B-Rep
+($8$--$12$ tris), non-convex CAD, Weingarten-CSG, hybrid \texttt{fandisk},
+heavy $1.0\%$ noise (\texttt{QBJP}), $1.0\text{M}$-point and $797\text{K}$-point
+open scans, plus zero-repair exact Boolean CSG in \texttt{EMBER++} (bottom right,
+teal). Every reconstructed input mesh is verified $\mathrm{SI}=\mathrm{NME}=
+\mathrm{Deg}=0$ under \texttt{orient3d\_exact}}
+\label{fig:gallery}
+\end{figure*}
+
+\section{Related work}
+
+\paragraph{Implicit surface reconstruction and normal orientation.}
+Hoppe et al.\ \cite{hoppe} estimated local tangent planes and propagated
+orientation along a Riemannian minimum spanning tree. Kazhdan et al.\
+\cite{poisson,spsr} formulated surface reconstruction as a screened Poisson
+equation on an adaptive octree; it remains the standard baseline in Open3D
+\cite{open3d} and PCL \cite{pcl}, but requires consistently oriented normals
+and relies on floating-point octree isosurfacing that can self-intersect.
+To remove MST sensitivity to noise and disconnected components, Barill et al.\
+\cite{gwn} introduced fast hierarchical evaluation of the generalised winding
+number (GWN). Subsequent unoriented methods --- iterative Poisson
+(\texttt{iPSR} \cite{ipsr}), Parametric Gauss Reconstruction (\texttt{PGR}
+\cite{pgr}), Dipole Winding-Number Gradient (\texttt{DWG} \cite{dwg}) and
+Winding Number Normal Consistency (\texttt{WNNC} \cite{wnnc}) --- optimise
+global dipole fields to orient raw points. Our \texttt{Patch-DWG} combines a
+strictly local tangent-safe parity forest with global GPU dipole consensus,
+avoiding both MST leakage across sharp creases and dipole local minima inside
+deep concavities.
+
+\paragraph{Direct triangulation and contour extraction.}
+Ball Pivoting (\texttt{BPA} \cite{bpa}) and Greedy Projection Triangulation
+(\texttt{GP3} \cite{gp3}) connect points directly without an implicit field,
+preserving point accuracy on clean dense clouds at the cost of open holes and,
+for \texttt{GP3}, extensive self-intersections and non-manifold edges.
+Marching Cubes \cite{mc} and Dual Contouring \cite{dc} extract meshes from
+scalar or Hermite grids; Dual Contouring recovers sharp features via quadratic
+error functions (QEFs) but introduces self-intersections and non-manifold edges
+whenever QEF vertices fold across cell boundaries (\S\ref{sec:limit}).
+Tetrahedral Freudenthal/Kuhn decomposition \cite{kuhn} eliminates face-diagonal
+ambiguities by construction; we lift it to a sparse GPU brick hierarchy with
+exact frontier closure.
+
+\paragraph{Primitive-aware CAD reconstruction and exact predicates.}
+Recovering planar and quadric primitives from point clouds is classically done
+with stochastic RANSAC \cite{schnabel_ransac} followed by arrangement cutting.
+Rather than stochastic sampling, we extract planes, coaxial cylinders and
+spheres deterministically from the local Weingarten shape operator, and enforce
+exact geometric predicates using fixed-width integer arithmetic in the spirit
+of Shewchuk \cite{shewchuk} without external multiprecision libraries.
+
+\section{Problem setting and exact audit}\label{sec:audit}
+
+The input is an unoriented point cloud
+$P = \{\mathbf{p}_i\}_{i=1}^{N} \subset \mathbb{R}^3$ with no normals, no
+primitive labels and no shape-class flags. The output is a triangle mesh
+$\mathcal{M} = (V, F)$.
+
+\begin{definition}[Exact zero-defect manifold]\label{def:zerodefect}
+A closed triangle mesh $\mathcal{M} = (V, F)$ is an \emph{exact zero-defect
+manifold} if, under exact integer geometric predicates on quantised vertex
+coordinates, it satisfies all four conditions simultaneously:
+\begin{equation}
+\mathrm{SI}(\mathcal{M}) = \mathrm{BndE}(\mathcal{M}) =
+\mathrm{NME}(\mathcal{M}) = \mathrm{Deg}(\mathcal{M}) = 0
+\label{eq:zerodefect}
+\end{equation}
+where $\mathrm{SI}$ is the count of non-adjacent intersecting triangle pairs
+(including exact coplanar overlap), $\mathrm{BndE}$ is the count of edges
+incident to one face, $\mathrm{NME}$ is the count of edges incident to more
+than two faces, and $\mathrm{Deg}$ is the count of triangles with exact zero
+area.
+\end{definition}
+
+Every output mesh from every method in this study is audited offline by the
+same standalone binary (\texttt{p2m\_audit\_obj}). Vertex coordinates are
+mapped to a fixed integer lattice and tested with division-free fixed-width
+signed integer arithmetic (\texttt{FixedInt<N>}, up to $768$ bits for
+homogeneous plane intersections) implementing \texttt{orient3d\_exact} and
+symmetric 2D coplanar triangle intersection over spatial-hash broad-phase
+pairs. Using one exact auditor removes both implementation bias and
+floating-point epsilon ambiguity: a tiny folded triangle that an approximate
+viewer ignores is counted identically whether it came from our solver or a
+baseline.
+
+\section{Method}\label{sec:method}
+
+Figure~\ref{fig:pipeline} summarises the unified pipeline. A single binary
+invocation (\texttt{p2m\_sota\_runner}) runs on every input with no shape-class
+flag; only open partial laser scans pass an explicit \texttt{-{}-open} option
+(\S\ref{sec:cad}).
+
+\begin{figure*}[t]\centering
+\begin{tikzpicture}[
+  scale=0.88,every node/.style={transform shape},
+  box/.style={draw,rounded corners=2pt,minimum height=8.5mm,inner sep=4pt,
+              font=\scriptsize,align=center,fill=gray!6},
+  gate/.style={draw,rounded corners=2pt,minimum height=8.5mm,inner sep=4pt,
+               font=\scriptsize,align=center,fill=blue!6},
+  outbox/.style={draw,thick,rounded corners=2pt,minimum height=8.5mm,inner sep=4pt,
+                 font=\scriptsize\bfseries,align=center,fill=green!6},
+  arr/.style={-{Stealth[length=2mm]},thick}
+]
+\node[box] (in) {Raw XYZ\\$P=\{\mathbf{p}_i\}_{i=1}^{N}$};
+\node[box,right=4.5mm of in] (pca) {Morton Octree\\GPU $k$-NN + PCA};
+\node[box,right=4.5mm of pca] (pdwg) {\texttt{Patch-DWG}\\Parity Forest +\\2-Stage GPU Dipole};
+\node[gate,right=5mm of pdwg] (disp) {Deterministic\\Regime\\Dispatch};
+
+\node[box,above right=3.5mm and 7mm of disp,text width=40mm] (brep)
+  {\textbf{Convex Polyhedral CAD}\\Exact \texttt{FixedInt} Half-Space B-Rep\\(8--12 tris, $\chi=2$)};
+\node[box,right=7mm of disp,text width=40mm] (wcsg)
+  {\textbf{Mixed Analytic CAD / CSG}\\Weingarten $S_i$ Peeling +\\Continuous \texttt{VHO} + Collapse};
+\node[box,below right=3.5mm and 7mm of disp,text width=40mm] (smooth)
+  {\textbf{Organic / Noisy / 1M-Pt}\\Gauss-Calibrated \texttt{OD-GWN} +\\GPU Brick-Frontier Kuhn-6};
+
+\node[outbox,right=6.5mm of wcsg,text width=26mm] (mesh)
+  {Exact Manifold\\$\mathrm{SI}=\mathrm{BndE}=0$\\$\mathrm{NME}=\mathrm{Deg}=0$};
+
+\draw[arr] (in) -- (pca);
+\draw[arr] (pca) -- (pdwg);
+\draw[arr] (pdwg) -- (disp);
+\draw[arr] (disp.east) -- ++(2.5mm,0) |- (brep.west);
+\draw[arr] (disp.east) -- (wcsg.west);
+\draw[arr] (disp.east) -- ++(2.5mm,0) |- (smooth.west);
+\draw[arr] (brep.east) -- ++(2.5mm,0) |- (mesh.west);
+\draw[arr] (wcsg.east) -- (mesh.west);
+\draw[arr] (smooth.east) -- ++(2.5mm,0) |- (mesh.west);
+\end{tikzpicture}
+\caption{Unified zero-flag reconstruction pipeline. All inputs share the same
+GPU Morton octree, $k$-NN/PCA kernel and \texttt{Patch-DWG} global orientation
+stage before deterministic geometric dispatch to exact convex B-Rep,
+Weingarten-CSG or GPU Brick-Frontier Kuhn-6 contouring}
+\label{fig:pipeline}
+\end{figure*}
+
+\subsection{Orientation: Patch-DWG}\label{sec:patchdwg}
+
+Local MST propagation leaks across $90^{\circ}$ CAD creases, thin plates and
+noise, whereas pure dipole winding optimisation gets trapped in inverted local
+minima inside deep concavities and high-genus tubes (Section~\ref{sec:ablation}
+measures $5.46$--$9.35\%$ flipped normals in plain \texttt{DWG-RG}).
+\texttt{Patch-DWG} resolves both failures by separating local relative parity
+from global outward sign.
+
+First, a single CUDA kernel (\texttt{compute\_knn\_pca\_area\_cuda}) traverses
+the Morton octree on GPU, keeping the $k=14$ nearest neighbours in registers
+with exact distance-ordered child pruning, estimating local disc area
+$a_i = \pi \varepsilon_i^2$ from neighbour spacing, and solving the $3\times 3$
+covariance eigenproblem in registers via 14 Jacobi sweeps to obtain unoriented
+normal $\mathbf{u}_i$ and planarity ratio $\rho_i = \sqrt{\lambda_0 / \lambda_1}$.
+On $10^{6}$ points this kernel completes in $62.4$\,ms on a Tesla T4 ($1.6\times
+10^{7}$ points/s).
+
+Second, we construct a tangent-safe graph over $k$-NN edges $(i,j)$ that pass
+three simultaneous gates:
+\begin{align}
+\rho_i,\rho_j &\le 0.42, \label{eq:gate1}\\
+\lvert\langle \mathbf{u}_i, \mathbf{u}_j\rangle\rvert &\ge 0.84 \quad(\theta \le 32.8^{\circ}), \label{eq:gate2}\\
+\max\!\Bigl(\bigl\lvert\langle \hat{\mathbf{d}}_{ij}, \mathbf{u}_i\rangle\bigr\rvert,
+            \bigl\lvert\langle \hat{\mathbf{d}}_{ij}, \mathbf{u}_j\rangle\bigr\rvert\Bigr) &\le 0.35,
+\label{eq:gate3}
+\end{align}
+where $\hat{\mathbf{d}}_{ij}=(\mathbf{p}_j-\mathbf{p}_i)/\lVert\mathbf{p}_j-\mathbf{p}_i\rVert$.
+Even two consecutive hops satisfy $2\times 32.8^{\circ}<90^{\circ}$, so
+\eqref{eq:gate2} cannot cross a right-angle CAD edge, while \eqref{eq:gate3}
+forbids jumping across thin plates or narrow slits. Edges are sorted in $O(E)$
+by a 256-bucket counting sort on weight
+$w_{ij}=\lvert\langle\mathbf{u}_i,\mathbf{u}_j\rangle\rvert(1-\max(|t_i|,|t_j|))$
+and merged with a signed-parity Union-Find forest so every patch $C_m$ is
+internally $100\%$ sign-consistent.
+
+Third, global outward signs are resolved by two-stage GPU dipole consensus.
+Starting from coarse-to-fine \texttt{DWG-RG} followed by six GPU Barnes-Hut
+dipole iterations yielding a reference field $\mathbf{n}^{(0)}$, every patch
+with $\lvert C_m\rvert \ge 16$ votes as a single rigid block:
+\begin{equation}
+\sigma_m = \operatorname{sign}\!\left(\sum_{i\in C_m}\langle \mathbf{u}_i,\mathbf{n}_i^{(0)}\rangle\right)
+\end{equation}
+Two further GPU dipole iterations then re-vote remaining recessed patches
+against the $>99\%$-correct global field. Isolated high-curvature or edge points
+($\lvert C_m\rvert < 16$) snap to inverse-distance weighted consensus among
+already-oriented GPU $k$-NN neighbours ($\text{dot}>0.70$). For clouds with
+$N>10^{5}$, the patch voting field is evaluated from depth-6 renormalisation
+group (RG) superpoints rather than all $N$ points, cutting dipole evaluation on
+$10^{6}$ points from $1{,}083$\,ms to $19.5$\,ms ($55.5\times$) without
+degrading sign consensus.
+
+\subsection{Oblate-spheroidal harmonic disc GWN and noise self-calibration}\label{sec:odgwn}
+
+Standard point-cloud GWN regularises each dipole with an isotropic 3D Plummer
+sphere $(r^2+\varepsilon^2)^{-3/2}$. Widening $\varepsilon$ enough to bridge
+sparse tangential gaps blurs the field equally in the normal direction,
+eroding thin geometry.
+
+We replace the isotropic leaf kernel with the exact closed-form harmonic
+solution of Laplace's equation $\nabla^2 W = 0$ for an oblate spheroidal disc
+of radius $R_j = \alpha\sqrt{a_j/\pi}$ ($\alpha=2.0$) in the tangent plane of
+point $(\mathbf{p}_j, \mathbf{n}_j, a_j)$. Writing local cylindrical
+coordinates $z = \langle \mathbf{x}-\mathbf{p}_j, \mathbf{n}_j\rangle$ and
+$\rho = \lVert (\mathbf{x}-\mathbf{p}_j) - z\mathbf{n}_j\rVert$, define
+\begin{align}
+u &= \tfrac{1}{2}\Bigl(\sqrt{z^2+(\rho+R_j)^2}+\sqrt{z^2+(\rho-R_j)^2}\Bigr), \\
+t &= \sqrt{\max(0, u^2 - R_j^2)},
+\end{align}
+$\tilde{t}=t/R_j$, and $\eta = z / \sqrt{t^2 + (0.08 R_j)^2}$. The leaf
+contribution is
+\begin{equation}
+W_{\mathrm{OD}}(\mathbf{x}; j) =
+\frac{3\,a_j}{4\pi R_j^2}\,\eta\left(1 - \tilde{t}\arctan\!\left(\frac{1}{\tilde{t}}\right)\right)
+\label{eq:odgwn}
+\end{equation}
+This closed form satisfies four physical properties without solving a global
+PDE: (i)~harmonicity outside the disc ($\nabla^2 W_{\mathrm{OD}}\equiv 0$);
+(ii)~exact far-field dipole equivalence for any overlap factor $\alpha$, since
+$1-\tilde{t}\arctan(1/\tilde{t}) \to \frac{1}{3}\tilde{t}^{-2}$ as
+$r\gg R_j$, yielding $a_j z / (4\pi r^3)$ and matching standard Barnes-Hut
+multipole expansions seamlessly; (iii)~exact planar integral jump $\pm\frac{1}{2}$
+as $z\to 0^{\pm}$; and (iv)~normal regularisation width $0.08 R_j$, roughly
+$13\times$ sharper along the normal than across the tangent disc.
+
+\paragraph{Gauss-integral area self-calibration under noise.}
+Under heavy isotropic 3D measurement noise ($\sigma = 0.5$--$1.0\%$ of
+bounding-box diagonal), 3D $k$-NN distances expand beyond the true 2D surface
+spacing, inflating $a_j = \pi\varepsilon_j^2$ by $1.5$--$3\times$. Because the
+winding integral is linear in the areas, the median winding number evaluated at
+the input samples, $w_{\mathrm{med}} = \operatorname{median}_i W(\mathbf{p}_i)$,
+drifts well above $0.5$. Clamping the isovalue $w_{\mathrm{iso}}$ below
+$w_{\mathrm{med}}$ shifts the extracted zero set outward and balloons the mesh.
+
+\begin{proposition}[Gauss area calibration]\label{prop:gauss}
+For a closed oriented surface, $W(\mathbf{x})$ is linear in $\{a_j\}$ and takes
+the canonical value $\frac{1}{2}$ on the surface. Whenever
+$w_{\mathrm{med}} > 0.56$, rescaling
+\begin{equation}
+a_j \leftarrow a_j \cdot \frac{0.5}{w_{\mathrm{med}}},\qquad
+R_j \leftarrow \alpha\sqrt{\frac{a_j}{\pi}}
+\label{eq:areacalib}
+\end{equation}
+and synchronising the GPU treecode moments simultaneously restores
+$w_{\mathrm{iso}} = 0.500$ and shrinks 3D-noise-inflated disc radii back to the
+true 2D surface scale.
+\end{proposition}
+
+\paragraph{Curvature-debiased quadratic denoising (\texttt{QBJP}) and sparse dipole subdivision (\texttt{JetSubdiv-OD}).}
+Under heavy 3D Gaussian noise, keeping dipole centres at raw scattered
+positions $\mathbf{p}_i+\boldsymbol{\eta}_i$ still leaves Euler micro-tunnels
+even after area recalibration. To separate genuine 3D noise from clean
+high-curvature sparse clouds without user flags, we compute the scale-invariant
+second-order quadratic fit residual
+$\tau_q = \operatorname{median}_i\!\bigl(\mathrm{RMS}(z_j - z_{\mathrm{quad}}(u_j,v_j))/\varepsilon_i\bigr)$
+over co-oriented neighbours. Clean high-curvature $5\text{K}$ clouds stay below
+$\tau_q < 0.12$, whereas $0.5$--$1.0\%$ noisy scans lie in $[0.20,0.90]$.
+Whenever $\tau_q > 0.16$, \texttt{QBJP} fits a local weighted quadric
+$z(u,v)=c_0+c_1 u+c_2 v+c_3 u^2+c_4 uv+c_5 v^2$ and projects each point strictly
+along $\mathbf{n}_i$ by $c_0$ (absorbing surface curvature in $c_3,c_4,c_5$ to
+prevent spherical shrinkage), rebuilds the Morton tree, re-calibrates via
+Proposition~\ref{prop:gauss}, and widens $\alpha_{\mathrm{eff}}$ smoothly up to
+$3.2$. Conversely, on clean ultra-sparse non-CAD clouds ($N \le 12{,}000$,
+$\tau_q \le 0.16$), \texttt{JetSubdiv-OD} fits an anchored ($c_0=0$) osculating
+quadric per point and splits each flat harmonic disc of area $a_i$ into seven
+area-conserving curved sub-dipoles ($0.28\,a_i$ centre plus six hexagonal ring
+nodes of $0.12\,a_i$ with analytical quadric normals), scaling
+$\alpha_{\mathrm{eff}}=3.6$ to compensate the $1/\sqrt{7}$ per-dipole area
+split while preserving exact $2.0\times$ tangential overlap.
+
+\subsection{GPU brick-frontier closure and canonical Kuhn-6 extraction}\label{sec:brick}
+
+Evaluating $W_{\mathrm{OD}}$ on a dense $512^3$ grid ($1.34\times 10^8$
+corners) is prohibitive; conversely, evaluating only a narrow band of coarse
+bricks dilated by one cell can leave an active negative corner adjacent to an
+unevaluated (implicitly positive) brick on sparse or noisy clouds, creating
+open boundary tears ($\mathrm{BndE}>0$).
+
+We maintain a GPU-resident \texttt{CudaTreecodeContext} and a two-level brick
+page table partitioning an $N_{\mathrm{eff}}^3$ fine lattice into $4^3$-cell
+bricks ($N_c = N_{\mathrm{eff}}/4$). Let $f(\mathbf{g}) = w_{\mathrm{iso}} -
+W_{\mathrm{OD}}(\mathbf{g})$ so that $f<0$ denotes interior and $f>0$ exterior.
+Before contouring, we apply two exact topological guards on GPU:
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item \emph{Outer domain wall clamp}: every fine corner on the outer grid box
+      ($g_x,g_y,g_z \in \{0, N_{\mathrm{eff}}-1\}$) is clamped to $f = +1$.
+\item \emph{Iterative brick-frontier closure}
+      (\texttt{kernel\_expand\_brick\_frontier}): any active fine corner with
+      $f < 0$ lying on a brick face ($l_x, l_y, l_z \in \{0, 3\}$) atomically
+      allocates all touching inactive neighbour bricks via \texttt{atomicCAS}
+      on the brick page table, evaluates $W_{\mathrm{OD}}$ only on the newly
+      allocated bricks, and repeats until zero bricks are added (typically $0$
+      iterations on clean shapes and $1$--$2$ iterations taking $<1$\,ms on
+      sparse or noisy clouds).
+\end{enumerate}
+
+\begin{proposition}[Constructive watertightness]\label{prop:frontier}
+Upon termination of \texttt{kernel\_expand\_brick\_frontier} with the outer
+domain wall clamp active, every corner with $f < 0$ is strictly interior to the
+domain and all eight grid cells incident to it reside in active bricks. Every
+isosurface face in the Freudenthal/Kuhn-6 tetrahedralisation of active bricks
+therefore shares each of its three edges with an active neighbour tetrahedron
+of identical corner sign, implying $\mathrm{BndE}(\mathcal{M}) = 0$.
+\end{proposition}
+
+To eliminate CPU/GPU hash-table vertex welding and guarantee exact
+non-intersection, each active fine corner uniquely owns seven canonical
+Freudenthal edge directions:
+\begin{equation}
+\mathcal{D}_7 = \{+\mathbf{e}_x,\ +\mathbf{e}_y,\ +\mathbf{e}_z,\ +\mathbf{e}_{xy},\ +\mathbf{e}_{xz},\ +\mathbf{e}_{yz},\ +\mathbf{e}_{xyz}\}
+\end{equation}
+Sign-changing edges are compacted via warp-level \texttt{\_\_ballot\_sync},
+refined by three safeguarded secant steps (Section~\ref{sec:ablation} shows
+why two steps degrade normal consistency), and quantised strictly inside the
+open interval $(0,1)$ to dyadic rationals $q/1024$ ($q \in \{1,\dots,1023\}$).
+Each cell is split into the canonical six Kuhn tetrahedra sharing the main
+diagonal $+\mathbf{e}_{xyz}$, whose shared face diagonals match identically
+across adjacent cells.
+
+\begin{proposition}[Exact 2-manifoldness]\label{prop:kuhn}
+Within every Kuhn tetrahedron, each sign-change configuration emits either one
+triangle or a convex planar quad split along an interior diagonal whose
+vertices lie strictly in the interior of distinct tetrahedron edges
+($q\in\{1,\dots,1023\}$). Because distinct tetrahedra intersect only on shared
+faces where edge intersections agree bit-for-bit, the extracted mesh satisfies
+$\mathrm{SI}(\mathcal{M}) = \mathrm{NME}(\mathcal{M}) = \mathrm{Deg}(\mathcal{M}) = 0$.
+\end{proposition}
+
+\subsection{Deterministic regime dispatch: exact convex B-Rep and Weingarten-CSG}\label{sec:cad}
+
+After \texttt{Patch-DWG}, the dispatcher inspects the deterministic surface
+geometry of $P$ without flags or random sampling.
+
+\paragraph{Weingarten shape-operator peeling.}
+From the GPU $k$-NN neighbourhoods and oriented normals $\mathbf{n}_i$, we
+compute the symmetric $2\times 2$ Weingarten shape operator $S_i$ in each
+point's tangent frame via $3\times 3$ least squares on
+$\Delta\mathbf{n} \approx S_i \Delta\mathbf{p}$, yielding principal curvatures
+$(\kappa_1, \kappa_2)$ and principal directions $(\mathbf{d}_1, \mathbf{d}_2)$:
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item \emph{Planes}: $|\kappa_1| \approx 0$. Candidate planar regions whose
+      median $|\kappa_1| > 0.75$ (curved cylinder strips) are rejected
+      automatically.
+\item \emph{Cylinders (outer and inner bores)}: $|\kappa_1| \ge 0.55$ and
+      $|\kappa_2| < 0.35|\kappa_1|$. The zero-curvature direction $\mathbf{d}_2$
+      directly gives the cylinder axis $\mathbf{a}$ (refined as the minimum
+      eigenvector of $\sum \mathbf{n}_i\mathbf{n}_i^\top$), and voting on signed
+      curvature radius $\tilde{R}=1/\kappa_1$ with linear $3\times 3$ least
+      squares plus Gauss-Newton separates coaxial outer cylinders
+      ($\tilde{R}>0$) from inner bores ($\tilde{R}<0$) in $18$--$34$\,ms.
+\item \emph{Spheres (convex and concave cavities)}: $\kappa_1\kappa_2 > 0$ and
+      $|\kappa_1-\kappa_2|<0.35|\kappa_1|$, solved by centre voting
+      $\mathbf{c}_i = \mathbf{p}_i - \tilde{R}_i\mathbf{n}_i$ and $4\times 4$
+      linear least squares plus Gauss-Newton.
+\end{itemize}
+
+\paragraph{Exact convex polyhedral B-Rep.}
+When detected planes cover $\ge 85\%$ of points and pass global half-space
+convexity and tightness checks ($\ge 98.5\%$ inside all half-spaces,
+$\ge 96\%$ on the boundary), we bypass voxel contouring altogether and clip an
+integer bounding cube (\texttt{ExactConvexPoly::make\_cube(65536)}) directly
+against the exact integer planes \texttt{PlaneD} using exact half-space
+splitting.
+
+\begin{proposition}[Exact convex B-Rep]\label{prop:brep}
+The intersection of $m\ge 4$ bounded exact integer half-spaces clipped inside a
+valid convex polyhedron is a convex polyhedron with exact planar faces; ear
+triangulation of each non-degenerate convex face yields a closed mesh with
+minimum facet count ($8$--$12$ triangles for wedges, boxes and thin plates),
+zero voxel aliasing, $\chi = 2$, and
+$\mathrm{SI}=\mathrm{BndE}=\mathrm{NME}=\mathrm{Deg}=0$.
+\end{proposition}
+
+\paragraph{Non-convex polyhedra and mixed analytic CSG.}
+Non-convex planar solids (such as an L-bracket) fail the convexity test and
+route to \texttt{BRepCAD}; mixed plane--cylinder--sphere solids route to
+continuous \texttt{AnalyticPrimitiveVHO}. For every pair of nearby primitives
+$(A,B)$, local convexity is determined analytically from
+$F_A(\mathbf{p}_B)>0 \land F_B(\mathbf{p}_A)>0$ (concave intersection
+$\min(F_A,F_B)$, convex intersection $\max(F_A,F_B)$). After strict 2-manifold
+Kuhn extraction, tiny disconnected grazing dust shells ($<0.2\%$ area and
+$<0.5\%$ triangles) are pruned by flat Union-Find, boundary vertices are
+projected onto two-primitive creases ($F_A=F_B=0$) and three-primitive corners
+($F_A=F_B=F_C=0$) with flip guards, and coplanar faces undergo link-condition
+edge collapse verified by the exact topological audit gate.
+
+\paragraph{Open partial scans and 4D temporal warm-start.}\label{sec:open}
+For partial laser scans that are genuinely open (such as an eagle scanned
+without its underside), passing \texttt{-{}-open} invokes a GPU-resident
+support trimmer (\texttt{trim\_open\_surface\_balloons} inside
+\texttt{CudaTreecodeContext}) after closed GPU extraction. Using early-exit AABB-pruned octree queries
+directly on device memory (\texttt{d\_nodes}, \texttt{d\_pts}), it evaluates
+$9\times 10^5$ triangle vertex and centroid predicates in $<15$\,ms (against
+$\approx 4$\,s on CPU), pruning hallucinated closing domes while strictly
+preserving $\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$. For massive scans
+($N>80\text{K}$), a $32\text{K}$-point strided plane probe ($<10$\,ms) avoids
+unnecessary full-cloud plane peeling.
+
+For streaming 4D deforming point clouds, passing \texttt{-{}-prev-normals} and
+\texttt{-{}-save-normals} activates compact binary checkpointing
+(\texttt{.p2mn}) and $O(N)$ normal advection: global centroid translation plus a
+coarse $4^3$ Block-Flow residual displacement aligns frame $t-1$ to frame $t$,
+followed by an OpenMP-parallel $48^3$ spatial-grid nearest-neighbour transfer
+that bypasses coarse RG-prolongation and reduces GPU \texttt{DWG} diffusion to
+$1$--$2$ iterations. Likewise, \texttt{MortonTreecode::build} performs an
+$O(N)$ pre-sorted Z-order check that skips all eight LSD radix-sort passes
+whenever an input stream arrives in canonical cubic Morton order.
+
+\paragraph{General real-world scans: universal I/O, Auto-SOR, Auto-Open, LiDAR and $\mathrm{SI}=0$ tiling.}\label{sec:realworld_method}
+To handle uncurated field scans directly without external libraries, the unified
+CLI adds four zero-dependency modules: (1)~clean-room readers for ASCII/binary
+\texttt{.ply} (with RGB), ASPRS \texttt{.las} 1.0--1.4 (Formats~0--10 with
+16-bit RGB auto-scaling), \texttt{.xyz}/\texttt{.txt}/\texttt{.pts} and KITTI
+\texttt{.bin}, paired with OpenMP inverse-distance $k$-NN vertex RGB transfer
+(\texttt{v x y z r g b} OBJ and binary colored \texttt{.ply} export);
+(2)~robust median/MAD statistical outlier removal (\texttt{-{}-auto-sor},
+enabled by default for $N\le 200\text{K}$), whose $4{,}096$-point strided probe
+exits in $<4$\,ms with zero points removed on clean clouds while automatically
+stripping floating MVS ghost clouds when the tail ratio exceeds $7.5$ and
+$0.15\%$--$25\%$ of points exceed $\mathrm{med}+4.5\,\mathrm{MAD}$;
+(3)~connected-component open-surface cap detection (\texttt{-{}-auto-open}),
+which invokes balloon trimming automatically whenever unsupported mesh area is
+$\ge 4\%$ and its largest contiguous vertex-connected component covers
+$\ge 3\%$ of surface area and $\ge 64$ triangles; and
+(4)~blind rotating LiDAR \texttt{SensorLattice} meshing (auto-dispatched on
+\texttt{.bin} with adaptive azimuth bin width and star-shaped spherical
+occlusion gating, guaranteeing $\mathrm{SI}=0$) plus anisotropic spatial tiling
+(\texttt{-{}-tile-size} / \texttt{-{}-tiles}) with halo overlap and exact
+6-plane Sutherland--Hodgman clipping against micro-inset internal ownership
+boxes ($[l+\delta, h-\delta]$, $\delta = 2\times 10^{-4}\cdot\text{span}$),
+which guarantees strictly disjoint neighbouring tiles and hence global
+$\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$.
+
+\section{Experimental setup}\label{sec:setup}
+
+\paragraph{Hardware and build.}
+All GPU methods --- Ours, \texttt{WNNC} (SIGGRAPH Asia 2024 \cite{wnnc}) and
+\texttt{DWG\_CUDA} (SIGGRAPH 2025 \cite{dwg}) --- were built and timed on the
+exact same Google Colab Tesla T4 GPU ($15$\,GB VRAM, SM 7.5, CUDA 13.0) paired
+with an Intel Xeon 2-core CPU ($2.00$\,GHz, Ubuntu 24.04). CPU baselines
+(Open3D 0.20.0 \cite{open3d} and PCL 1.14.0 \cite{pcl}) ran on the same host.
+Ours is compiled with \texttt{-O3 -std=c++20 -{}-fmad=false} and OpenMP.
+
+\paragraph{Benchmark corpus (23 shapes, 4 tracks).}
+Table~\ref{tab:corpus} lists the four tracks. Track~A comprises seven widely
+used organic and high-genus meshes from the Stanford 3D Scanning Repository
+and \texttt{libigl-tutorial-data} \cite{stanford}
+($35\text{K}$--$50\text{K}$ points, $\chi_{\mathrm{GT}}\in\{-6,0,2\}$). Track~B
+comprises nine sharp-feature models: freeform \texttt{fandisk}, four polyhedral
+CAD solids including a $20{:}1$ thin plate and $20^{\circ}$ acute wedge, and
+four mixed plane--cylinder--sphere CSG solids ($20\text{K}$--$40\text{K}$
+points). Track~C tests sparsity ($3\text{K}$--$5\text{K}$ points) and isotropic
+3D Gaussian noise ($\sigma=0.5\%$ and $1.0\%$ of bounding-box diagonal).
+Track~D tests large-scale reconstruction on $1{,}000{,}000$ unoriented points
+(\texttt{armadillo\_1M}) and a real open laser scan of $796{,}825$ points
+(\texttt{eagle\_real\_scan}).
+
+\begin{table}[t]\centering\footnotesize
+\caption{The 23-shape benchmark corpus across four tracks}
+\label{tab:corpus}
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{@{}l r l >{\raggedright\arraybackslash}p{3.8cm}@{}}
+\toprule
+Track & \# & Points & Composition \\
+\midrule
+A: Organic & 7 & $35\text{K}$--$50\text{K}$ & Bunny, Armadillo, Knot, Fertility ($g{=}4$), Cow, Bumpy, Cheburashka \\
+B: CAD/CSG & 9 & $20\text{K}$--$40\text{K}$ & Fandisk, Cube, L-Bracket, ThinPlate ($20{:}1$), Wedge ($20^{\circ}$), 4 CSG \\
+C: Stress  & 5 & $3\text{K}$--$40\text{K}$ & Sparse $3\text{K}$/$5\text{K}$, Noise $0.5\%$/$1.0\%$ \\
+D: Scale   & 2 & $797\text{K}$--$1\text{M}$ & \texttt{armadillo\_1M}, \texttt{eagle\_real\_scan} (open) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Fairness disclosures and metrics.}
+Every method receives raw unoriented XYZ coordinates. For \texttt{WNNC+SPSR},
+we use the authors' official CUDA treecode presets (\texttt{l0} clean/sparse,
+\texttt{l2} $0.5\%$ noise, \texttt{l3} $1.0\%$ noise) followed by Open3D
+\texttt{SPSR} ($d=8$), and report \texttt{WNNC}'s pure internal GPU time
+(excluding Python/\texttt{torch} cold start) separately from oriented-only
+\texttt{SPSR} time. Because \texttt{DWG\_CUDA} writes STL meshes in an internal
+$[-0.5, 0.5]^3$ frame, we weld bit-identical STL vertices before exact auditing
+and apply generous ground-truth bounding-box similarity alignment before
+evaluating geometric error on all 21 Track~A--C shapes; we also note that
+building \texttt{DWG\_CUDA} under CUDA 13 / Thrust 3.0 on Linux required minor
+C++17 / header / host-reduction compatibility fixes and that upstream
+documentation itself reports rougher Linux Marching Cubes meshes than Windows.
+
+Geometric accuracy is measured by two-sided Chamfer distance $\mathrm{CD}$
+($L_1$, normalised by ground-truth bounding-box diagonal, $\times 10^{-3}$),
+sharp-edge Chamfer distance $\mathrm{ECD}$ on dihedral edges $>30^{\circ}$
+(Track~B, $\times 10^{-3}$), $\mathrm{F1}@0.5\%$, $\mathrm{F1}@1.0\%$, and
+normal consistency $\mathrm{NC}$.
+
+\section{Results}\label{sec:res}
+
+\subsection{Main 21-shape comparison (Tracks A--C)}
+
+\begin{table*}[t]\centering\footnotesize
+\caption{Eight-method comparison across all 21 shapes in Tracks~A--C (organic,
+CAD/CSG and sparse/noisy stress). Every method takes raw unoriented XYZ points
+and is audited by the same exact \texttt{orient3d\_exact} engine. ZD (Zero-Defect)
+means $\mathrm{SI}=\mathrm{BndE}=\mathrm{NME}=\mathrm{Deg}=0$. $\mathrm{CD}$
+and $\mathrm{ECD}$ are in $10^{-3}\times$ bounding-box diagonal.
+$^{\dagger}$\texttt{WNNC+SPSR} excludes Python/PyTorch cold start (median GPU
+orientation $3.84$\,s + oriented-only \texttt{SPSR} $2.69$\,s).
+$^{\ddagger}$\texttt{DWG\_CUDA} is evaluated after generous GT bounding-box
+alignment and vertex welding}
+\label{tab:main_21shape}
+\setlength{\tabcolsep}{3.6pt}
+\begin{tabular}{@{}l l r r r r r r r r r@{}}
+\toprule
+Method & HW & $\mathrm{SI}{=}0$ & WT & ZD & Med.\ t & Mean t & Mean CD$\downarrow$ & CAD ECD$\downarrow$ & F1@.5$\uparrow$ & NC$\uparrow$ \\
+\midrule
+Open3D BPA & CPU & \textbf{21/21} & 0/21 & 0/21 & 3.21\,s & 19.60\,s & 3.343 & 4.053 & 83.35\% & 0.9325 \\
+PCL GP3 & CPU & 0/21 & 0/21 & 0/21 & 1.29\,s & 1.19\,s & 3.433 & 44.791 & 81.07\% & 0.9110 \\
+PCL MCHoppe ($64^3$) & CPU & 0/21 & 0/21 & 0/21 & 3.69\,s & 20.34\,s & 8.730 & 8.188 & 76.57\% & 0.8924 \\
+Open3D SPSR ($d{=}8$) & CPU & 4/21 & 17/21 & 4/21 & 6.41\,s & 21.94\,s & 5.894 & 11.306 & 82.70\% & 0.9383 \\
+PCL Poisson ($d{=}8$) & CPU & 19/21 & 11/21 & 10/21 & 7.45\,s & 22.70\,s & 6.100 & 10.551 & 82.46\% & 0.9447 \\
+\midrule
+DWG\_CUDA (SIG'25)$^{\ddagger}$ & T4 & 0/21 & 0/21 & 0/21 & 3.40\,s & 3.28\,s & 6.685 & 43.935 & 64.09\% & 0.8771 \\
+WNNC (SA'24) + SPSR$^{\dagger}$ & T4 & 4/21 & \textbf{21/21} & 4/21 & 6.50\,s & 6.51\,s & 3.340 & 8.006 & 85.92\% & 0.9529 \\
+Ours (Cold CLI) & T4 & \textbf{21/21} & \textbf{21/21} & \textbf{21/21} & 0.54\,s & 0.55\,s & \textbf{2.991} & \textbf{3.265} & \textbf{89.25\%} & \textbf{0.9700} \\
+\textbf{Ours (Warm \texttt{-{}-batch})} & \textbf{T4} & \textbf{21/21} & \textbf{21/21} & \textbf{21/21} & \textbf{0.26\,s} & \textbf{0.29\,s} & \textbf{2.991} & \textbf{3.265} & \textbf{89.25\%} & \textbf{0.9700} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Table~\ref{tab:main_21shape} and Figure~\ref{fig:pareto} present the aggregate
+result across all 21 shapes; Figure~\ref{fig:visual_cmp} provides side-by-side
+visual comparisons on four challenging regimes. Ours is the only method to
+produce $21/21$ ($100\%$) exact zero-defect manifold meshes. Replacing Open3D's
+CPU MST orientation with GPU \texttt{WNNC} lifts watertightness from $17/21$ to
+$21/21$ and cuts mean CD from $5.894$ to $3.340$, confirming \texttt{WNNC}'s
+strength as a normal orienter, yet leaves exact self-intersections on $17/21$
+meshes ($4/21$ zero-defect). PCL Poisson attains $19/21$ $\mathrm{SI}=0$ but
+leaves boundary cracks on $10/21$ shapes ($10/21$ zero-defect).
+
+On identical Tesla T4 hardware, our baseline single-CLI pass runs at $583.7$\,ms
+median ($882.4$\,ms mean), and Phase~19 GPU-resident optimisation
+(\S\ref{sec:ablation}) reduces this to $535.6$\,ms median ($547.5$\,ms mean,
+$1.61\times$ faster) in cold single-process CLI mode and $256.2$\,ms median
+($290.9$\,ms mean, $3.03\times$ faster) in warm \texttt{-{}-batch} context ---
+$25.4\times$ faster than \texttt{WNNC+SPSR} ($6{,}501.9$\,ms), $15.0\times$
+faster than \texttt{WNNC} GPU orientation alone ($3{,}844.1$\,ms),
+$10.5\times$ faster than oriented-only \texttt{SPSR} ($2{,}688.5$\,ms), and
+$13.3\times$ faster than \texttt{DWG\_CUDA} ($3{,}399.0$\,ms). Simultaneously,
+Ours ranks first across all eight methods in Mean CD ($2.991$, breaking the
+$3.000$ barrier), CAD Mean ECD ($3.265$, $2.45\times$ sharper than
+\texttt{WNNC+SPSR}), F1@0.5\% ($89.25\%$), F1@1.0\% ($99.31\%$) and Mean NC
+($0.9700$, $+0.0171$ over \texttt{WNNC+SPSR}).
+
+\begin{figure*}[tp]\centering
+\includegraphics[width=0.78\textwidth]{fig_method_comparison.png}
+\caption{Side-by-side qualitative comparison across four hard regimes: raw
+unoriented input cloud (left), Open3D \texttt{SPSR} ($d=8$, centre), and our
+zero-defect pipeline (right). From top to bottom: \texttt{drilled\_cube}
+(\texttt{Weingarten-CSG} recovers flat planes and a crisp circular bore with
+$\mathrm{SI}=0$), \texttt{fandisk} (clean planar and curved faces),
+\texttt{bunny\_noise\_1.0pct} (\texttt{QBJP} suppresses extreme noise where
+\texttt{SPSR} turns bumpy and self-intersecting), and \texttt{eagle\_real\_scan}
+(GPU \texttt{-{}-open} removes \texttt{SPSR}'s hallucinated dome cap in
+$1.19$\,s warm / $1.41$\,s cold)}
+\label{fig:visual_cmp}
+\end{figure*}
+
+\begin{figure}[t]\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=7.4cm,height=5.0cm,font=\footnotesize,
+  xmode=log,
+  xlabel={Median runtime across 21 shapes [s] (log scale)},
+  ylabel={Mean CD [$\times 10^{-3}$]},
+  xmin=0.17,xmax=16,ymin=1.9,ymax=9.6,
+  grid=both,grid style={gray!18},
+  tick align=outside
+]
+\addplot[densely dotted,blue!55!black,thick] coordinates {(0.536,2.991)(0.256,2.991)};
+\addplot[only marks,mark=*,mark size=2.8,blue!75!black] coordinates {(0.256,2.991)};
+\node[anchor=south west,align=left,font=\scriptsize\bfseries,blue!75!black] at (axis cs:0.18,3.38) {Ours Warm\\(21/21)};
+\addplot[only marks,mark=o,mark size=2.5,blue!65!black] coordinates {(0.536,2.991)};
+\node[anchor=north,font=\scriptsize,blue!65!black] at (axis cs:0.536,2.72) {Cold (21/21)};
+
+\addplot[only marks,mark=square*,mark size=2.3,orange!85!black] coordinates {(6.502,3.340)};
+\node[anchor=south,font=\scriptsize,orange!80!black] at (axis cs:6.0,3.62) {WNNC+SPSR (4/21)};
+
+\addplot[only marks,mark=triangle*,mark size=2.6,red!75!black] coordinates {(3.399,6.685)};
+\node[anchor=east,font=\scriptsize,red!75!black] at (axis cs:3.05,6.685) {DWG (0/21)};
+
+\addplot[only marks,mark=o,mark size=2.2,gray!75!black] coordinates
+  {(1.295,3.433)(3.207,3.343)(3.695,8.730)(6.412,5.894)(7.446,6.100)};
+\node[anchor=south,font=\scriptsize,gray!55!black] at (axis cs:1.295,3.68) {GP3};
+\node[anchor=north,font=\scriptsize,gray!55!black] at (axis cs:3.207,3.12) {BPA};
+\node[anchor=west,font=\scriptsize,gray!55!black] at (axis cs:4.05,8.73) {MCHoppe};
+\node[anchor=east,font=\scriptsize,gray!55!black] at (axis cs:5.6,5.72) {O3D SPSR};
+\node[anchor=south,font=\scriptsize,gray!55!black] at (axis cs:7.6,6.42) {PCL-P (10/21)};
+\end{axis}
+\end{tikzpicture}
+\caption{Speed--accuracy trade-off over the 21 shapes of Tracks~A--C.
+Parentheses show the exact zero-defect manifold rate out of 21. Lower and
+further left is better}
+\label{fig:pareto}
+\end{figure}
+
+\subsection{Track A: organic and high-genus meshes}
+
+On the seven real organic meshes (Table~\ref{tab:tracks}), \texttt{Ours}
+($N=128$) achieves $7/7$ zero-defect manifold meshes at $479.2$\,ms median
+runtime and $2.509$ mean CD ($\mathrm{F1}@1.0\% = 99.89\%$).
+\texttt{WNNC+SPSR} ties CD within $0.005\times 10^{-3}$ ($2.504$) and leads
+marginally in normal consistency ($0.9864$ against $0.9816$), but takes
+$7.89$\,s median ($16.5\times$ slower: $4.85$\,s GPU orientation plus
+$3.44$\,s \texttt{SPSR}) and produces $8$--$95$ self-intersections on all seven
+meshes ($0/7$ zero-defect). Notably, our sparse GPU path at $N=128$ runs faster
+than dense $N=64$ ($479$\,ms vs.\ $604$\,ms median) because it skips empty
+space and eliminates CPU-side edge hashing.
+
+\subsection{Track B: polyhedral CAD and mixed analytic CSG}
+
+\begin{table*}[t]\centering\footnotesize
+\caption{Per-shape breakdown on Track~B (9 CAD and mixed CSG shapes) under
+zero-flag automatic dispatch (\texttt{Ours Auto}, $N=64$) versus same-GPU
+\texttt{WNNC+SPSR} ($d=8$). All nine \texttt{Ours} meshes satisfy
+$\mathrm{SI}=\mathrm{BndE}=\mathrm{NME}=\mathrm{Deg}=0$}
+\label{tab:cad_detail}
+\setlength{\tabcolsep}{3.4pt}
+\begin{tabular}{@{}l l r r r r r@{\hspace{8pt}} r r r r r@{}}
+\toprule
+& & \multicolumn{5}{c}{\textbf{Ours Auto ($N=64$, T4 GPU)}} & \multicolumn{5}{c}{\texttt{WNNC+SPSR} ($d=8$, T4 GPU)} \\
+\cmidrule(lr){3-7}\cmidrule(lr){8-12}
+Shape ($\chi_{\mathrm{GT}}$) & Dispatched path & t (ms) & Tris & $\chi$ & CD & ECD & t (ms) & Tris & SI & CD & ECD \\
+\midrule
+\texttt{fandisk} (2)         & OD-GWN         & \textbf{584}   & 45{,}240 & 2 & 2.800 & \textbf{5.355} & 8{,}224 & 137{,}300 & 27 & \textbf{2.770} & 6.767 \\
+\texttt{cad\_rotated\_cube} (2) & Exact B-Rep & \textbf{281}   & \textbf{12} & 2 & \textbf{2.334} & \textbf{1.421} & 3{,}319 & 94{,}426 & 26 & 2.336 & 3.876 \\
+\texttt{cad\_l\_bracket} (2) & BRepCAD        & \textbf{1{,}148} & \textbf{108} & \textbf{2} & \textbf{3.414} & \textbf{2.139} & 4{,}710 & 106{,}960 & 0 & 3.455 & 7.193 \\
+\texttt{thin\_plate\_20to1} (2) & Exact B-Rep & \textbf{264}   & \textbf{12} & 2 & \textbf{2.818} & \textbf{2.159} & 3{,}677 & 62{,}550 & 0 & 2.846 & 5.182 \\
+\texttt{acute\_wedge\_20deg} (2) & Exact B-Rep& \textbf{250}   & \textbf{8}  & 2 & \textbf{2.965} & \textbf{2.340} & 3{,}643 & 65{,}586 & 11 & 3.018 & 7.628 \\
+\texttt{csg\_cylinder} (2)   & Weingarten-CSG & \textbf{2{,}049} & \textbf{2{,}950} & 2 & 2.526 & 6.265 & 4{,}070 & 87{,}740 & 31 & \textbf{2.515} & \textbf{4.319} \\
+\texttt{genus1\_ring} (0)    & Weingarten-CSG & \textbf{1{,}583} & \textbf{1{,}110} & 0 & \textbf{3.211} & \textbf{1.946} & 5{,}200 & 99{,}094 & 27 & 3.245 & 5.138 \\
+\texttt{drilled\_cube} (0)   & Weingarten-CSG & \textbf{2{,}063} & \textbf{740} & 0 & \textbf{4.148} & \textbf{4.281} & 5{,}968 & 141{,}478 & 40 & 4.175 & 17.807 \\
+\texttt{sphere\_cut\_cube} (2) & Weingarten-CSG & \textbf{1{,}874} & \textbf{2{,}082} & 2 & \textbf{3.750} & \textbf{2.370} & 6{,}502 & 130{,}932 & 14 & 3.811 & 14.142 \\
+\midrule
+Track B aggregate & 9/9 ZD, 9/9 $\chi$ & \textbf{1{,}148} & \textbf{740} & \textbf{9/9} & \textbf{3.107} & \textbf{3.142} & 4{,}710 & 99{,}094 & 2/9 ZD & 3.130 & 8.006 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Table~\ref{tab:cad_detail} shows every Track~B shape under one identical
+zero-flag command. The dispatcher routes convex polyhedra
+(\texttt{cad\_rotated\_cube}, \texttt{thin\_plate\_20to1},
+\texttt{acute\_wedge\_20deg}) to exact integer half-space B-Rep, recovering the
+theoretical minimum $8$--$12$ triangles in $254$--$348$\,ms ($10$--$14\times$
+faster than \texttt{WNNC+SPSR}, $524\times$ faster than Open3D \texttt{SPSR} on
+\texttt{thin\_plate\_20to1}'s $138.0$\,s). Mixed analytic solids
+(\texttt{csg\_cylinder}, \texttt{genus1\_ring}, \texttt{drilled\_cube},
+\texttt{sphere\_cut\_cube}) route to Weingarten-CSG, preserving exact genus
+($\chi=2,0,0,2$) and cutting sharp-edge error by $4.5\times$ on
+\texttt{drilled\_cube} ($\mathrm{ECD}=3.980$ vs.\ $17.807$) and $6.0\times$ on
+\texttt{sphere\_cut\_cube} ($2.370$ vs.\ $14.142$) while reducing median CAD
+triangle count by $127\times$ ($782$ vs.\ $99{,}094$).
+
+\subsection{Track C: sparsity and noise stress}\label{sec:stress}
+
+\begin{table}[t]\centering\footnotesize
+\caption{Track~C per-shape stress comparison (same Tesla T4 GPU).
+\texttt{Ours} ($N=128$, with \texttt{QBJP} and \texttt{JetSubdiv-OD}) achieves
+$5/5$ zero-defect and dominates all three noisy scans while halving the
+remaining sparse gap to \texttt{WNNC+SPSR}}
+\label{tab:stress_detail}
+\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{@{}l r r r@{\hspace{5pt}} r r r@{}}
+\toprule
+& \multicolumn{3}{c}{\textbf{Ours ($N{=}128$)}} & \multicolumn{3}{c}{\texttt{WNNC+SPSR}} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Shape & Time & CD & F1@.5 & Time & CD & SI \\
+\midrule
+\texttt{bunny\_3k}     & \textbf{0.37\,s} & 3.666 & 88.1\% & 1.56\,s & \textbf{3.250} & 0 \\
+\texttt{arm\_5k}       & \textbf{0.43\,s} & 2.861 & 93.7\% & 1.85\,s & \textbf{2.709} & 0 \\
+\texttt{bunny\_0.5\%}  & \textbf{1.61\,s} & \textbf{3.063} & \textbf{91.3\%} & 7.41\,s & 4.107 & 52 \\
+\texttt{bunny\_1.0\%}  & \textbf{1.24\,s} & \textbf{4.643} & \textbf{71.4\%} & 8.60\,s & 11.057 & 105 \\
+\texttt{arm\_0.5\%}    & \textbf{1.25\,s} & \textbf{3.023} & \textbf{91.8\%} & 12.22\,s & 3.318 & 303 \\
+\midrule
+Mean / ZD & \textbf{0.98\,s} & \textbf{3.451} & \textbf{87.3\%} & 6.33\,s & 4.888 & 2/5 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:stress_detail} reveals how \texttt{QBJP} and \texttt{JetSubdiv-OD}
+close the Phase~12 stress gaps. On clean ultra-sparse clouds ($3\text{K}$--$5\text{K}$
+points), \texttt{JetSubdiv-OD} cuts \texttt{armadillo\_sparse\_5k} CD from
+$3.071$ to $2.861$ (halving the gap to \texttt{WNNC+SPSR}'s $2.709$) and
+\texttt{bunny\_sparse\_3k} from $3.751$ to $3.666$, while running
+$4.2$--$4.3\times$ faster with $\mathrm{SI}=0$. Under $0.5$--$1.0\%$ isotropic
+3D noise, \texttt{QBJP} paired with Gauss-integral self-calibration
+(Proposition~\ref{prop:gauss}) dominates all three noisy scans with $5/5$
+zero-defect topology: on \texttt{bunny\_noise\_1.0pct}, Ours achieves
+$\mathrm{CD}=4.643$, $\mathrm{F1}@0.5\%=71.4\%$, $\mathrm{NC}=0.8790$ and
+$\chi=-16$ (down from $-88$) in $1.24$\,s --- $2.38\times$ lower CD than
+\texttt{WNNC} (\texttt{l3}) + \texttt{SPSR} ($11.057$, $\mathrm{F1}@0.5\%=24.4\%$,
+$\mathrm{SI}=105$, $\mathrm{NME}=97$, $8.60$\,s); on
+\texttt{armadillo\_noise\_0.5pct}, Ours overtakes \texttt{WNNC+SPSR} in CD
+($3.023$ vs.\ $3.318$) while avoiding \texttt{WNNC+SPSR}'s $303$
+self-intersections and $145$ non-manifold edges.
+
+\subsection{Track D: million-point and real laser scan scalability}
+
+\begin{table*}[t]\centering\footnotesize
+\caption{Track-by-track same-GPU summary (Tracks~A--C) and Track~D massive-scale
+benchmarks on the same Tesla T4 GPU (baseline single-CLI timings; Phase~19
+GPU-resident warm \texttt{-{}-batch} optimisation in \S\ref{sec:ablation} further
+reduces Track~B median to $0.35$\,s, Track~C to $0.25$\,s, \texttt{armadillo\_1M}
+($N{=}128$) to $0.90$\,s, and \texttt{eagle\_scan} to $0.87/1.19$\,s). On
+\texttt{armadillo\_1M}, \texttt{WNNC+SPSR} exceeded the $240$\,s timeout. Track~D
+\texttt{DWG\_CUDA} wall times and exact topology audits are scale-invariant;
+temporary output files were cleaned prior to bbox-aligned CD evaluation}
+\label{tab:tracks}
+\setlength{\tabcolsep}{3.6pt}
+\begin{tabular}{@{}l l r r r r r r r@{}}
+\toprule
+Track / Dataset & Method & ZD / Topo & Time (s) & Speedup & Tris & CD$\downarrow$ & ECD$\downarrow$ & F1@.5$\uparrow$ \\
+\midrule
+\multirow{3}{*}{Track A: Organic (7)}
+  & WNNC + SPSR ($d{=}8$) & 0/7 & 7.89 & $1.0\times$ & 195{,}040 & \textbf{2.504} & --- & \textbf{94.89\%} \\
+  & DWG\_CUDA (aligned) & 0/7 & 3.48 & $2.3\times$ & 180{,}292 & 3.187 & --- & 93.49\% \\
+  & \textbf{Ours ($N{=}128$)} & \textbf{7/7} & \textbf{0.48} & \textbf{16.5$\times$} & \textbf{153{,}520} & 2.509 & --- & 94.81\% \\
+\midrule
+\multirow{3}{*}{Track B: CAD/CSG (9)}
+  & WNNC + SPSR ($d{=}8$) & 2/9 & 4.71 & $1.0\times$ & 99{,}094 & 3.130 & 8.006 & 85.74\% \\
+  & DWG\_CUDA (aligned) & 0/9 & 3.09 & $1.5\times$ & 314{,}248 & 8.923 & 43.935 & 50.41\% \\
+  & \textbf{Ours Auto ($N{=}64$)} & \textbf{9/9} & \textbf{1.15} & \textbf{4.1$\times$} & \textbf{740} & \textbf{3.107} & \textbf{3.142} & \textbf{85.88\%} \\
+\midrule
+\multirow{3}{*}{Track C: Stress (5)}
+  & WNNC + SPSR ($d{=}8$) & 2/5 & 7.41 & $1.0\times$ & 117{,}688 & 4.888 & --- & 73.68\% \\
+  & DWG\_CUDA (aligned) & 0/5 & 3.40 & $2.2\times$ & 302{,}020 & 7.554 & --- & 47.55\% \\
+  & \textbf{Ours ($N{=}128$)} & \textbf{5/5} & \textbf{1.24} & \textbf{6.0$\times$} & 209{,}372 & \textbf{3.451} & --- & \textbf{87.25\%} \\
+\midrule
+\multirow{6}{*}{Track D: \texttt{armadillo\_1M}}
+  & WNNC + SPSR ($d{=}8$) & --- & $>240$ (TO) & --- & --- & --- & --- & --- \\
+  & Open3D SPSR (CPU) & 0/1 (SI 116) & 88.89 & $1.0\times$ & 265{,}660 & 2.295 & --- & 97.46\% \\
+  & DWG\_CUDA & 0/1 (SI 15.4K) & 70.93 & $1.3\times$ & 309{,}520 & --- & --- & --- \\
+  & \textbf{Ours ($N{=}128$)} & \textbf{1/1} ($\chi{=}2$) & \textbf{1.26} & \textbf{70.8$\times$} & \textbf{154{,}168} & 2.308 & --- & 97.40\% \\
+  & \textbf{Ours ($N{=}256$)} & \textbf{1/1} ($\chi{=}2$) & \textbf{1.71} & \textbf{52.0$\times$} & 628{,}072 & 2.291 & --- & 97.43\% \\
+  & \textbf{Ours ($N{=}512$)} & \textbf{1/1} ($\chi{=}2$) & \textbf{2.91} & \textbf{30.6$\times$} & 2{,}526{,}932 & \textbf{2.290} & --- & \textbf{97.40\%} \\
+\midrule
+\multirow{5}{*}{Track D: \texttt{eagle\_scan}}
+  & WNNC + SPSR ($d{=}8$) & 0/1 (SI 135) & 165.76 & $1.0\times$ & 291{,}152 & 6.193 & --- & 77.73\% \\
+  & Open3D SPSR (CPU) & 0/1 (SI 126) & 58.02 & $2.9\times$ & 283{,}495 & 6.106 & --- & 79.45\% \\
+  & DWG\_CUDA & 0/1 (SI 26.2K) & 32.11 & $5.2\times$ & 337{,}748 & --- & --- & --- \\
+  & \textbf{Ours ($N{=}128$ Closed)} & \textbf{1/1} & \textbf{2.40} & \textbf{69.0$\times$} & 190{,}640 & 8.096 & --- & 77.54\% \\
+  & \textbf{Ours ($N{=}256$, \texttt{-{}-open})} & \textbf{SI=0, NME=0} & \textbf{2.14} & \textbf{77.6$\times$} & 614{,}912 & \textbf{2.801} & --- & \textbf{91.10\%} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure}[t]\centering
+\begin{tikzpicture}
+\begin{axis}[
+  xbar,
+  width=6.5cm,height=4.8cm,font=\footnotesize,
+  xmode=log,
+  xmin=0.8,xmax=1400,
+  enlarge y limits=0.14,
+  xlabel={End-to-end wall time on \texttt{armadillo\_1M} ($10^6$ pts) [s]},
+  symbolic y coords={WNNC+SPSR,O3D SPSR,DWG CUDA,Ours N=512,Ours N=256,Ours N=128},
+  ytick={WNNC+SPSR,O3D SPSR,DWG CUDA,Ours N=512,Ours N=256,Ours N=128},
+  bar width=6.5pt,
+  bar shift=0pt,
+  nodes near coords,
+  nodes near coords align={horizontal},
+  every node near coord/.append style={font=\scriptsize},
+  point meta=explicit symbolic,
+  grid=major,grid style={gray!18},
+  tick align=outside
+]
+\addplot[fill=blue!65!black,draw=none] coordinates {
+  (1.26,Ours N=128) [1.26\,s]
+  (1.71,Ours N=256) [1.71\,s]
+  (2.91,Ours N=512) [2.91\,s]
+};
+\addplot[fill=orange!80!black,draw=none] coordinates {
+  (70.93,DWG CUDA) [70.9\,s]
+  (88.89,O3D SPSR) [88.9\,s]
+};
+\addplot[fill=red!65!black,draw=none] coordinates {
+  (240,WNNC+SPSR) [$>240$\,s TO]
+};
+\end{axis}
+\end{tikzpicture}
+\caption{End-to-end reconstruction time on $1{,}000{,}000$ unoriented points
+(\texttt{armadillo\_1M}) on the same Tesla T4 GPU (Open3D \texttt{SPSR} on host
+CPU). All three resolutions of Ours output $\mathrm{SI}=\mathrm{BndE}=
+\mathrm{NME}=\mathrm{Deg}=0$ and $\chi=2$}
+\label{fig:scale_1m}
+\end{figure}
+
+Table~\ref{tab:tracks} and Figure~\ref{fig:scale_1m} report Track~D. On
+$1{,}000{,}000$ unoriented points (\texttt{armadillo\_1M}), \texttt{Ours}
+reconstructs exact zero-defect meshes with $\chi=2$ in $1.26$\,s ($N=128$),
+$1.71$\,s ($N=256$, $628\text{K}$ tris) and $2.91$\,s ($N=512$, $2.53\text{M}$
+tris, $\mathrm{CD}=2.290$ and $\mathrm{F1}@1.0\%=100.0\%$). On the same Tesla
+T4 GPU, \texttt{DWG\_CUDA} takes $70.93$\,s ($56.5\times$ slower than $N=128$)
+with $15{,}363$ self-intersections and $7{,}130$ boundary edges, while
+\texttt{WNNC+SPSR} times out past $240$\,s ($>191\times$ slower).
+
+On the real $796{,}825$-point open laser scan \texttt{eagle\_real\_scan},
+closed-surface solvers hallucinate a dome across the missing underside
+($\mathrm{CD}=5.67$--$8.10$, Figure~\ref{fig:visual_cmp}). Moving balloon
+trimming, $k$-NN reuse and strided plane screening to GPU cuts end-to-end
+\texttt{-{}-open} runtime $5.73\times$ from $12.24$\,s to $2.14$\,s
+($15.0\times$ faster than \texttt{DWG\_CUDA} and $77.6\times$ faster than
+\texttt{WNNC+SPSR}'s $165.76$\,s), reducing CD by $2.2\times$ to $2.801$
+($\mathrm{F1}@1.0\%=99.73\%$) while retaining $\mathrm{SI}=\mathrm{NME}=
+\mathrm{Deg}=0$.
+
+\subsection{Track 4: ecosystem integration (.pcc3, 4D warm-start, EMBER++ CSG)}\label{sec:track4}
+
+To verify end-to-end utility beyond standalone reconstruction, we evaluated
+three downstream workflows on the same Tesla T4 host (Table~\ref{tab:track4}):
+
+\begin{table}[t]\centering\scriptsize
+\caption{Track~4 ecosystem evaluation (Tesla T4): 4D non-rigid warm-start
+(frames $1$--$7$, $N=128$) and zero-repair exact Boolean CSG in
+\texttt{EMBER++} (\texttt{ember-bool}) from raw unoriented point clouds}
+\label{tab:track4}
+\setlength{\tabcolsep}{1.6pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}l l r r r r@{}}
+\toprule
+Case & Mode & Diff/CSG & Total/Out & Metric & Status \\
+\midrule
+\multirow{2}{*}{4D Bunny}
+  & Cold ($6{+}2$) & 42.1\,ms & 541\,ms & CD 2.650 & 7/7 ZD \\
+  & \textbf{Warm-1} & \textbf{3.5\,ms} & \textbf{405\,ms} & \textbf{CD 2.648} & \textbf{99.9\% coh} \\
+\multirow{2}{*}{4D Armad.}
+  & Cold ($6{+}2$) & 70.3\,ms & 585\,ms & CD 2.302 & 7/7 ZD \\
+  & \textbf{Warm-1} & \textbf{6.8\,ms} & \textbf{486\,ms} & \textbf{CD 2.297} & \textbf{99.9\% coh} \\
+\midrule
+\texttt{Cube}$\setminus$\texttt{LBrk} & Ours/O3D & \textbf{233\,ms} & 385 tris & SI 0/41 & \textbf{PASS}/FAIL \\
+\texttt{Drill}$\cup$\texttt{Cube}     & Ours/O3D & \textbf{471\,ms} & 3.5K tris & SI 0/41 & \textbf{PASS}/FAIL \\
+\texttt{Sph}$\setminus$\texttt{Cube}  & Ours/O3D & \textbf{902\,ms} & 5.2K tris & SI 0/41 & \textbf{PASS}/FAIL \\
+\texttt{Bun}$\setminus$\texttt{Drill} & Ours/O3D & \textbf{17.4\,s} & 85.6K tris & SI 0/62 & \textbf{PASS}/FAIL \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure*}[t]\centering
+\includegraphics[width=\textwidth]{fig_ecosystem_csg.png}
+\caption{Zero-repair end-to-end exact Boolean CSG in \texttt{EMBER++}
+(\texttt{ember-bool}) directly from raw unoriented point clouds reconstructed
+by our pipeline (4/4 exact CSG execution, \texttt{rc=0}). Under identical
+conditions, Open3D \texttt{SPSR} outputs fail 4/4 at \texttt{EMBER++}'s exact
+quantisation gate due to degenerate sliver triangles (\texttt{code 4})}
+\label{fig:ecosystem_csg}
+\end{figure*}
+
+\paragraph{Lossless \texttt{.pcc3} archival to mesh.}
+Archiving four benchmark clouds (\texttt{cad\_rotated\_cube},
+\texttt{drilled\_cube}, \texttt{stanford\_bunny}, \texttt{armadillo\_1M}) with
+sibling lossless compressor \texttt{PCC3} (\texttt{-{}-order-free -{}-verify})
+compresses binary PLY files by $2.00$--$2.45\times$ on arbitrary unquantised
+\texttt{float32} coordinates; decoded streams reconstruct directly to
+$\mathrm{SI}=\mathrm{BndE}=\mathrm{NME}=\mathrm{Deg}=0$ with unchanged CD
+(\texttt{armadillo\_1M}: $2.309$ vs.\ $2.312\times 10^{-3}$ in $1.11$\,s). On
+explicitly cubic Morton-ordered streams, our $O(N)$ pre-sorted detector skips
+radix sorting (\texttt{tree\_ms}: $5.70 \to 4.70$\,ms, $1.21\times$).
+
+\paragraph{4D temporal coherent warm-start.}
+On two 8-frame non-rigidly deforming sequences (twist, quadratic bend and rigid
+drift with fresh independent random sampling and shuffling per frame),
+$4^3$ Block-Flow normal advection with \texttt{-{}-warm-iters 1} reduces GPU
+\texttt{DWG} diffusion time by $12.0\times$ on Bunny ($42.1 \to 3.5$\,ms) and
+$10.3\times$ on Armadillo ($70.3 \to 6.8$\,ms), cutting end-to-end frame time
+by $25.3\%$ and $16.9\%$ respectively while sustaining $99.9\%$ temporal normal
+coherence (zero sign flips), strictly lower mean CD, and $14/14$ exact
+zero-defect meshes.
+
+\paragraph{Zero-repair exact Boolean CSG (\texttt{EMBER++}).}
+Passing raw unoriented clouds through our pipeline straight into exact
+integer-plane Boolean engine \texttt{ember-bool} (\texttt{-{}-auto-leaf-threshold},
+no mesh repair) succeeds $4/4$ (\texttt{rc=0}, Figure~\ref{fig:ecosystem_csg}),
+completing CAD Booleans in $233$--$902$\,ms and \texttt{Bunny}$\setminus$\texttt{DrilledCube}
+in $17.4$\,s. Passing Open3D \texttt{SPSR} meshes into the exact same command
+fails $4/4$: they exceed the default $100\text{K}$ face limit
+($93\text{K}$--$141\text{K}$ triangles with $\mathrm{SI}=2$--$62$), and even
+when raised to \texttt{-{}-max-faces 600000} all four fail at
+\texttt{EMBER++}'s exact integer quantisation gate (\texttt{rc=3, code 4})
+because Poisson Marching Cubes produces near-zero-area sliver triangles that
+collapse to collinear triangles upon exact quantisation.
+
+\subsection{General real-world scans: RGB-D, MVS outliers, LiDAR and urban ALS}\label{sec:realworld}
+
+To test generalisation beyond curated watertight meshes, we evaluated the
+unified CLI on six real-world scan suites on the same Tesla T4 host, auditing
+every output mesh with \texttt{p2m\_audit\_obj} (Table~\ref{tab:realworld},
+Figure~\ref{fig:realworld}):
+
+\begin{table*}[t]\centering\footnotesize
+\caption{Six real-world scan suites on Tesla T4 (Ours vs.\ Open3D \texttt{SPSR} $d=8$),
+all audited identically by \texttt{p2m\_audit\_obj}. Ours achieves $\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$
+on every suite while maintaining $0/6$ false triggers and zero regression on closed benchmarks}
+\label{tab:realworld}
+\setlength{\tabcolsep}{3.0pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}l l r r r r l l@{}}
+\toprule
+Real-World Suite (Input Format / Size) & Method & Time & Tris & $\mathrm{SI}$ & $\mathrm{NME}$ & Geom.\ Metric & Notes \\
+\midrule
+\multirow{2}{*}{1.\ Real Colored RGB-D (\texttt{.ply}, 196K)}
+  & \textbf{Ours (\texttt{-{}-auto-open} + RGB)} & \textbf{0.93\,s} & 77{,}744 & \textbf{0} & \textbf{0} & \textbf{CD $1.84\text{e-}3$ / F1 95.5\%} & Trimmed 67.7K cap, RGB \texttt{.obj/.ply} \\
+  & Open3D \texttt{SPSR} ($d{=}8$, trim 10\%) & 3.35\,s & 129{,}198 & 200 & 71 & CD $2.00\text{e-}3$ / F1 92.8\% & Manual density trim, no RGB \\
+\midrule
+\multirow{2}{*}{2.\ 5\% MVS Ghost Outliers (\texttt{Bunny} 31.5K)}
+  & \textbf{Ours (default Auto-SOR)} & \textbf{1.10\,s} & 220{,}124 & \textbf{0} & \textbf{0} & \textbf{CD $3.01\text{e-}3$ / NC 0.981} & Auto-removed 1{,}528 ghosts, WT \\
+  & Open3D \texttt{SPSR} ($d{=}8$, MST) & 3.51\,s & 146{,}802 & 558 & 427 & CD $171.8\text{e-}3$ / F1 15.8\% & Catastrophic ghost blobs \\
+\midrule
+\multirow{2}{*}{3.\ Full Indoor Room (\texttt{Redwood}, 250K)}
+  & \textbf{Ours Tiled ($2{\times}2{\times}1$, $N{=}64$)} & \textbf{1.53\,s} & 40{,}301 & \textbf{0} & \textbf{0} & CD $7.51\text{e-}3$ / F1@.5m 98.7\% & Blind unoriented, $4.2\times$ faster \\
+  & Open3D \texttt{SPSR} ($d{=}8$, cam-orient) & 6.45\,s & 460{,}580 & 408 & 191 & \textbf{CD $4.13\text{e-}3$} / F1@.5m 99.8\% & Uses known interior camera pose \\
+\midrule
+\multirow{2}{*}{4.\ Official KITTI 64-ch LiDAR (\texttt{.bin}, 121K)}
+  & \textbf{Ours Auto-LiDAR (\texttt{SensorLattice})} & \textbf{23.2\,ms} & 168{,}661 & \textbf{0} & \textbf{0} & \textbf{F1@.5m 83.3\%} (42\,m) & 43.1\,Hz, 64 rings blind, $72.7\times$ faster \\
+  & Open3D \texttt{SPSR} ($d{=}8$, origin-orient) & 1.69\,s & 64{,}026 & 10 & 11 & F1@.5m 76.0\% (42\,m) & Hallucinates occlusion bridges \\
+\midrule
+\multirow{2}{*}{5.\ 200$\times$200$\times$25\,m Urban ALS (\texttt{.las}, 180K)}
+  & \textbf{Ours Tiled ($4{\times}4{\times}1$, $N{=}64$, RGB)} & \textbf{4.04\,s} & 385{,}980 & \textbf{0} & \textbf{0} & \textbf{CD 0.541\,m / F1@.5m 47.7\%} & Native 16-bit RGB \texttt{.las}, Roof 0.63\,m \\
+  & Open3D \texttt{SPSR} ($d{=}8$, sky-orient) & 4.53\,s & 220{,}205 & 107 & 16 & CD 0.631\,m / F1@.5m 45.2\% & $\mathrm{Deg}=12$, no RGB \\
+\midrule
+6.\ \texttt{-{}-auto-open} \& Zero-Regression (7 clouds)
+  & \textbf{Ours (\texttt{-{}-auto-open})} & 0.27--1.96\,s & 12--230K & \textbf{0/7} & \textbf{0/7} & Open 1/1, Closed 0/6 FP & \texttt{eagle} 797K trimmed; 0 SOR FP \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\begin{figure*}[t]\centering
+\includegraphics[width=\textwidth]{fig_real_world_p18.png}
+\caption{Real-world general point-cloud evaluation (300\,DPI true-color studio
+renderings). \textbf{A1--A2}: real colored RGB-D fragment ($196\text{K}$ pts)
+reconstructed with \texttt{-{}-auto-open} and vertex RGB transfer ($928$\,ms,
+$\mathrm{SI}=0$). \textbf{B1--B2}: $5\%$ floating MVS ghost-outlier stress,
+where Open3D \texttt{SPSR} explodes ($\mathrm{CD}=171.8\times 10^{-3}$,
+$\mathrm{SI}=558$) while our zero-flag Auto-SOR recovers a clean watertight
+mesh ($\mathrm{CD}=3.01\times 10^{-3}$, $\mathrm{SI}=0$). \textbf{C1--C2}:
+official KITTI 64-channel Velodyne HDL-64E \texttt{.bin} ($121{,}015$ pts)
+meshed blind via \texttt{SensorLattice-LiDAR} at $43.1$\,Hz ($\mathrm{SI}=0$).
+\textbf{D1--D2}: wide-aspect $200\times 200\times 25$\,m urban ALS
+\texttt{.las} (16-bit RGB) reconstructed via $4\times 4\times 1$ anisotropic
+tiling ($4.04$\,s, $\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$)}
+\label{fig:realworld}
+\end{figure*}
+
+On the real colored RGB-D table fragment (Suite~1), \texttt{-{}-auto-open}
+automatically excises $67{,}744$ rear balloon-cap triangles, cutting CD
+$8.9\times$ from $16.39$ to $1.84\times 10^{-3}$ ($\mathrm{F1}@0.5\%=95.47\%$,
+$\mathrm{SI}=0$) in $928$\,ms ($3.6\times$ faster than Open3D \texttt{SPSR}'s
+$\mathrm{SI}=200$). Under $5\%$ floating MVS ghost outliers plus $0.3\%$ surface
+noise (Suite~2), Open3D \texttt{SPSR} collapses into giant sky blobs
+($\mathrm{CD}=171.8\times 10^{-3}$, $\mathrm{SI}=558$), whereas default
+zero-flag Auto-SOR strips $1{,}528$ outliers and maintains watertight
+$\mathrm{CD}=3.01\times 10^{-3}$ ($57.1\times$ lower error) and
+$\mathrm{NC}=0.9810$. On official KITTI \texttt{0000000000.bin} (Suite~4),
+auto-dispatched \texttt{SensorLattice-LiDAR} recovers all 64 rings blind in
+$23.2$\,ms ($43.1$\,Hz, $72.7\times$ faster than \texttt{SPSR}) with
+$\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$. On the $8{:}1$-aspect
+$200\times 200\times 25$\,m urban ALS \texttt{.las} tile (Suite~5), native
+16-bit RGB \texttt{.las} ingestion plus $4\times 4\times 1$ tiling ($N=64$)
+produces $385{,}980$ colored triangles with $\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$
+and lower CD ($0.541$\,m vs.\ $0.631$\,m) than \texttt{SPSR} ($\mathrm{SI}=107$).
+Finally, Suite~6 confirms $100\%$ open/closed discrimination: \texttt{-{}-auto-open}
+triggers on the $797\text{K}$ open \texttt{eagle\_real\_scan} ($37{,}594$ cap
+triangles trimmed, $\mathrm{SI}=0$) with $0/6$ false triggers and $0/6$
+spurious SOR removals across closed organic, sparse $3\text{K}$, $1.0\%$-noise,
+$12$-triangle B-Rep, mixed-CSG and $1\text{M}$-point benchmarks.
+Suite~3 (\texttt{RedwoodIndoorLivingRoom1}, $5.5\times 3.0\times 9.0$\,m)
+exposes an honest trade-off: our blind tiled solver runs $4.2\times$ faster
+with $\mathrm{SI}=0$, but Open3D \texttt{SPSR} supplied with known interior
+camera pose captures finer interior furniture legs ($\mathrm{CD}=4.13$ vs.\
+$7.51\times 10^{-3}$, at the cost of $\mathrm{SI}=408$).
+
+\subsection{Ablation and diagnostic measurements}\label{sec:ablation}
+
+\begin{table}[t]\centering\scriptsize
+\caption{Controlled ablations isolating each algorithmic component (Tesla T4)}
+\label{tab:ablation}
+\setlength{\tabcolsep}{1.8pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}l l r r r@{}}
+\toprule
+Mechanism & Variant & Key metric & CD & t \\
+\midrule
+\multirow{2}{*}{\texttt{Patch-DWG}}
+  & Plain \texttt{DWG-RG} & 9.35\% flip & 11.666 & 0.89\,s \\
+  & \texttt{Patch-DWG}    & \textbf{0.00\% flip} & \textbf{3.607} & \textbf{0.78\,s} \\
+\midrule
+\multirow{2}{*}{\texttt{OD-GWN}}
+  & Iso Plummer & SI=0 & 4.140 & 0.39\,s \\
+  & \texttt{OD-GWN} ($\alpha{=}2$) & SI=0 & \textbf{3.634} & \textbf{0.37\,s} \\
+\midrule
+\multirow{2}{*}{Frontier}
+  & 1-cell dilate & $\mathrm{BndE}{=}52$ & 3.716 & 0.30\,s \\
+  & Iter.\ frontier  & \textbf{$\mathrm{BndE}{=}0$} & \textbf{3.071} & 0.30\,s \\
+\midrule
+\multirow{2}{*}{Noise calib}
+  & Fixed clamp & F1@.5 9.2\% & 13.084 & 0.91\,s \\
+  & Gauss rescale & F1@.5 54.8\% & 6.699 & 0.91\,s \\
+\midrule
+\multirow{2}{*}{\texttt{QBJP}}
+  & \texttt{QBJP OFF} & NC 0.765, $\chi{-64}$ & 5.946 & 0.77\,s \\
+  & \textbf{\texttt{QBJP ON}} & \textbf{NC 0.878, $\chi{-16}$} & \textbf{4.606} & 1.26\,s \\
+\midrule
+\multirow{2}{*}{\texttt{JetSubdiv}}
+  & \texttt{OD-GWN} only & NC 0.912 & 3.001 & 0.34\,s \\
+  & \textbf{\texttt{JetSubdiv-OD}} & \textbf{NC 0.925} & \textbf{2.855} & 0.37\,s \\
+\midrule
+\multirow{2}{*}{GPU Open}
+  & CPU trim (797K) & SI=0, NME=0 & 2.784 & 12.24\,s \\
+  & \textbf{GPU trim (797K)} & \textbf{SI=0, NME=0} & 2.801 & \textbf{2.14\,s} \\
+\midrule
+\multirow{2}{*}{Convex B-Rep}
+  & Voxel \texttt{VHO} & $\mathrm{NME}{=}19$ & 3.271 & 1.03\,s \\
+  & Exact \texttt{FixedInt} & \textbf{8 tris, ZD} & \textbf{2.950} & \textbf{0.25\,s} \\
+\midrule
+\multirow{2}{*}{Secant (1M)}
+  & 2-step ($256$) & NC 0.9546 & 1.359$^\ast$ & 1.65\,s \\
+  & 3-step ($256$) & \textbf{NC 0.9779} & \textbf{1.353}$^\ast$ & 1.79\,s \\
+\bottomrule
+\end{tabular}}
+\vspace{2pt}
+{\scriptsize Cases: Knot, Bunny 3K, \texttt{arm\_5k}, \texttt{bun\_1.0\%}, \texttt{eagle}, Wedge, \texttt{arm\_1M}.}
+\end{table}
+
+Table~\ref{tab:ablation} isolates nine individual mechanisms:
+(1)~\texttt{Patch-DWG} cuts normal flip rates from $5.46\%$ to $0.02\%$ on
+Bunny ($273\times$), $6.32\%$ to $0.33\%$ on Armadillo ($19\times$), and
+$9.35\%$ to $0.00\%$ on Trefoil Knot;
+(2)~\texttt{OD-GWN} reduces 3K-point sparse CD by $12.2$--$13.9\%$ relative to
+isotropic Plummer smoothing at identical cost;
+(3)~iterative brick-frontier closure eliminates all $52$ open boundary edges on
+\texttt{armadillo\_sparse\_5k} (and all $6$ on \texttt{armadillo\_noise\_0.5pct}
+and closed \texttt{eagle\_real\_scan}) with $<1$\,ms overhead;
+(4)~Gauss-integral area recalibration halves CD on $1.0\%$ noise ($13.084 \to
+6.699$) and raises $\mathrm{F1}@0.5\%$ nearly sixfold ($9.2\% \to 54.8\%$);
+(5)~\texttt{QBJP} cuts $1.0\%$-noise CD a further $22.5\%$ ($5.946 \to 4.606$),
+boosts NC by $+0.114$ and cuts Euler micro-handles $4\times$ ($\chi: -64 \to -16$);
+(6)~\texttt{JetSubdiv-OD} reduces $5\text{K}$ sparse CD by $4.9\%$ ($3.001 \to 2.855$)
+and raises NC by $+0.013$;
+(7)~GPU-resident open-scan trimming accelerates $797\text{K}$-point
+\texttt{eagle\_real\_scan} by $5.73\times$ ($12.24 \to 2.14$\,s);
+(8)~exact integer half-space B-Rep turns a $13{,}564$-triangle,
+$\mathrm{NME}=19$ voxel wedge into an $8$-triangle exact manifold in $250$\,ms;
+(9)~three safeguarded secant steps recover $+0.023$ NC over two steps for
+$0.14$\,s extra on $10^6$ points.
+
+\subsubsection*{What it costs and GPU-resident hyper-speed optimisation}
+
+Profiling our baseline implementation on $1{,}000{,}000$ points at $N=256$
+($1.71$\,s) and on CAD/noisy tracks ($1.15$--$2.06$\,s) showed that GPU
+contouring was already fast (emitting $628\text{K}$ triangles in $1.8$\,ms and
+$2.53\text{M}$ in $7.3$\,ms), while host CPU work dominated: per-iteration DWG
+multipole PCIe round-trips, CPU wide-$k$ PCA and \texttt{QBJP} ($763$--$1{,}188$\,ms),
+CPU \texttt{AnalyticPrimitiveVHO} narrow-band queries ($1.4$\,s), CPU bilateral
+normal filtering ($620$--$784$\,ms on $797\text{K}$--$1\text{M}$ pts),
+$56$\,MB $k$-NN D2H copies, and $\approx 150$\,ms per-process CUDA driver
+cold start.
+
+Moving seven stages directly into VRAM and tightening CPU hot loops ---
+(i)~GPU bottom-up multipole updates (\texttt{kernel\_update\_leaf/internal\_moments}),
+(ii)~GPU $k\le 32$ wide PCA and GPU FP64-solved \texttt{QBJP} ($\approx 5$\,ms/pass),
+(iii)~GPU \texttt{AnalyticPrimitiveVHO} SDF and 3-step secant ($\approx 6$\,ms),
+(iv)~pre-rejected coplanar half-edge collapse with undirected edge deduplication
+and dirty-vertex versioning plus $N=32$ exact-plane extraction for thick
+non-convex B-Reps,
+(v)~persistent VRAM \texttt{d\_knn} with GPU tangent-edge extraction, GPU
+bilateral normal filtering ($784 \to 2.5$\,ms, $300\times$) and GPU unpatched
+snap (skipping the $56$\,MB D2H transfer for $N>150\text{K}$),
+(vi)~hardware Turing FMA, a $<2\times 10^{-6}$-error minimax $\arctan$
+polynomial, early-exit secant and a 6-pass 11-bit L1-resident Morton radix sort,
+and (vii)~async CUDA warmup plus persistent \texttt{-{}-batch} execution ---
+cuts 21-shape mean runtime from $882.4$\,ms to $547.5$\,ms cold CLI ($1.61\times$)
+and $290.9$\,ms warm ($3.03\times$, median $256.2$\,ms), with convex B-Reps at
+$58$--$62$\,ms ($4.3$--$4.5\times$), \texttt{cad\_l\_bracket} at $220$\,ms
+($5.22\times$), mixed CSG at $350$--$698$\,ms ($2.9$--$4.5\times$), noisy
+\texttt{QBJP} scans at $245$--$323$\,ms ($4.7$--$5.1\times$),
+\texttt{armadillo\_1M} ($N=128$/$256$) at $0.90$/$1.31$\,s warm, and
+\texttt{eagle\_real\_scan} ($797\text{K}$) at $0.87$\,s ($N=128$) / $1.19$\,s
+($N=256$ \texttt{-{}-open}) warm, all while maintaining $27/27$ ($100\%$)
+zero-defect topology and improving CAD mean ECD ($3.563 \to 3.265$).
+
+\section{Negative results and limits}\label{sec:limit}
+
+Recording what did not work is as informative as recording what did.
+
+\subsection{Why narrow-band GWN--MLS failed to beat pure GWN}
+
+In Phase~4 we implemented a narrow-band CUDA Hermite-MLS signed distance field
+blended smoothly into far-field GWN (\texttt{Patch-DWG + MLS}), expecting
+sharper surface localisation than pure winding numbers. Controlled A/B testing
+disproved the hypothesis on CAD: on \texttt{cad\_rotated\_cube} and
+\texttt{cad\_l\_bracket}, \texttt{MLS} degraded CD ($2.644 \to 2.723$ and
+$2.689 \to 2.781$) and sharp-edge ECD ($6.235 \to 6.523$ and $6.273 \to 6.518$),
+while improving Bunny $N=128$ CD by only $0.026\times 10^{-3}$ at the cost of
+lower NC ($0.9864 \to 0.9835$). Near creases, local Hermite blends fight
+conflicting tangent planes; pure \texttt{OD-GWN} paired with explicit analytic
+dispatch was strictly cleaner and simpler.
+
+\subsection{Why Dual Contouring fails exact self-intersection}
+
+In Phase~1 we evaluated Kuhn Marching Tetrahedra, clamped and unclamped QEF
+Dual Contouring (\texttt{DC\_clamp}, \texttt{DC\_unclamp}) and exact
+cell-wise BSP contouring (\texttt{OctBSP}) on eight analytic implicit fields at
+$N\in\{16,32\}$ (16 conditions). \texttt{DC\_clamp} self-intersected in $14/16$
+conditions (up to $48$ pairs) and \texttt{DC\_unclamp} in $15/16$ (up to $199$
+pairs), with topological collapse ($\mathrm{NME}=22$, $\chi=4$) on a $0.7$-cell
+thin plate, whereas \texttt{OctBSP} achieved $16/16$ $\mathrm{SI}=0$.
+Unconstrained QEF vertices cannot guarantee non-folding across neighbouring
+cells without an exact convex cellular partition.
+
+\subsection{Why local \texorpdfstring{$k$}{k} reduction breaks mixed-CSG rims}
+
+When optimising \texttt{AnalyticPrimitiveVHO}, reducing the primitive-voting
+neighbourhood from $k=16$ to $k=10$ saved milliseconds but created microscopic
+disconnected air bubbles ($\chi \to \chi + 2$) along $90^{\circ}$
+cylinder--plane rims where all $10$ neighbours fell on a single face. Keeping
+$k=16$ with scratch-buffer reuse restored exact Euler characteristics
+($\chi=2,0,0,2$) on all four mixed-CSG shapes.
+
+\subsection{Why fixed-connectivity hybrid crease snapping degrades ECD}
+
+In Phase~16 we tested \texttt{HybridCrease-Snap} on mixed mechanical-and-freeform
+models (\texttt{fandisk}, planar coverage $0.47$--$0.57$), projecting
+ridge-straddling mesh vertices onto local two-sheet intersections
+$P_A\cap P_B$ and three-sheet corners $P_A\cap P_B\cap P_C$ under an inductive
+per-move local \texttt{orient3d\_exact} self-intersection gate. The gate
+achieved $0/20$ false triggers across all other shapes and preserved
+$\mathrm{SI}=\mathrm{BndE}=\mathrm{NME}=\mathrm{Deg}=0$, $\chi=2$ after
+snapping $877$--$1{,}545$ vertices on \texttt{fandisk}. Yet controlled A/B
+evaluation showed that bidirectional sharp-edge error \emph{worsened} sharply
+($\mathrm{ECD}: 5.532 \to 9.082$ at $N=64$; $8.382 \to 11.027$ at $N=128$)
+while adding $5.0$--$13.1$\,s of local exact checks. Moving vertices on a fixed
+Kuhn-6 or OctBSP connectivity without topology-modifying edge flips folds
+oblique diagonal edges into a sawtooth band of spurious $>28^{\circ}$ creases.
+We therefore keep \texttt{HybridCrease-Snap} disabled by default (retained
+behind \texttt{-{}-hybrid-crease} for reproducibility). Similarly, three candidate speedups --- subsampling
+\texttt{AnalyticPrimitiveVHO} witnesses to $600$/primitive, tightening GPU
+secant root tolerance to $\theta=0.38$, and loosening $\theta$ to $0.56$ with
+$1$--$2$ secant steps at $N\ge 256$ --- were reverted after degrading
+circular-rim ECD (\texttt{drilled\_cube}: $3.98 \to 5.70$), $N=512$ runtime
+($2.91 \to 4.86$\,s), and $1\text{M}$-point normal consistency
+(\texttt{armadillo\_1M} $N=512$ NC: $0.972 \to 0.895$), respectively.
+
+\subsection{Where Chamfer distance hides topological failure}
+
+Across Track~A, Open3D \texttt{SPSR} and \texttt{WNNC+SPSR} match our CD to
+within $0.06\times 10^{-3}$ while carrying $8$--$117$ exact self-intersections
+on every single organic mesh; on \texttt{armadillo\_noise\_0.5pct},
+\texttt{WNNC+SPSR} produces $303$ self-intersections, $145$ non-manifold edges,
+$24$ degenerate triangles and $\chi=645$ (ground truth $\chi=2$). Downstream
+exact CSG (\S\ref{sec:track4}) makes the cost concrete: Open3D \texttt{SPSR}
+fails $4/4$ at \texttt{EMBER++}'s quantisation gate while our zero-defect
+outputs pass $4/4$.
+
+
+\section{Discussion and limitations}\label{sec:disc}
+
+First, on clean ultra-sparse point clouds ($3\text{K}$--$5\text{K}$ points,
+Table~\ref{tab:stress_detail}), \texttt{JetSubdiv-OD} halves the gap to
+\texttt{WNNC+SPSR} ($2.861$ vs.\ $2.709$ on \texttt{armadillo\_sparse\_5k}),
+but \texttt{WNNC+SPSR} still retains a small CD edge because a global Screened
+Poisson PDE extrapolates across wide voids more smoothly than a local kernel.
+
+Second, while $\mathrm{SI}=\mathrm{BndE}=\mathrm{NME}=\mathrm{Deg}=0$ holds
+on $23/23$ closed runs and pre-collapse dust pruning restores exact $\chi=2$ on
+non-convex \texttt{cad\_l\_bracket}, the fast classical GPU solver under
+extreme $1.0\%$ noise at $N=128$ can still leave residual Euler drift
+(\texttt{bunny\_noise\_1.0pct}: $\chi=-16$, reduced from $-88$ by
+\texttt{QBJP}). Companion Paper~II eliminates this noise ceiling via
+exact-manifold isotropic fairing (\texttt{FairOD}) and self-supervised
+\texttt{HyperManifold-SDF} / \texttt{Harmonic-Tropical SDF} implicit fields;
+Paper~III unifies spatially varying hole-bridging PDEs, Weickert
+\texttt{CED-Quadric} denoising, and hole-free \texttt{MLS-UDF} open-sheet
+reconstruction (\texttt{SV-VER++}); and Paper~IV formally verifies our exact
+arithmetic, predicate, Kuhn-6, and rollback kernel in Lean~4.
+
+Third, \texttt{Weingarten-CSG} currently detects planes, circular cylinders and
+spheres; general cones, tori, fillets and hybrid curved-crease solids like
+\texttt{fandisk} require topology-adaptive edge alignment rather than
+fixed-connectivity vertex snapping (addressed in Paper~II via
+\texttt{CreaseSnap-QEF} and \texttt{PolyFit-Lite}). Fourth, while
+\texttt{-{}-auto-open} automates open-surface balloon detection with $0/6$
+false triggers, real-world extensions carry three clear engineering bounds:
+(a)~micro-inset spatial tiling guarantees global $\mathrm{SI}=0$ at the expense
+of $\sim 2$\,cm open seams on $50$\,m tiles, (b)~our zero-dependency
+\texttt{.las} reader targets uncompressed ASPRS 1.0--1.4, and (c)~blind
+unoriented dipole winding on enclosed cluttered rooms (\texttt{Redwood},
+Suite~3) loses finer interior furniture detail than viewpoint-assisted solvers.
+Similarly, our \texttt{.pcc3} Morton fast path activates only when the upstream
+bitstream shares the cubic Z-curve root box, and \texttt{EMBER++}'s exact
+output is a rational per-cell polygon soup (\texttt{.esoup}). Fifth, our
+same-GPU comparison against \texttt{DWG\_CUDA} reflects its Linux CUDA~13
+build, and CPU baselines ran on the host 2-core Xeon, so headline speedup
+claims rest on same-Tesla-T4 GPU comparisons.
+
+\FloatBarrier
+\section{Conclusion}
+
+We presented a unified, zero-flag, Apache-2.0 point-to-mesh reconstruction
+pipeline built from first principles: \texttt{Patch-DWG} orientation,
+closed-form \texttt{OD-GWN} enhanced with \texttt{QBJP} quadratic denoising,
+\texttt{JetSubdiv-OD} sparse subdivision and Gauss-integral self-calibration,
+GPU brick-frontier Kuhn-6 extraction (\texttt{SubSec-1M}) with GPU open-scan
+balloon trimming, deterministic exact convex B-Rep and \texttt{Weingarten-CSG}
+dispatch, and Track~4 archival, 4D temporal and exact CSG interoperability.
+
+On the same Tesla T4 GPU across 23 shapes and eight methods audited by the same
+exact \texttt{orient3d\_exact} engine, it is the only pipeline to achieve
+$100\%$ exact zero-defect manifold meshes ($21/21$ on Tracks~A--C, $23/23$ in
+all-closed mode), running up to $25.4\times$ faster than
+\texttt{WNNC (SA'24) + SPSR} and $13.3\times$ faster than
+\texttt{DWG\_CUDA (SIG'25)} in warm \texttt{-{}-batch} mode ($12.1\times$ /
+$6.3\times$ cold CLI), achieving the lowest mean Chamfer distance
+($2.991\times 10^{-3}$) and highest normal consistency ($0.9700$),
+reconstructing $10^6$ points in $0.90$--$2.91$\,s and a $797\text{K}$-point
+open laser scan in $1.19$\,s warm, feeding exact Boolean CSG in
+\texttt{EMBER++} $4/4$ without repair, and extending identically to RGB-D,
+$5\%$-outlier MVS, $43.1$\,Hz KITTI LiDAR and urban ALS \texttt{.las} tiles
+with $\mathrm{SI}=0$ across every output. Exact manifold topology need not be
+sacrificed for speed, noise resilience, real-world sensor diversity or sharp
+CAD geometry.
+
+\begin{thebibliography}{18}\scriptsize
+\setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}
+\bibitem{mc} W. E. Lorensen and H. E. Cline, ``Marching cubes: A high resolution
+  3D surface construction algorithm,'' \textit{ACM SIGGRAPH}, pp.~163--169, 1987.
+\bibitem{hoppe} H. Hoppe, T. DeRose, T. Duchamp, J. McDonald, and W. Stuetzle,
+  ``Surface reconstruction from unorganized points,'' \textit{ACM SIGGRAPH},
+  pp.~71--78, 1992.
+\bibitem{bpa} F. Bernardini, J. Mittleman, H. Rushmeier, C. Silva, and G. Taubin,
+  ``The ball-pivoting algorithm for surface reconstruction,''
+  \textit{IEEE Trans. Visualization and Computer Graphics}, vol.~5, no.~4,
+  pp.~349--359, 1999.
+\bibitem{dc} T. Ju, F. Losasso, S. Schaefer, and J. Warren, ``Dual contouring of
+  Hermite data,'' \textit{ACM Trans. Graphics (SIGGRAPH)}, vol.~21, no.~3,
+  pp.~339--346, 2002.
+\bibitem{poisson} M. Kazhdan, M. Bolitho, and H. Hoppe, ``Poisson surface
+  reconstruction,'' \textit{Symposium on Geometry Processing}, pp.~61--70, 2006.
+\bibitem{spsr} M. Kazhdan and H. Hoppe, ``Screened Poisson surface
+  reconstruction,'' \textit{ACM Trans. Graphics}, vol.~32, no.~3, art.~29, 2013.
+\bibitem{gp3} Z. C. Marton, R. B. Rusu, and M. Beetz, ``On fast surface
+  reconstruction methods for large and noisy point clouds,'' \textit{IEEE ICRA},
+  pp.~3218--3223, 2009.
+\bibitem{gwn} G. Barill, N. G. Dickson, R. Schmidt, D. I. W. Levin, and
+  A. Jacobson, ``Fast winding numbers for soups and clouds,''
+  \textit{ACM Trans. Graphics (SIGGRAPH)}, vol.~37, no.~4, art.~43, 2018.
+\bibitem{ipsr} F. Hou, C. Wang, W. Wang, H. Qin, C. Qian, and Y. He,
+  ``Iterative Poisson surface reconstruction (iPSR) for unoriented points,''
+  \textit{ACM Trans. Graphics (SIGGRAPH)}, vol.~41, no.~4, art.~128, 2022.
+\bibitem{pgr} S. Lin, D. Xiao, Z. Shi, and B. Wang, ``Surface reconstruction
+  from point clouds without normals by parametrizing the Gauss formula,''
+  \textit{ACM Trans. Graphics}, vol.~42, no.~2, art.~14, 2022.
+\bibitem{wnnc} S. Lin, Z. Shi, and Y. Liu, ``Fast and globally consistent normal
+  orientation based on the winding number normal consistency,''
+  \textit{ACM Trans. Graphics (SIGGRAPH Asia)}, vol.~43, no.~6, 2024.
+\bibitem{dwg} W. Liu, J. Li, X. Chen, F. Hou, S. Xin, X. Wang, Z. Wu, C. Qian,
+  and Y. He, ``Diffusing winding gradients (DWG): A parallel and scalable method
+  for 3D reconstruction from unoriented point clouds,''
+  \textit{ACM Trans. Graphics (SIGGRAPH)}, vol.~44, no.~2, 2025.
+\bibitem{shewchuk} J. R. Shewchuk, ``Adaptive precision floating-point arithmetic
+  and fast robust geometric predicates,'' \textit{Discrete \& Computational
+  Geometry}, vol.~18, no.~3, pp.~305--363, 1997.
+\bibitem{kuhn} H. W. Kuhn, ``Some combinatorial lemmas in topology,''
+  \textit{IBM J. Research and Development}, vol.~4, no.~5, pp.~518--524, 1960.
+\bibitem{schnabel_ransac} R. Schnabel, R. Wahl, and R. Klein, ``Efficient RANSAC
+  for point-cloud shape detection,'' \textit{Computer Graphics Forum}, vol.~26,
+  no.~2, pp.~214--226, 2007.
+\bibitem{open3d} Q.-Y. Zhou, J. Park, and V. Koltun, ``Open3D: A modern library
+  for 3D data processing,'' arXiv:1801.09847, 2018. Version 0.20.0.
+\bibitem{pcl} R. B. Rusu and S. Cousins, ``3D is here: Point Cloud Library
+  (PCL),'' \textit{IEEE ICRA}, 2011. Version 1.14.0.
+\bibitem{stanford} Stanford Computer Graphics Laboratory,
+  \textit{The Stanford 3D Scanning Repository}; and A. Jacobson et al.,
+  \textit{libigl-tutorial-data}.
+\end{thebibliography}
+
+\end{document}

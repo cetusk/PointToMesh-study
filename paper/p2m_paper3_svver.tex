@@ -1,0 +1,440 @@
+\documentclass[twocolumn,a4paper,10pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage[margin=18mm,columnsep=6mm]{geometry}
+\usepackage{caption}
+\usepackage{placeins}
+\captionsetup{font=small,labelfont=bf,skip=4pt}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{pdftitle={SV-VER++: Spatially-Varying Viscous Envelope Reconstruction and Continuous MLS-UDF},pdfauthor={cetusk}}
+\usepackage{url}
+
+\setlength{\parindent}{1em}
+\renewcommand{\topfraction}{0.92}
+\renewcommand{\dbltopfraction}{0.92}
+\renewcommand{\bottomfraction}{0.6}
+\renewcommand{\textfraction}{0.06}
+\renewcommand{\floatpagefraction}{0.60}
+\renewcommand{\dblfloatpagefraction}{0.55}
+\setcounter{topnumber}{3}
+\setcounter{dbltopnumber}{2}
+\setcounter{totalnumber}{4}
+\renewcommand{\arraystretch}{1.12}
+
+\newtheorem{proposition}{Proposition}
+
+\title{\bfseries SV-VER++: Spatially-Varying Viscous Envelope Reconstruction, Continuous MLS-UDF for Hole-Free Open Scans, and Real-Time Exact-Manifold Sculpting}
+\author{cetusk \\ \small PointToMesh-study Series --- Paper III}
+\date{December 31, 2026}
+
+\begin{document}
+\twocolumn[
+\begin{@twocolumnfalse}
+\maketitle
+\begin{abstract}
+\noindent
+Real-world $3\text{D}$ scans routinely mix dense clean regions, noisy organic
+relief, macro missing-data holes, and thin single-sided open sheets. Standard
+implicit solvers apply one global smoothness prior across the entire domain,
+either sagging across voids or melting fine seams under moderate noise, while
+unsigned distance fields (\texttt{MeshUDF}) built from raw $1$-NN vectors punch
+thousands of Voronoi-gap holes whenever voxel size drops below inter-point
+spacing.
+
+We present \texttt{SV-VER++} (\emph{Spatially-Varying Viscous Envelope
+Reconstruction++}), a zero-pretrained-weight, zero-external-dependency,
+$2\times$ SHA-256 bit-reproducible C++20 and WebAssembly engine unifying four
+pillars under exact fixed-width integer auditing (\texttt{orient3d\_exact}):
+(1)~four-tier noise calibration with a Weickert $3\text{D}$ structure tensor
+and $5$-DOF curved-strip quadric (\texttt{CED-Quadric}) that rescues noisy
+ridges with $0/24{,}000$ false positives on $1.0\%$-noise spheres;
+(2)~a spatially varying biharmonic hole-bridging PDE ($\Delta^2 F=0$) with a
+unilateral exterior barrier and rim-curvature warm-start, auto-bypassed
+($110\to 1$--$2$\,ms) when void-free;
+(3)~sparse $2\times$ narrow-band bricks with watertight frontier expansion
+($\mathrm{BndE}=0$ on $100\%$ of closed scans), parallel \texttt{FairOD} sliver
+polish ($3.16\%\to 0.82\%$), and curvature-adaptive $\mathrm{SI}=0$ decimation
+($-28\%$ triangles); and
+(4)~continuous local-PCA \texttt{MLS-UDF} plus boundary-locked open
+\texttt{FairOD}, cutting boundary edges $30.7\times$ ($12{,}359\to 403$),
+$\mathrm{NMV}: 1{,}155\to 0$, and $\chi: -513\to 1$ on open hemispheres while
+reaching $\mathrm{CD}=1.699\times 10^{-3}$ and $\mathrm{P95}=4.721\times 10^{-3}$
+($-19.1\%$) on a real $45\text{K}$-point Stanford Armadillo optical range scan.
+\end{abstract}
+\vspace{3mm}
+\end{@twocolumnfalse}
+]
+
+\section{Introduction}
+
+Paper~I of this series established a fast, zero-defect exact-topology
+reconstruction baseline (\texttt{Patch-DWG}, \texttt{OD-GWN}, canonical Kuhn-6
+extraction~\cite{kuhn}, and exact CAD/CSG dispatch, outperforming GPU
+baselines~\cite{wnnc,dwg}), and Paper~II demonstrated how
+exact-manifold fairing (\texttt{FairOD}) and self-supervised neural implicit
+fields transcend the local orientation ceiling under severe noise. Yet three
+practical failure modes persisted in real-world scanning workflows:
+
+\begin{enumerate}\setlength{\itemsep}{2pt}
+\item \textbf{Uniform smoothness vs.\ local damage}: Bridging large missing
+patches on damaged scans requires strong curvature-continuous regularisation,
+whereas applying that same smoothing globally melts fine seams and ridges on
+intact regions.
+\item \textbf{Noise-tier mismatch}: Mild real-scanner noise ($0.08$--$0.20\%$)
+was either left jagged or over-smoothed by heavy-noise filters, and triggering
+$4\times$ local subdivision on $0.5\%$ noisy organic clouds amplified noise
+into jagged spikes.
+\item \textbf{Voronoi-gap holes in open-sheet UDFs}: Raw $1$-NN unsigned
+distance vectors $\mathbf{g}(\mathbf{q})=(\mathbf{q}-\mathbf{p}_{\text{nn}})/
+\|\mathbf{q}-\mathbf{p}_{\text{nn}}\|$ point radially sideways toward discrete
+sample dots inside inter-point gaps whenever voxel size $h \lesssim
+\bar{\varepsilon}$, causing edge-crossing predicates
+$\mathbf{g}_a\cdot\mathbf{g}_b < -0.1$ to fail and punch Swiss-cheese holes
+across open scans.
+\end{enumerate}
+
+Inspired by the physical intuition of spreading high-viscosity paste over a
+point-cloud envelope --- thick enough to bridge voids smoothly, thinned back
+where dense reliable samples exist --- we first built an interactive and
+autonomous \texttt{Viscous Paste Studio} (Phases~37--38) and then formalised
+the paradigm into \texttt{SV-VER++} (Phases~39--45).
+
+\begin{figure*}[t]\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  box/.style={draw=black!55,rounded corners=3pt,fill=blue!5,align=center,inner sep=4pt,minimum height=11mm},
+  pbox/.style={draw=teal!70!black,rounded corners=3pt,fill=teal!8,align=center,inner sep=4pt,minimum height=11mm},
+  obox/.style={draw=orange!75!black,rounded corners=3pt,fill=orange!8,align=center,inner sep=4pt,minimum height=11mm},
+  arr/.style={-{Stealth[length=2.2mm]},thick,black!70}
+]
+  \node[box,minimum width=23mm] (in) {Unoriented\\Cloud $P$\\{\scriptsize ($\le 50\text{K}$--$1\text{M}$)}};
+  \node[pbox,right=5mm of in,minimum width=31mm] (tier) {\textbf{Pillar 1a}: 4-Tier Noise\\+ Weickert 3D\\{\scriptsize\texttt{CED-Quadric}}};
+  \node[pbox,right=5mm of tier,minimum width=31mm] (pde) {\textbf{Pillar 1b/3}: Biharmonic\\PDE $(\Delta^2 F=0)$\\{\scriptsize + Barrier / Idle Bypass}};
+  \node[pbox,right=5mm of pde,minimum width=31mm] (brick) {\textbf{Pillar 2}: Sparse $2\times$\\Watertight Bricks\\{\scriptsize Frontier $\Rightarrow \mathrm{BndE}=0$}};
+  \node[obox,below=6mm of tier,minimum width=38mm] (open) {\textbf{Pillar 4}: Open Sheet\\Continuous \texttt{MLS-UDF}\\{\scriptsize Local-PCA Tangent Plane}};
+  \node[box,right=5mm of brick,minimum width=30mm] (fair) {Parallel \texttt{FairOD}\\+ \texttt{--decimate}\\{\scriptsize $\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$}};
+
+  \draw[arr] (in) -- (tier);
+  \draw[arr] (tier) -- (pde);
+  \draw[arr] (pde) -- (brick);
+  \draw[arr] (brick) -- (fair);
+  \draw[arr] (in.south) |- node[pos=0.72,above,font=\scriptsize]{open sheet} (open.west);
+  \draw[arr] (open.east) -| node[pos=0.25,above,font=\scriptsize]{boundary-locked polish} (fair.south);
+\end{tikzpicture}
+\caption{Architecture of \texttt{SV-VER++} (Phase~45). Closed clouds flow
+through four-tier noise calibration, Weickert \texttt{CED-Quadric},
+spatially-varying biharmonic hole-bridging PDE, watertight $2\times$ brick
+frontier expansion, and parallel \texttt{FairOD}; open sheets dispatch to
+continuous local-PCA \texttt{MLS-UDF} plus boundary-locked open \texttt{FairOD}.}
+\label{fig:svver_arch}
+\end{figure*}
+
+\section{Interactive Viscous Envelope Studio}\label{sec:viscous}
+
+Before automating the spatially varying PDE, we implemented an interactive
+exact-manifold sculpting kernel (\texttt{include/p2m/viscous\_envelope.hpp})
+running natively in C++20 and in browsers via WebAssembly on desktop and mobile
+PWA. Given a normalised point cloud, the session builds a tight \texttt{OD-GWN}
+core field $F_{\mathrm{core}}$ alongside a morphological closing envelope
+$F_{\mathrm{env}}$ computed via two fast linear-time $3\text{D}$ Euclidean
+distance transforms (\texttt{edt\_3d\_metric}). Users --- or an autonomous
+4-phase planner (\texttt{--viscous-auto}) --- apply five local brush operators
+(\texttt{Coat}, \texttt{Add/Bridge}, \texttt{Smooth}, \texttt{Thin/Relief},
+\texttt{Peel}) directly onto the scalar volume and re-extract canonical Kuhn-6
+meshes in real time with guaranteed $\mathrm{SI}=\mathrm{BndE}=\mathrm{NME}=
+\mathrm{Deg}=0$ and deterministic JSON recipe replay.
+
+\section{Four-Pillar SV-VER++ Formulation}\label{sec:method}
+
+Figure~\ref{fig:svver_arch} summarises the fully automatic \texttt{SV-VER++}
+pipeline (\texttt{include/p2m/sv\_ver.hpp}).
+
+\subsection{Four-tier noise calibration and Weickert CED-Quadric}
+
+Local tangent-plane planarity and normal-residual ratios
+($\mathrm{nr}$, $\hat{\sigma}=\mathrm{nr}\cdot\bar{\varepsilon}$) classify
+every cloud into four physical regimes without user flags:
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item \textbf{Tier~0 (Clean)}: exact \texttt{QOD-GWN} locked directly onto
+samples with tight high-anchor sliver polish ($\sigma_n=0.055$, anchor $0.80$).
+\item \textbf{Tier~1 (Mild scan noise, $0.08$--$0.20\%$)}: single-pass compact
+$k=12$--$16$ \texttt{Chord-HQEF}, compact $K=40$ \texttt{CED-Quadric}, and
+$1$-pass gentle bilateral fairing ($\sigma_n=0.13$, anchor $0.45$) preserving
+sub-millimetre armor seams.
+\item \textbf{Tier~2 (Moderate noise, $0.25$--$0.55\%$)}: full $2$-pass
+\texttt{Chord-HQEF} with $3\text{D}$ Weickert coherence-enhancing structure
+tensor~\cite{weickert} and $5$-DOF anisotropic curved-strip quadric (\texttt{CED-Quadric})
+fitted directly to raw $P_0$ anchor heights along the minimum-variance ridge
+direction $\mathbf{e}_{\min}$ and tightly across $\mathbf{e}_{\max}$:
+\begin{equation}
+z(x,y) = c_0 + c_1 x + c_2 y + c_3 x^2 + c_4 y^2,
+\end{equation}
+gated smoothly by directional anisotropy and curvature energy so smooth noisy
+spheres suffer $0/24{,}000$ false activations.
+\item \textbf{Tier~3 (Heavy noise, $\ge 0.6\%$)}: strong bilateral normal
+fairing ($6$--$8$ iterations, $\sigma_n=0.28$--$0.34$) with auto-$4\times$
+subdivision and \texttt{CreaseSnap} strictly disabled so noise ripples are
+never sharpened into spikes.
+\end{itemize}
+
+\subsection{Variational biharmonic PDE with exterior barrier}
+
+On the coarse base grid ($N_{\mathrm{base}}\in[20,96]$), we detect voids via a
+rolling-ball closing mask and construct a spatially varying viscosity field
+$\nu_i\in[0,1]$ ($\nu_i\to 0$ on dense clean data, $\nu_i\to 1$ inside missing
+patches). We minimise the discrete energy
+\begin{align}
+E(F;\nu) &= \sum_i (1-\nu_i)\,w_d\,(F_i - F_{\mathrm{core},i})^2 \nonumber\\
+&\quad + \sum_i \nu_i\Big(\lambda_1 \|\nabla F_i\|_{\mathbf{V}_i}^2
+         + \lambda_2 (\Delta F_i)^2\Big) \nonumber\\
+&\quad + \sum_i \mu_{\mathrm{bar}}\,\nu_{\mathrm{gap},i}\,
+         \big[\max(0, F_i - F_{\mathrm{env},i})\big]^2,
+\label{eq:svver_energy}
+\end{align}
+where $\mathbf{V}_i$ weights neighbour diffusion by normal coherence
+$0.06 + 0.94\max(0, \mathbf{g}_i\cdot\mathbf{g}_j)^6$ to prevent rounding
+$90^{\circ}$ creases, the biharmonic term $(\Delta F)^2$ yields $C^1$
+tangent-continuous domes across circular or L-shaped holes, and the unilateral
+barrier prevents inward sag. Hole interiors are warm-started with an exact
+$2$nd-order spherical-cap rim-curvature dome scaled by true hole radius
+$r_{\mathrm{hole}}^2$. As formally proved in Paper~IV,
+Eq.~\eqref{eq:svver_energy} is strictly convex whenever each connected
+component contains an anchored voxel, guaranteeing a unique global minimiser.
+When no holes are present ($\max \nu_{\mathrm{gap}} \le 0.20$ and
+$\bar{\nu}\le 0.002$), the PDE short-circuits directly in $1$--$2$\,ms instead
+of running idle relaxations ($110$\,ms).
+
+\subsection{Sparse $2\times$ watertight bricks and parallel FairOD}
+
+Only $4\times 4\times 4$ fine bricks straddling $F=0$ are activated at
+$N_{\mathrm{eff}}=2N_{\mathrm{base}}$ ($\sim 5$--$35\%$ of the volume). To
+guarantee $\mathrm{BndE}=0$ on thin sub-coarse protrusions (horns, claws, ears),
+we iterate a dynamic \emph{Watertight Frontier Brick Expansion} across active
+brick faces touching inactive bricks until zero active-to-inactive faces hold a
+negative corner, while enforcing $F > 0$ on the outer domain shell.
+In Phase~43--44 we replaced silently ignored OpenMP pragmas inside
+\texttt{surface\_fairing.hpp} with deterministic C++20
+\texttt{parallel\_for\_range}, added $1$-step bracketed-secant edge
+root-finding at exact $\theta=0.52$, wired curvature-adaptive $\mathrm{SI}=0$
+QEM decimation (\texttt{--decimate}), and snapped output vertices onto the
+exact $2^{-40}$ dyadic lattice audited by \texttt{orient3d\_exact}.
+
+\subsection{Continuous local-PCA MLS-UDF and open FairOD}\label{sec:mlsudf}
+
+For open single-sided sheets detected via balloon ratio (or \texttt{--udf},
+building on \texttt{MeshUDF}~\cite{guillard}), raw $1$-NN unsigned distance
+fails whenever $h \lesssim \bar{\varepsilon}$:
+adjacent corners across a gap between two samples share the same nearest point
+$\mathbf{p}_{\text{nn}}$, giving $\mathbf{g}_a\cdot\mathbf{g}_b > 0$ and
+punching Swiss-cheese holes.
+
+In Phase~45 (\texttt{include/p2m/mesh\_udf.hpp}), we precompute unoriented
+local PCA normals $\mathbf{n}_i$ ($k=12$) and median $1$-NN spacing
+$\bar{\varepsilon}$. At every narrow-band grid corner $\mathbf{q}$, we query
+$k=10$ neighbours, orient each $\mathbf{n}_j$ locally to match the closest
+point's normal $\mathbf{n}_0$ ($\tilde{\mathbf{n}}_j =
+\mathrm{sign}(\mathbf{n}_j\cdot\mathbf{n}_0)\mathbf{n}_j$), and evaluate the
+Gaussian-weighted continuous tangent-plane distance with adaptive bandwidth
+$\sigma_{\mathrm{mls}} = \max(1.15h, 2.2\bar{\varepsilon}, 1.15d_0)$:
+\begin{equation}
+s(\mathbf{q}) = \frac{\sum_j w_j\,(\mathbf{q}-\mathbf{p}_j)\cdot\tilde{\mathbf{n}}_j}
+                     {\sum_j w_j}, \quad
+U(\mathbf{q}) = |s(\mathbf{q})|,
+\end{equation}
+with unit gradient $\mathbf{G}(\mathbf{q}) = \mathrm{sign}(s(\mathbf{q}))\,
+\mathrm{normalize}(\sum_j w_j \tilde{\mathbf{n}}_j)$. Because normal alignment
+is purely local inside each $k=10$ ball, non-orientable M\"obius strips remain
+$100\%$ supported. True Euclidean proximity $d_0(\mathbf{q})\le
+\max(1.55h, 2.35\bar{\varepsilon})$ and midpoint guard $d_{\mathrm{mid}} \le
+\max(1.15h, 1.90\bar{\varepsilon})$ preserve razor-clean open rims without
+extrapolation. Finally, a boundary-locked $1$-pass exact-$\mathrm{SI}=0$
+\texttt{FairOD} pass projects interior vertices onto $s(\mathbf{p})=0$ while
+eliminating Kuhn-6 staircasing.
+
+\section{Experimental Results}\label{sec:results}
+
+All experiments ran deterministically in C++20 (\texttt{zig c++ -O3 -ffp-contract=off})
+and were audited by the independent exact checker \texttt{p2m\_audit\_obj}.
+
+\begin{figure*}[t]\centering
+\includegraphics[width=\textwidth]{fig_p3_stanford_gallery.png}
+\caption{Phase~45 \texttt{SV-VER++} + \texttt{MLS-UDF} reconstructions across
+all five real Stanford $3\text{D}$ scans ($N_{\mathrm{eff}}=128$, $2\times 2$
+SSAA Phong renders). Every closed scan achieves $\mathrm{BndE}=\mathrm{SI}=
+\mathrm{NME}=\mathrm{Deg}=0$; the $45\text{K}$-point real single-view optical
+range scan (\texttt{Arma Front Scan}) attains $\mathrm{CD}=1.699\times 10^{-3}$
+and $\mathrm{P95}=4.721\times 10^{-3}$ ($16.6\times$ better CD than
+\texttt{OD-GWN}).}
+\label{fig:p3_stanford}
+\end{figure*}
+
+\begin{figure*}[t]\centering
+\includegraphics[width=0.96\textwidth]{fig_p3_mls_udf_wire.png}
+\caption{Phase~43--45 visual quality audit. \textbf{Top row}: Phase~45
+\texttt{MLS-UDF} + open \texttt{FairOD} produces a completely hole-free open
+hemisphere ($\chi=1$, $\mathrm{NMV}=0$, $\mathrm{BndE}: 12{,}359\to 403$) in
+both flat (a) and smooth (b) shading, and eliminating auto-$4\times$ noise
+amplification yields a silky watertight \texttt{Noisy Organic} mesh (c, $-45\%$
+runtime). \textbf{Bottom row}: $2.85\times$ Armadillo wireframe close-ups
+showing $4\times$ clean sliver reduction ($3.16\%\to 0.82\%$, d$\to$e) and
+curvature-adaptive $\mathrm{SI}=0$ decimation ($-28\%$ triangles, f).}
+\label{fig:p3_mls_wire}
+\end{figure*}
+
+\subsection{Real Stanford scans (5/5 wins vs.\ OD-GWN)}
+
+Table~\ref{tab:stanford} and Figure~\ref{fig:p3_stanford} compare
+\texttt{SV-VER++} against \texttt{OD-GWN}, Uniform Viscous, and Phase~38
+Auto-Brush across five real Stanford scans~\cite{stanford}. \texttt{SV-VER++} wins $5/5$ on
+Chamfer distance with $100\%$ $\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$ and
+$\mathrm{BndE}=0$ on all four closed scans (including fixing legacy frontier
+cracks on \texttt{Dragon} $\mathrm{BndE}: 10\to 0$ and
+\texttt{Armadillo Damaged} $\mathrm{BndE}: 14\to 0$). On the real single-view
+range scan, Phase~45 \texttt{MLS-UDF} + open \texttt{FairOD} cuts P95 error by
+$-19.1\%$ ($5.839\to 4.721\times 10^{-3}$) and reduces Euler hole count
+$5\times$ ($\chi: -77\to -15$).
+
+\begin{table}[t]\centering\scriptsize
+\caption{Real Stanford $3\text{D}$ scan benchmark (CD/RMS/P95 in $10^{-3}$ of
+diagonal; all \texttt{SV-VER++} outputs verified $\mathrm{SI}=\mathrm{NME}=
+\mathrm{Deg}=0$ and $2\times$ SHA-256 identical).}
+\label{tab:stanford}
+\setlength{\tabcolsep}{2.2pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}l l r r r r r@{}}
+\toprule
+Scan & Method & Time & Tris & CD$\downarrow$ & P95$\downarrow$ & BndE / $\chi$ \\
+\midrule
+\texttt{Armadillo} & \texttt{OD-GWN} & 843 & 37.6K & 2.159 & 6.257 & 0 / 2 \\
+(50K) & \textbf{\texttt{SV-VER++}} & 1{,}028 & 145.6K & \textbf{2.092} & \textbf{6.202} & \textbf{0 / 2} \\
+\midrule
+\texttt{Arma} Hole & \texttt{OD-GWN} & 1{,}877 & 35.4K & 2.520 & 6.666 & 0 / $-2$ \\
++0.35\% & \textbf{\texttt{SV-VER++}} & 2{,}004 & 139.8K & \textbf{2.445} & \textbf{6.446} & \textbf{0} / $-18$ \\
+\midrule
+\texttt{Bunny} & \texttt{OD-GWN} & 874 & 57.1K & 2.926 & \textbf{7.000} & 0 / $-2$ \\
+(35.9K) & \textbf{\texttt{SV-VER++}} & 1{,}218 & 218.8K & \textbf{2.918} & 7.070 & \textbf{0 / 2} \\
+\midrule
+\texttt{Dragon} & \texttt{OD-GWN} & 850 & 37.9K & 2.772 & 7.702 & 0 / $-2$ \\
+(50K) & \textbf{\texttt{SV-VER++}} & 1{,}080 & 149.4K & \textbf{2.680} & \textbf{7.457} & \textbf{0 / 0} \\
+\midrule
+\texttt{Arma Front} & \texttt{OD-GWN} & 658 & 67.7K & 28.144 & 152.93 & 0 / 0 \\
+Scan (45K) & \textbf{\texttt{SV-VER++}} & \textbf{555} & 83.2K & \textbf{1.699} & \textbf{4.721} & open / $-15$ \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{Synthetic 7-shape suite, ablations, and Phase 45 open-sheet gains}
+
+Table~\ref{tab:synth} summarises our $7$-shape synthetic benchmark and targeted
+ablations. Parallel C++20 \texttt{FairOD} plus idle PDE short-circuiting cut
+runtime $21$--$32\%$ across clean and noisy scans (Figure~\ref{fig:p3_speedup}).
+On \texttt{open\_wavy\_sheet}, Phase~45 \texttt{MLS-UDF} + open \texttt{FairOD}
+slashes boundary edges $17\times$ ($12{,}971\to 760$), restores exact disc
+topology ($\chi: -206\to 1$), and cuts P95 by $-32.9\%$
+($0.03207\to 0.02151$, Pillar~4 ablation gain $+61.4\%$ CD / $+40.8\%$ P95).
+All $4/4$ determinism gates pass $2\times$ SHA-256 bit identity, and non-orientable
+\texttt{mobius\_strip} preserves $\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$.
+
+\begin{table}[t]\centering\scriptsize
+\caption{Synthetic $7$-shape \texttt{SV-VER++} ($N=48\to 96$) benchmark and
+Phase~45 \texttt{MLS-UDF} before/after comparison (all $\mathrm{SI}=\mathrm{NME}
+=\mathrm{Deg}=0$).}
+\label{tab:synth}
+\setlength{\tabcolsep}{2.2pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}l r r r r r r@{}}
+\toprule
+Case & Time (ms) & Tris & CD$\downarrow$ & P95$\downarrow$ & BndE & $\chi$ \\
+\midrule
+\texttt{holed\_sphere\_32deg} & 851 & 157.8K & \textbf{0.01727} & 0.04376 & 0 & 2 \\
+\texttt{l\_shaped\_hole\_sphere} & 811 & 158.2K & \textbf{0.01605} & 0.03761 & 0 & 2 \\
+\texttt{mixed\_hole\_ridges} & 1{,}121 & 166.9K & \textbf{0.01993} & 0.04784 & 0 & 2 \\
+\texttt{bumpy\_ribbed\_sphere} & 764 & 166.7K & 0.01661 & 0.03846 & 0 & 2 \\
+\texttt{noisy\_cube\_90deg} & 1{,}251 & 237.7K & \textbf{0.02378} & \textbf{0.04728} & 0 & 2 \\
+\texttt{noisy\_sphere\_1.2pct} & 1{,}169 & 141.3K & 0.01567 & \textbf{0.03455} & 0 & 2 \\
+\midrule
+\texttt{open\_wavy\_sheet} (P44) & 103 & 29.9K & 0.01204 & 0.03207 & 12{,}971 & $-206$ \\
+\textbf{\texttt{open\_wavy\_sheet} (P45)} & 304 & 59.8K & \textbf{0.01075} & \textbf{0.02151} & \textbf{760} & \textbf{1} \\
+\texttt{open\_bowl} (P44) & 133 & 22.7K & --- & --- & 12{,}359 & $-513$ \\
+\textbf{\texttt{open\_bowl} (P45)} & 232 & 41.1K & --- & --- & \textbf{403} & \textbf{1} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]\centering
+\begin{tikzpicture}
+\begin{axis}[
+  xbar,
+  width=\columnwidth,
+  height=4.8cm,
+  bar width=5.5pt,
+  xlabel={Runtime (ms)},
+  symbolic y coords={NoisySph,NoisyCube,ArmaDmg,Dragon,Armadillo},
+  ytick=data,
+  xmin=0, xmax=2800,
+  tick label style={font=\scriptsize},
+  label style={font=\scriptsize},
+  legend style={at={(0.98,0.06)},anchor=south east,font=\scriptsize,draw=black!30},
+  nodes near coords,
+  nodes near coords style={font=\tiny},
+  enlarge y limits=0.16,
+]
+\addplot[fill=black!25,draw=black!50] coordinates {
+  (1146,Armadillo) (1191,Dragon) (2471,ArmaDmg) (1858,NoisyCube) (1498,NoisySph)
+};
+\addplot[fill=blue!60,draw=blue!80!black] coordinates {
+  (943,Armadillo) (936,Dragon) (1869,ArmaDmg) (1271,NoisyCube) (1015,NoisySph)
+};
+\legend{Phase 42b, Phase 43--45}
+\end{axis}
+\end{tikzpicture}
+\caption{End-to-end CPU speedup from deterministic C++20
+\texttt{parallel\_for\_range} inside \texttt{FairOD} and idle PDE
+short-circuiting ($18$--$32\%$ faster while eliminating all boundary cracks).}
+\label{fig:p3_speedup}
+\end{figure}
+
+\section{Conclusion}
+
+\texttt{SV-VER++} unifies four-tier noise-aware \texttt{CED-Quadric} groove
+rescue, biharmonic hole-bridging PDEs, watertight sparse $2\times$ brick
+frontier refinement, and continuous local-PCA \texttt{MLS-UDF} with open
+\texttt{FairOD} in a single deterministic C++20 and WebAssembly engine. Across
+all $12$ real and synthetic benchmarks it achieves $100\%$
+$\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$, $\mathrm{BndE}=0$ on every closed
+shape, exact topological discs ($\chi=1$, $\mathrm{NMV}=0$) on sparse open
+scans, and $2\times$ SHA-256 bit reproducibility. Companion Paper~IV formally
+verifies its exact arithmetic, predicate, Kuhn-6, rollback, and variational
+uniqueness kernel in Lean~4.
+
+\begin{thebibliography}{10}\scriptsize
+\setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}
+\bibitem{weickert} J. Weickert, ``Coherence-enhancing diffusion filtering,''
+  \textit{Int. J. Computer Vision}, vol.~31, no.~2--3, pp.~111--127, 1999.
+\bibitem{guillard} B. Guillard, F. Stella, and P. Fua, ``MeshUDF: Fast and
+  differentiable meshing of unsigned distance field networks,'' \textit{ECCV},
+  2022.
+\bibitem{kuhn} H. W. Kuhn, ``Some combinatorial lemmas in topology,''
+  \textit{IBM J. Res. Dev.}, vol.~4, no.~5, pp.~518--524, 1960.
+\bibitem{wnnc} S. Lin, Z. Shi, and Y. Liu, ``Fast and globally consistent
+  normal orientation based on the winding number normal consistency,''
+  \textit{ACM Trans. Graphics (SIGGRAPH Asia)}, 2024.
+\bibitem{dwg} W. Liu et al., ``Diffusing winding gradients (DWG),''
+  \textit{ACM Trans. Graphics (SIGGRAPH)}, 2025.
+\bibitem{stanford} Stanford Computer Graphics Laboratory,
+  \textit{The Stanford 3D Scanning Repository}.
+\end{thebibliography}
+
+\end{document}

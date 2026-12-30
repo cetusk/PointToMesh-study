@@ -193,33 +193,49 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq texlive-latex-base texlive-latex-extra texlive-fonts-recommended texlive-science texlive-pictures ghostscript
 
-      - name: Compile paper/p2m.tex (3 passes) and audit log
+      - name: Compile all 5 papers (3 passes each) and audit logs
         working-directory: paper
         run: |
-          for pass in 1 2 3; do
-            pdflatex -interaction=nonstopmode -halt-on-error p2m.tex > /tmp/tex_pass${pass}.log
+          PAPERS="p2m p2m_paper1_core p2m_paper2_detail_ai p2m_paper3_svver p2m_paper4_lean4"
+          for base in $PAPERS; do
+            echo "=== Compiling ${base}.tex ==="
+            for pass in 1 2 3; do
+              pdflatex -interaction=nonstopmode -halt-on-error "${base}.tex" > "/tmp/tex_${base}_pass${pass}.log"
+            done
           done
           python3 - <<'EOF'
-          log = open('p2m.log', errors='ignore').read()
-          overfull = [l for l in log.splitlines() if 'Overfull' in l]
-          undef = [l for l in log.splitlines() if 'undefined' in l.lower() and ('reference' in l.lower() or 'citation' in l.lower())]
-          warns = [l for l in log.splitlines() if 'LaTeX Warning:' in l and 'Float too large' not in l]
-          print(f'TEX AUDIT: overfull={len(overfull)} undef={len(undef)} warns={len(warns)}')
-          for lst, tag in [(overfull, 'OVERFULL'), (undef, 'UNDEF'), (warns, 'WARN')]:
-              for x in lst[:10]: print(f'  [{tag}] {x}')
-          if overfull or undef or warns:
+          papers = ['p2m', 'p2m_paper1_core', 'p2m_paper2_detail_ai', 'p2m_paper3_svver', 'p2m_paper4_lean4']
+          failed = False
+          for base in papers:
+              log = open(f'{base}.log', errors='ignore').read()
+              overfull = [l for l in log.splitlines() if 'Overfull' in l]
+              undef = [l for l in log.splitlines() if 'undefined' in l.lower() and ('reference' in l.lower() or 'citation' in l.lower())]
+              warns = [l for l in log.splitlines() if 'LaTeX Warning:' in l and 'Float too large' not in l]
+              print(f'TEX AUDIT [{base}]: overfull={len(overfull)} undef={len(undef)} warns={len(warns)}')
+              for lst, tag in [(overfull, 'OVERFULL'), (undef, 'UNDEF'), (warns, 'WARN')]:
+                  for x in lst[:10]: print(f'  [{base}:{tag}] {x}')
+              if overfull or undef or warns:
+                  failed = True
+          if failed:
               raise SystemExit(1)
           EOF
 
-      - name: Compress paper/p2m.pdf via Ghostscript
+      - name: Compress all 5 PDFs via Ghostscript
         working-directory: paper
         run: |
-          gs -sDEVICE=pdfwrite -dCompatibilityLevel=1.5 -dPDFSETTINGS=/ebook \
-             -dNOPAUSE -dQUIET -dBATCH -sOutputFile=p2m_compressed.pdf p2m.pdf
-          mv p2m_compressed.pdf p2m.pdf
-          ls -lh p2m.pdf
+          for base in p2m p2m_paper1_core p2m_paper2_detail_ai p2m_paper3_svver p2m_paper4_lean4; do
+            gs -sDEVICE=pdfwrite -dCompatibilityLevel=1.5 -dPDFSETTINGS=/ebook \
+               -dNOPAUSE -dQUIET -dBATCH -sOutputFile="${base}_compressed.pdf" "${base}.pdf"
+            mv "${base}_compressed.pdf" "${base}.pdf"
+          done
+          ls -lh p2m*.pdf
 
       - uses: actions/upload-artifact@v4
         with:
           name: paper-pdf
-          path: paper/p2m.pdf
+          path: |
+            paper/p2m.pdf
+            paper/p2m_paper1_core.pdf
+            paper/p2m_paper2_detail_ai.pdf
+            paper/p2m_paper3_svver.pdf
+            paper/p2m_paper4_lean4.pdf

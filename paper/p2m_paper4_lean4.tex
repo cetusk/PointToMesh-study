@@ -1,0 +1,353 @@
+\documentclass[twocolumn,a4paper,10pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\usepackage[margin=18mm,columnsep=6mm]{geometry}
+\usepackage{caption}
+\usepackage{placeins}
+\captionsetup{font=small,labelfont=bf,skip=4pt}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{pdftitle={Certifying Zero-Defect Surface Reconstruction in Lean 4},pdfauthor={cetusk}}
+\usepackage{url}
+
+\setlength{\parindent}{1em}
+\renewcommand{\topfraction}{0.92}
+\renewcommand{\dbltopfraction}{0.92}
+\renewcommand{\bottomfraction}{0.6}
+\renewcommand{\textfraction}{0.06}
+\renewcommand{\floatpagefraction}{0.60}
+\renewcommand{\dblfloatpagefraction}{0.55}
+\setcounter{topnumber}{3}
+\setcounter{dbltopnumber}{2}
+\setcounter{totalnumber}{4}
+\renewcommand{\arraystretch}{1.12}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+
+\title{\bfseries Certifying Zero-Defect Surface Reconstruction in Lean~4:\\ Overflow-Free Predicates, Exhaustive Kuhn-6 Topology,\\ Rollback Safety, and Variational Uniqueness}
+\author{cetusk \\ \small PointToMesh-study Series --- Paper IV}
+\date{December 31, 2026}
+
+\begin{document}
+\twocolumn[
+\begin{@twocolumnfalse}
+\maketitle
+\begin{abstract}
+\noindent
+Exact-arithmetic geometric predicates are widely cited to claim ``zero-defect''
+surface reconstruction, yet subtle bit-width overflows, floating-point axis
+selectors, unsound fast-reject filters, and quantisation gaps between audited
+integers and emitted IEEE-754 \texttt{double} vertices routinely slip into
+production C++ code. Conversely, formally verifying heuristic noise-filtering
+stages end-to-end is neither practical nor well-posed without strong sampling
+assumptions.
+
+We adopt a \emph{Proof-Carrying Safety Kernel} architecture in pure
+Lean~4.37.1 (\texttt{formal/P2M/}, zero external libraries, zero
+\texttt{sorry}, zero \texttt{native\_decide}, verified in $\approx 12$\,s on
+every CI push) that separates untrusted reconstruction proposals from a
+machine-checked verification core. Across four modules we mechanise $17$
+theorems:
+(1)~two's-complement overflow freedom for $320$-bit \texttt{intersect3} and
+$832$-bit \texttt{orient3d\_exact}, an explicit counterexample showing why
+legacy $768$-bit \texttt{FixedInt<12>} can overflow, and exact IEEE-754
+binary64 representability of our $2^{-40}$ dyadic lattice;
+(2)~positive scaling invariance of \texttt{orient3d}, exact
+\texttt{FixedInt<8>} dominant-axis soundness, and non-coplanar edge-adjacent
+separation;
+(3)~exhaustive kernel \texttt{decide} verification of unit Kuhn-6 simplex
+volumes, interior/opposite-face conformality, and all $2^8=256$ sign
+configurations ($\mathrm{Deg}=\mathrm{NME}=\mathrm{BndE}=0$); and
+(4)~inductive $\mathrm{SI}=0$ preservation under rollback-gated \texttt{FairOD}
+passes plus global minimizer uniqueness of the discrete \texttt{SV-VER}
+variational energy. Formalisation exposed and closed four concrete C++20
+soundness bugs.
+\end{abstract}
+\vspace{3mm}
+\end{@twocolumnfalse}
+]
+
+\section{Introduction}
+
+Surface reconstruction pipelines (Papers~I--III of this series) combine
+statistical point-cloud heuristics (noise-tier classification, anisotropic
+quadric fitting, rolling-ball hole detection) with exact combinatorial and
+arithmetic geometry (\texttt{FixedInt<N>}, \texttt{orient3d\_exact}, Kuhn-6
+marching tetrahedra, and rollback-verified fairing). Treating both layers as a
+monolith creates a false dichotomy: either leave the entire C++ codebase
+unverified except by unit tests, or abandon formal verification because noisy
+point-cloud inverse problems cannot be proved unconditionally accurate.
+
+Following the Proof-Carrying Code / Verified Checker paradigm~\cite{pcc}, we
+factor our guarantees into a crisp boundary (Figure~\ref{fig:p4_boundary}):
+\emph{untrusted proposal passes} may employ arbitrary heuristics, floating-point
+optimisations, or neural priors, while a compact \emph{trusted safety kernel}
+certifies arithmetic overflow freedom, geometric predicate
+soundness~\cite{shewchuk}, Kuhn-6 extraction invariants~\cite{kuhn}, rollback
+preservation, and discrete variational well-posedness in pure
+Lean~4~\cite{lean4}.
+
+\begin{figure*}[t]\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  untr/.style={draw=orange!75!black,dashed,rounded corners=3pt,fill=orange!6,align=center,inner sep=4pt,minimum height=11mm},
+  tr/.style={draw=teal!75!black,thick,rounded corners=3pt,fill=teal!8,align=center,inner sep=4pt,minimum height=11mm},
+  arr/.style={-{Stealth[length=2.2mm]},thick,black!70}
+]
+  \node[untr,minimum width=36mm] (u1) {\textbf{Untrusted Proposals}\\4-Tier Noise, \texttt{CED-Quadric},\\PDE Steps, \texttt{FairOD} Moves};
+  \node[tr,right=8mm of u1,minimum width=37mm] (t1) {\textbf{Certified Kuhn-6}\\All 256 Sign Configs\\{\scriptsize\texttt{Kuhn6Topology.lean}}};
+  \node[tr,right=8mm of t1,minimum width=37mm] (t2) {\textbf{Exact Predicate Kernel}\\320/832-bit \texttt{FixedInt}\\{\scriptsize\texttt{FixedInt}+\texttt{ExactPreds}}};
+  \node[tr,right=8mm of t2,minimum width=36mm] (t3) {\textbf{Rollback Gate}\\Inductive $\mathrm{SI}=\mathrm{Deg}=0$\\{\scriptsize\texttt{CertifiedChecker.lean}}};
+
+  \draw[arr] (u1) -- node[above,font=\scriptsize]{scalar field} (t1);
+  \draw[arr] (t1) -- node[above,font=\scriptsize]{initial mesh} (t2);
+  \draw[arr] (t2) -- node[above,font=\scriptsize]{exact audit} (t3);
+  \draw[arr] (u1.south) -- ++(0,-4.5mm) -| node[pos=0.25,below,font=\scriptsize]{proposed vertex/topology edits (rejected if audit fails)} (t3.south);
+\end{tikzpicture}
+\caption{Proof-Carrying Safety Kernel boundary. Heuristic reconstruction stages
+remain outside the trusted computing base; all topological and arithmetic
+invariants are mechanised in pure Lean~4 (\texttt{formal/P2M/}) with zero
+external dependencies.}
+\label{fig:p4_boundary}
+\end{figure*}
+
+\section{Formal Verification Boundary}\label{sec:boundary}
+
+Table~\ref{tab:verif_matrix} states explicitly what can and cannot be
+guaranteed unconditionally in Lean~4.
+
+\begin{table}[t]\centering\scriptsize
+\caption{Explicit mechanisation boundary across the PointToMesh-study stack.}
+\label{tab:verif_matrix}
+\setlength{\tabcolsep}{2.4pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}l c l@{}}
+\toprule
+Layer & Lean~4 & Scope / Fundamental Limit \\
+\midrule
+\texttt{FixedInt<N>} & \textbf{Proved} & Exact bit-width bounds, $2^{-40}$ IEEE-754 fit \\
+\texttt{orient3d} / \texttt{domAxis} & \textbf{Proved} & Scale invariance, non-degenerate 2D proj. \\
+Kuhn-6 (256 configs) & \textbf{Proved} & Volume $=1$, conformal, $\mathrm{Deg}=\mathrm{NME}=\mathrm{BndE}=0$ \\
+\texttt{FairOD} rollback & \textbf{Proved} & Inductive $\mathrm{SI}=\mathrm{Deg}=0$ preservation \\
+Discrete PDE energy & \textbf{Proved} & Convexity \& unique global minimiser \\
+\midrule
+Sampling accuracy & Conditional & Requires $\varepsilon$-sample / $\mathrm{lfs}$ assumptions \\
+Heuristics / C++ codegen & Out of scope & Handled via verified-checker isolation \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\section{Mechanised Lean~4 Kernel}\label{sec:modules}
+
+All $17$ theorems reside in four standalone modules compiled with
+\texttt{lake build} under Lean~4.37.1 (\texttt{Init} only, no Mathlib download,
+CI wall time $\approx 12$\,s). Our CI job inspects \texttt{\#print axioms}
+output and fails if either \texttt{sorryAx} or \texttt{Lean.ofReduceBool}
+(\texttt{native\_decide}) ever appears.
+
+\subsection{Overflow-free arithmetic (FixedInt.lean)}
+
+Define $\mathrm{signedMax}(b) = 2^{b-1}-1$, $\mathrm{signedMin}(b)=-2^{b-1}$,
+and $\mathrm{FitsSigned}(b,x) \iff \mathrm{signedMin}(b)\le x\le
+\mathrm{signedMax}(b)$. Using pure algebraic power-of-two lemmas (instant
+kernel checking with zero recursion-depth hacks), we prove:
+
+\begin{theorem}[\texttt{intersect3\_det\_no\_overflow}]
+For all $64$-bit plane coefficients $|p_{ij}| \le 2^{63}-1$, every $2\times 2$
+minor fits in $192$-bit \texttt{FixedInt<3>} and the $3\times 3$ Cramer
+determinant fits strictly in $320$-bit \texttt{FixedInt<5>}
+($|w| \le 6\cdot 2^{189} < 2^{192} \ll 2^{319}$).
+\end{theorem}
+
+\begin{theorem}[\texttt{orient3d\_det\_no\_overflow} \& Counterexample]
+For all canonical $128$-bit \texttt{HPointD} coordinates
+$|x,y,z,w| \le 2^{127}-1$:
+(i)~homogenised differences $p_x q_w - q_x p_w$ fit in $256$-bit
+\texttt{FixedInt<4>};
+(ii)~cross-product components $u_1 v_2 - u_2 v_1$ fit in $512$-bit
+\texttt{FixedInt<8>};
+(iii)~the legacy $768$-bit \texttt{FixedInt<12>} accumulator \emph{can}
+overflow, because $3(2^{511}-1)(2^{255}-1) > 2^{767}-1$
+(\texttt{legacy\_fixedint12\_can\_overflow}); and
+(iv)~widening to $832$-bit \texttt{FixedInt<13>} is unconditionally
+overflow-free ($3\cdot 2^{766} < 2^{768} \ll 2^{831}$).
+\end{theorem}
+
+\begin{figure}[t]\centering
+\begin{tikzpicture}[
+  font=\scriptsize,
+  nd/.style={draw=black!60,rounded corners=2pt,fill=blue!6,align=center,inner sep=3pt,minimum width=18mm},
+  ok/.style={draw=teal!70!black,thick,rounded corners=2pt,fill=teal!10,align=center,inner sep=3pt,minimum width=20mm},
+  bad/.style={draw=red!70!black,dashed,rounded corners=2pt,fill=red!8,align=center,inner sep=3pt,minimum width=20mm},
+  arr/.style={-{Stealth[length=2mm]},thick,black!70}
+]
+  \node[nd] (i128) {\texttt{HPointD}\\$|c|<2^{127}$};
+  \node[nd,right=4.5mm of i128] (f4) {\texttt{FixedInt<4>}\\diff $<2^{255}$};
+  \node[nd,right=4.5mm of f4] (f8) {\texttt{FixedInt<8>}\\cross $<2^{511}$};
+  \node[ok,below=5.5mm of f8] (f13) {\textbf{\texttt{FixedInt<13>}}\\dot $<2^{768}\ll 2^{831}$};
+  \node[bad,left=6mm of f13] (f12) {Legacy \texttt{<12>}\\$3\cdot 2^{766} > 2^{767}-1$};
+
+  \draw[arr] (i128) -- (f4);
+  \draw[arr] (f4) -- (f8);
+  \draw[arr] (f8) -- (f13);
+  \draw[arr,red!70!black,dashed] (f8.south west) -- (f12.north east);
+\end{tikzpicture}
+\caption{Bit-width growth ladder mechanised in \texttt{FixedInt.lean}, showing
+why Phase~44 widened \texttt{orient3d\_exact} from \texttt{FixedInt<12>} to
+\texttt{FixedInt<13>}.}
+\label{fig:p4_bitwidth}
+\end{figure}
+
+We further prove \texttt{dyadic\_q40\_exact\_ieee754}: any coordinate
+$|x|\le 4096$ quantised onto $Q=2^{40}$ yields $|k|\le 2^{52} < 2^{53}$, so
+$k\cdot 2^{-40}$ is represented with \emph{zero rounding error} in IEEE-754
+binary64, closing the quantisation gap between emitted \texttt{double} vertices
+and audited \texttt{HPointD} integers.
+
+\subsection{Exact predicates (ExactPredicates.lean)}
+
+Representing homogeneous points as \texttt{HPoint} with proof field
+\texttt{hw : 0 < w}, we prove:
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item \texttt{orient3d\_scale\_d}: scaling any vertex by any $k > 0$ (such as
+GCD reduction in \texttt{canonicalize()}) leaves \texttt{signInt(orient3dDet)}
+strictly invariant;
+\item \texttt{dominantAxis\_sound}: whenever three points are non-collinear
+($\mathbf{c} = (\mathbf{b}-\mathbf{a})\times(\mathbf{c}-\mathbf{a}) \ne
+\mathbf{0}$), selecting the maximum-magnitude component of the exact
+\texttt{FixedInt<8>} cross product guarantees
+$\mathrm{orient2dProjDet}(a,b,c,\mathrm{dominantAxis}(a,b,c)) \ne 0$;
+\item \texttt{shared\_edge\_noncoplanar\_sound}: non-zero
+\texttt{orient3d(u,v,w1,w2)} implies strict non-coplanarity of edge-adjacent
+triangles.
+\end{itemize}
+
+\subsection{Exhaustive Kuhn-6 topology (Kuhn6Topology.lean)}
+
+Encoding the exact six-tetrahedron table \texttt{KUHN\_TETS} from
+\texttt{mc\_baseline.hpp} directly in Lean~4, we prove all structural and
+isosurface properties by pure kernel \texttt{decide} (decomposing $256 =
+16\times 16$ to keep kernel recursion depth at $16$ without
+\texttt{native\_decide}):
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item \texttt{kuhn6\_all\_unit\_volume} \& \texttt{kuhn6\_volume\_sum\_eq\_cube}:
+every tetrahedron has $|\det|=1$ (volume $1/6$) and their sum equals $1$;
+\item \texttt{kuhn6\_face\_incidence\_conformal} \&
+\texttt{kuhn6\_opposite\_faces\_conformal}: every interior tet face has
+multiplicity $2$, every cube boundary face has multiplicity $1$, and opposite
+cube faces share identical translated diagonals (zero T-junctions);
+\item \texttt{kuhn6\_all\_256\_configs\_nondegenerate}: across all $256$ sign
+masks, every emitted triangle has three distinct cut-edge vertices
+($\mathrm{Deg}=0$);
+\item \texttt{kuhn6\_all\_256\_configs\_exact\_manifold\_edges}: across all
+$256$ sign masks, every interior mesh edge has exact multiplicity $2$ and every
+cube-face boundary edge has multiplicity $1$;
+\item \texttt{kuhn6\_exterior\_face\_no\_boundary\_edges}: whenever a cube face
+has all four corners outside, zero mesh edges touch that face, so enforcing
+$F > 0$ on the outer grid shell yields $\mathrm{BndE}=0$ unconditionally.
+\end{itemize}
+
+\subsection{Rollback safety and PDE uniqueness (CertifiedChecker.lean)}
+
+\begin{theorem}[\texttt{fairOD\_pipeline\_preserves\_safety}]
+For any mesh type, any exact boolean verifier \texttt{isSafe}, and any finite
+list of untrusted pass functions \texttt{passes}, if \texttt{isSafe m0 = true},
+then \texttt{isSafe (runGuardedPipeline isSafe passes m0) = true}.
+\end{theorem}
+
+For the discrete \texttt{SV-VER} variational energy (Paper~III,
+Eq.~(2)), we prove denominator-free integer midpoint
+convexity for every term:
+(a)~anchored fidelity (\texttt{quad\_midpoint\_lt}, strict whenever $a\ne b$),
+(b)~the unilateral exterior envelope barrier
+$[\max(0, F_i - e_i)]^2$ (\texttt{barrier\_midpoint\_convex}), and
+(c)~arbitrary weighted linear-operator quadratic terms $\lambda_k (L_k F)^2$
+covering both anisotropic harmonic gradients and biharmonic Laplacians
+(\texttt{linearTerm\_midpoint\_convex}). Combining them via
+\texttt{unique\_global\_minimizer} proves that any two global minimisers
+$F, G$ of the discrete \texttt{SV-VER} energy must be identical ($F=G$).
+
+\section{Four Real C++20 Bugs Closed by Formalisation}\label{sec:bugs}
+
+Writing the Lean~4 proofs directly exposed four genuine flaws in our prior C++20
+headers (all closed in Phase~44, Table~\ref{tab:bugs}):
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item \textbf{Silent integer overflow}: \texttt{intersect3} computed $3\times 3$
+determinants of \texttt{int64\_t} planes in \texttt{i128}, and
+\texttt{orient3d\_exact} accumulated its final dot product in
+\texttt{FixedInt<12>}. Both were widened to provably overflow-free
+\texttt{FixedInt<5>} and \texttt{FixedInt<13>}.
+\item \textbf{FP64 underflow in \texttt{dominant\_normal\_axis}}: choosing the
+2D projection axis via \texttt{to\_double()} cross products could underflow on
+tiny triangles and drop a perpendicular axis, causing coplanar overlaps to
+evaluate to $0$. Replaced with exact \texttt{FixedInt<8>} cross products.
+\item \textbf{Unsound \texttt{shared == 2} fast-reject shortcut}:
+\texttt{fast\_separated\_exact\_safe} previously returned separated when
+$\mathbf{n}_1\cdot\mathbf{n}_2 > 0.10\|\mathbf{n}_1\|\|\mathbf{n}_2\|$, which
+fails if two edge-sharing triangles fold coplanarly with aligned normals, and
+used a scale-blind $10^{-6}$ epsilon. Deleted the normal-dot shortcut and
+replaced the epsilon with a scale-aware bound $10^{-10} M^3$.
+\item \textbf{Quantisation / large-coordinate gap}: \texttt{audit\_mesh\_exact}
+clamped coordinates to $[-8\times 10^6, 8\times 10^6]$ (collapsing $1.5\times
+10^7$ UTM meshes) and audited rounded integers rather than emitted doubles.
+Replaced with scale-adaptive power-of-two lifting plus exact $2^{-40}$ dyadic
+vertex snapping in \texttt{sv\_ver.hpp}.
+\end{enumerate}
+
+\begin{table}[t]\centering\scriptsize
+\caption{Summary of the $17$ machine-checked Lean~4 theorems and standard
+axioms audited by CI (\texttt{sorryAx} = 0, \texttt{ofReduceBool} = 0).}
+\label{tab:bugs}
+\setlength{\tabcolsep}{2.4pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}l r l@{}}
+\toprule
+Module & Theorems & Verified Properties \\
+\midrule
+\texttt{FixedInt.lean} & 4 & \texttt{FixedInt<5>/<13>}, \texttt{<12>} counterex., $2^{-40}$ \\
+\texttt{ExactPredicates.lean} & 3 & Scale invariance, \texttt{dominantAxis\_sound}, non-coplanar \\
+\texttt{Kuhn6Topology.lean} & 6 & Unit vol, conformal, all 256 configs ($\mathrm{Deg/NME/BndE}=0$) \\
+\texttt{CertifiedChecker.lean} & 4 & Rollback safety, barrier/linear convexity, uniqueness \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\section{Remaining Open Frontiers and Conclusion}
+
+Three honest frontiers remain beyond our current kernel:
+(1)~\texttt{HomotopyPeel-3D} currently tests $(26,6)$-connectivity simple
+points~\cite{bertrand} whereas Kuhn-6 induces a $14$-connected Freudenthal complex (aligning
+the digital link condition to $14$-connectivity is clean future work);
+(2)~proving full C++20-to-Lean semantic equivalence would require extracting an
+executable Lean checker or formally verified C compiler; and
+(3)~continuous PDE convergence to an unknown ground-truth surface remains
+fundamentally conditional on sampling density and noise SNR.
+
+Within its well-defined Proof-Carrying boundary, our Lean~4 kernel turns
+``zero-defect manifold reconstruction'' from an empirical claim into a
+CI-enforced, machine-checked mathematical guarantee.
+
+\begin{thebibliography}{6}\scriptsize
+\setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}
+\bibitem{lean4} L. de Moura and S. Ullrich, ``The Lean 4 theorem prover and
+  programming language,'' \textit{CADE}, pp.~625--635, 2021.
+\bibitem{pcc} G. C. Necula, ``Proof-carrying code,'' \textit{ACM POPL},
+  pp.~106--119, 1997.
+\bibitem{shewchuk} J. R. Shewchuk, ``Adaptive precision floating-point
+  arithmetic and fast robust geometric predicates,'' \textit{DCG}, 1997.
+\bibitem{kuhn} H. W. Kuhn, ``Some combinatorial lemmas in topology,''
+  \textit{IBM J. Res. Dev.}, vol.~4, no.~5, pp.~518--524, 1960.
+\bibitem{bertrand} G. Bertrand and G. Malandain, ``A new characterization of
+  three-dimensional simple points,'' \textit{Pattern Recognition Letters},
+  1994.
+\end{thebibliography}
+
+\end{document}

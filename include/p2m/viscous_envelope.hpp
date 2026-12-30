@@ -995,10 +995,114 @@ public:
             detail::taubin_smooth_field_box(f_live, M, B, h, x0, x1, y0, y1, z0, z1,
                                             tension_iters, 0.44f, -0.36f, true, s.center, s.radius, 0.90f);
         } else if (s.op == PasteBrushOp::Smooth) {
-            // Volume-preserving Taubin / curvature leveling ("慣らす")
-            const int iters = 3 + static_cast<int>(std::lround(6.0 * str));
-            detail::taubin_smooth_field_box(f_live, M, B, h, x0, x1, y0, y1, z0, z1,
-                                            iters, 0.46f, -0.44f, true, s.center, s.radius, str);
+            // Spatula / Viscous Leveling ("慣らす"):
+            // Separable 3D box-Gaussian blur (radius proportional to brush R) + narrow-band
+            // mean-shift compensation so bumps, lumps, and sharp creases visibly melt flat
+            // without deflating the overall paste surface!
+            const int kx = std::clamp(static_cast<int>(std::lround(0.45 * s.radius / h)), 1, 6);
+            const int pad_k = kx + 2;
+            const int bx0 = std::max(1, x0 - pad_k), bx1 = std::min(N - 1, x1 + pad_k);
+            const int by0 = std::max(1, y0 - pad_k), by1 = std::min(N - 1, y1 + pad_k);
+            const int bz0 = std::max(1, z0 - pad_k), bz1 = std::min(N - 1, z1 + pad_k);
+            const int sx = bx1 - bx0 + 1, sy = by1 - by0 + 1, sz = bz1 - bz0 + 1;
+            auto bidx = [sx, sy](int lx, int ly, int lz) noexcept -> size_t {
+                return (static_cast<size_t>(lz) * sy + ly) * sx + lx;
+            };
+            std::vector<float> cur(static_cast<size_t>(sx) * sy * sz);
+            std::vector<float> tmp(cur.size());
+            for (int iz = bz0; iz <= bz1; ++iz)
+                for (int iy = by0; iy <= by1; ++iy)
+                    for (int ix = bx0; ix <= bx1; ++ix)
+                        cur[bidx(ix - bx0, iy - by0, iz - bz0)] = f_live[gidx(ix, iy, iz)];
+
+            // 2-pass separable 3D box filter -> smooth triangular/Gaussian kernel of radius ~kx voxels!
+            const int blur_passes = (str > 0.55f) ? 3 : 2;
+            for (int p = 0; p < blur_passes; ++p) {
+                // X pass
+                for (int lz = 0; lz < sz; ++lz) {
+                    for (int ly = 0; ly < sy; ++ly) {
+                        for (int lx = 0; lx < sx; ++lx) {
+                            int a = std::max(0, lx - kx), b = std::min(sx - 1, lx + kx);
+                            float sum = 0.0f;
+                            for (int q = a; q <= b; ++q) sum += cur[bidx(q, ly, lz)];
+                            tmp[bidx(lx, ly, lz)] = sum / static_cast<float>(b - a + 1);
+                        }
+                    }
+                }
+                // Y pass
+                for (int lz = 0; lz < sz; ++lz) {
+                    for (int lx = 0; lx < sx; ++lx) {
+                        for (int ly = 0; ly < sy; ++ly) {
+                            int a = std::max(0, ly - kx), b = std::min(sy - 1, ly + kx);
+                            float sum = 0.0f;
+                            for (int q = a; q <= b; ++q) sum += tmp[bidx(lx, q, lz)];
+                            cur[bidx(lx, ly, lz)] = sum / static_cast<float>(b - a + 1);
+                        }
+                    }
+                }
+                // Z pass
+                for (int ly = 0; ly < sy; ++ly) {
+                    for (int lx = 0; lx < sx; ++lx) {
+                        for (int lz = 0; lz < sz; ++lz) {
+                            int a = std::max(0, lz - kx), b = std::min(sz - 1, lz + kx);
+                            float sum = 0.0f;
+                            for (int q = a; q <= b; ++q) sum += cur[bidx(lx, ly, q)];
+                            tmp[bidx(lx, ly, lz)] = sum / static_cast<float>(b - a + 1);
+                        }
+                    }
+                }
+                cur.swap(tmp);
+            }
+
+            // Narrow-band volume/height preservation: compute mean field shift on surface voxels
+            const float band = static_cast<float>(2.0 * h);
+            double w_sum = 0.0, diff_sum = 0.0;
+            for (int iz = z0; iz <= z1; ++iz) {
+                double pz = -B + iz * h;
+                for (int iy = y0; iy <= y1; ++iy) {
+                    double py = -B + iy * h;
+                    for (int ix = x0; ix <= x1; ++ix) {
+                        double px = -B + ix * h;
+                        float d = static_cast<float>(std::sqrt(
+                            (px - s.center.x) * (px - s.center.x) +
+                            (py - s.center.y) * (py - s.center.y) +
+                            (pz - s.center.z) * (pz - s.center.z)));
+                        float w = detail::smooth_brush_weight(d * inv_r);
+                        if (w <= 1e-4f) continue;
+                        float orig_v = f_live[gidx(ix, iy, iz)];
+                        if (std::abs(orig_v) <= band) {
+                            float blur_v = cur[bidx(ix - bx0, iy - by0, iz - bz0)];
+                            w_sum += w;
+                            diff_sum += static_cast<double>(w) * static_cast<double>(orig_v - blur_v);
+                        }
+                    }
+                }
+            }
+            const float mean_shift = (w_sum > 1e-6)
+                ? static_cast<float>(std::clamp(diff_sum / w_sum, -0.45 * s.radius, 0.45 * s.radius))
+                : 0.0f;
+
+            // Blend leveled field smoothly into f_live inside the brush sphere
+            const float alpha_s = std::clamp(0.35f + 0.65f * str, 0.0f, 1.0f);
+            for (int iz = z0; iz <= z1; ++iz) {
+                double pz = -B + iz * h;
+                for (int iy = y0; iy <= y1; ++iy) {
+                    double py = -B + iy * h;
+                    for (int ix = x0; ix <= x1; ++ix) {
+                        double px = -B + ix * h;
+                        float d = static_cast<float>(std::sqrt(
+                            (px - s.center.x) * (px - s.center.x) +
+                            (py - s.center.y) * (py - s.center.y) +
+                            (pz - s.center.z) * (pz - s.center.z)));
+                        float w = detail::smooth_brush_weight(d * inv_r);
+                        if (w <= 1e-5f) continue;
+                        size_t id = gidx(ix, iy, iz);
+                        float target_v = cur[bidx(ix - bx0, iy - by0, iz - bz0)] + mean_shift;
+                        float t = std::clamp(alpha_s * w, 0.0f, 0.95f);
+                        f_live[id] = (1.0f - t) * f_live[id] + t * target_v;
+                    }
+                }
+            }
         } else if (s.op == PasteBrushOp::Thin) {
             // Thin excess paste back toward raw tight point-cloud relief F_tight(x) ("薄くして元の凹凸へ"):
             // Because F_tight acts as the underlying point-cloud core, thinning NEVER punches accidental holes!

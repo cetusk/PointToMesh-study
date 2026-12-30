@@ -160,14 +160,15 @@ and $\mathrm{FitsSigned}(b,x) \iff \mathrm{signedMin}(b)\le x\le
 \mathrm{signedMax}(b)$. Using pure algebraic power-of-two lemmas (instant
 kernel checking with zero recursion-depth hacks), we prove:
 
-\begin{theorem}[\texttt{intersect3\_det\_no\_overflow}]
+\begin{theorem}[Overflow-free \texttt{intersect3}]
 For all $64$-bit plane coefficients $|p_{ij}| \le 2^{63}-1$, every $2\times 2$
 minor fits in $192$-bit \texttt{FixedInt<3>} and the $3\times 3$ Cramer
-determinant fits strictly in $320$-bit \texttt{FixedInt<5>}
+determinant (\texttt{intersect3\_\allowbreak det\_\allowbreak no\_\allowbreak overflow})
+fits strictly in $320$-bit \texttt{FixedInt<5>}
 ($|w| \le 6\cdot 2^{189} < 2^{192} \ll 2^{319}$).
 \end{theorem}
 
-\begin{theorem}[\texttt{orient3d\_det\_no\_overflow} \& Counterexample]
+\begin{theorem}[Overflow-free \texttt{orient3d\_exact}]
 For all canonical $128$-bit \texttt{HPointD} coordinates
 $|x,y,z,w| \le 2^{127}-1$:
 (i)~homogenised differences $p_x q_w - q_x p_w$ fit in $256$-bit
@@ -176,9 +177,10 @@ $|x,y,z,w| \le 2^{127}-1$:
 \texttt{FixedInt<8>};
 (iii)~the legacy $768$-bit \texttt{FixedInt<12>} accumulator \emph{can}
 overflow, because $3(2^{511}-1)(2^{255}-1) > 2^{767}-1$
-(\texttt{legacy\_fixedint12\_can\_overflow}); and
-(iv)~widening to $832$-bit \texttt{FixedInt<13>} is unconditionally
-overflow-free ($3\cdot 2^{766} < 2^{768} \ll 2^{831}$).
+(\texttt{legacy\_\allowbreak fixedint12\_\allowbreak can\_\allowbreak overflow}); and
+(iv)~widening to $832$-bit \texttt{FixedInt<13>}
+(\texttt{orient3d\_\allowbreak det\_\allowbreak no\_\allowbreak overflow}) is
+unconditionally overflow-free ($3\cdot 2^{766} < 2^{768} \ll 2^{831}$).
 \end{theorem}
 
 \begin{figure}[t]\centering
@@ -244,23 +246,25 @@ every tetrahedron has $|\det|=1$ (volume $1/6$) and their sum equals $1$;
 \texttt{kuhn6\_opposite\_faces\_conformal}: every interior tet face has
 multiplicity $2$, every cube boundary face has multiplicity $1$, and opposite
 cube faces share identical translated diagonals (zero T-junctions);
-\item \texttt{kuhn6\_all\_256\_configs\_nondegenerate}: across all $256$ sign
+\item \texttt{kuhn6\_\allowbreak all\_\allowbreak 256\_\allowbreak configs\_\allowbreak nondegenerate}: across all $256$ sign
 masks, every emitted triangle has three distinct cut-edge vertices
 ($\mathrm{Deg}=0$);
-\item \texttt{kuhn6\_all\_256\_configs\_exact\_manifold\_edges}: across all
+\item \texttt{kuhn6\_\allowbreak all\_\allowbreak 256\_\allowbreak configs\_\allowbreak exact\_\allowbreak manifold\_\allowbreak edges}: across all
 $256$ sign masks, every interior mesh edge has exact multiplicity $2$ and every
 cube-face boundary edge has multiplicity $1$;
-\item \texttt{kuhn6\_exterior\_face\_no\_boundary\_edges}: whenever a cube face
+\item \texttt{kuhn6\_\allowbreak exterior\_\allowbreak face\_\allowbreak no\_\allowbreak boundary\_\allowbreak edges}: whenever a cube face
 has all four corners outside, zero mesh edges touch that face, so enforcing
 $F > 0$ on the outer grid shell yields $\mathrm{BndE}=0$ unconditionally.
 \end{itemize}
 
 \subsection{Rollback safety and PDE uniqueness (CertifiedChecker.lean)}
 
-\begin{theorem}[\texttt{fairOD\_pipeline\_preserves\_safety}]
+\begin{theorem}[Inductive rollback safety]
 For any mesh type, any exact boolean verifier \texttt{isSafe}, and any finite
-list of untrusted pass functions \texttt{passes}, if \texttt{isSafe m0 = true},
-then \texttt{isSafe (runGuardedPipeline isSafe passes m0) = true}.
+list of untrusted pass functions \texttt{passes}
+(\texttt{fairOD\_\allowbreak pipeline\_\allowbreak preserves\_\allowbreak safety}),
+if \texttt{isSafe m0 = true}, then
+\texttt{isSafe (runGuardedPipeline} \texttt{isSafe passes m0) = true}.
 \end{theorem}
 
 For the discrete \texttt{SV-VER} variational energy (Paper~III,

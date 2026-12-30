@@ -112,6 +112,7 @@ autonomous \texttt{Viscous Paste Studio} (Phases~37--38) and then formalised
 the paradigm into \texttt{SV-VER++} (Phases~39--45).
 
 \begin{figure*}[t]\centering
+\resizebox{\textwidth}{!}{%
 \begin{tikzpicture}[
   font=\footnotesize,
   box/.style={draw=black!55,rounded corners=3pt,fill=blue!5,align=center,inner sep=4pt,minimum height=11mm},
@@ -120,11 +121,11 @@ the paradigm into \texttt{SV-VER++} (Phases~39--45).
   arr/.style={-{Stealth[length=2.2mm]},thick,black!70}
 ]
   \node[box,minimum width=23mm] (in) {Unoriented\\Cloud $P$\\{\scriptsize ($\le 50\text{K}$--$1\text{M}$)}};
-  \node[pbox,right=5mm of in,minimum width=31mm] (tier) {\textbf{Pillar 1a}: 4-Tier Noise\\+ Weickert 3D\\{\scriptsize\texttt{CED-Quadric}}};
-  \node[pbox,right=5mm of tier,minimum width=31mm] (pde) {\textbf{Pillar 1b/3}: Biharmonic\\PDE $(\Delta^2 F=0)$\\{\scriptsize + Barrier / Idle Bypass}};
-  \node[pbox,right=5mm of pde,minimum width=31mm] (brick) {\textbf{Pillar 2}: Sparse $2\times$\\Watertight Bricks\\{\scriptsize Frontier $\Rightarrow \mathrm{BndE}=0$}};
+  \node[pbox,right=4mm of in,minimum width=31mm] (tier) {\textbf{Pillar 1a}: 4-Tier Noise\\+ Weickert 3D\\{\scriptsize\texttt{CED-Quadric}}};
+  \node[pbox,right=4mm of tier,minimum width=31mm] (pde) {\textbf{Pillar 1b/3}: Biharmonic\\PDE $(\Delta^2 F=0)$\\{\scriptsize + Barrier / Idle Bypass}};
+  \node[pbox,right=4mm of pde,minimum width=31mm] (brick) {\textbf{Pillar 2}: Sparse $2\times$\\Watertight Bricks\\{\scriptsize Frontier $\Rightarrow \mathrm{BndE}=0$}};
   \node[obox,below=6mm of tier,minimum width=38mm] (open) {\textbf{Pillar 4}: Open Sheet\\Continuous \texttt{MLS-UDF}\\{\scriptsize Local-PCA Tangent Plane}};
-  \node[box,right=5mm of brick,minimum width=30mm] (fair) {Parallel \texttt{FairOD}\\+ \texttt{--decimate}\\{\scriptsize $\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$}};
+  \node[box,right=4mm of brick,minimum width=30mm] (fair) {Parallel \texttt{FairOD}\\+ \texttt{--decimate}\\{\scriptsize $\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$}};
 
   \draw[arr] (in) -- (tier);
   \draw[arr] (tier) -- (pde);
@@ -132,7 +133,7 @@ the paradigm into \texttt{SV-VER++} (Phases~39--45).
   \draw[arr] (brick) -- (fair);
   \draw[arr] (in.south) |- node[pos=0.72,above,font=\scriptsize]{open sheet} (open.west);
   \draw[arr] (open.east) -| node[pos=0.25,above,font=\scriptsize]{boundary-locked polish} (fair.south);
-\end{tikzpicture}
+\end{tikzpicture}}
 \caption{Architecture of \texttt{SV-VER++} (Phase~45). Closed clouds flow
 through four-tier noise calibration, Weickert \texttt{CED-Quadric},
 spatially-varying biharmonic hole-bridging PDE, watertight $2\times$ brick
@@ -377,7 +378,7 @@ Case & Time (ms) & Tris & CD$\downarrow$ & P95$\downarrow$ & BndE & $\chi$ \\
 \begin{tikzpicture}
 \begin{axis}[
   xbar,
-  width=\columnwidth,
+  width=0.88\columnwidth,
   height=4.8cm,
   bar width=5.5pt,
   xlabel={Runtime (ms)},

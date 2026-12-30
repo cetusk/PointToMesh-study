@@ -580,9 +580,14 @@ public:
                 }
             }
 
-            // Refine normals with fast Jacobi DWG + bilateral polish
-            double w_iso = run_dwg_jacobi_cpu(tree, nrm, std::clamp(opts.dwg_iters, 4, 16), 0.5, 0.25, false, 0.0);
-            bilateral_filter_normals(tree, nrm, 2, 12, 15.0);
+            // Patch-DWG orientation sync (essential for multi-limb shapes like Armadillo & Dragon!)
+            auto patches = build_tangent_patches(tree, 14, 0.84, 0.35, 0.42, 16, true);
+            std::vector<Vec3d> synced_n;
+            vote_patch_signs(patches, nrm, synced_n, 16);
+            nrm.swap(synced_n);
+            fix_parallel_slab_patches(tree, patches, nrm);
+            double w_iso = run_dwg_jacobi_cpu(tree, nrm, std::clamp(opts.dwg_iters, 6, 16), 0.5, 0.25, false, 0.0);
+            bilateral_filter_normals(tree, nrm, 3, 14, patches.noise_adapted ? 22.0 : 14.0);
             tree.update_moments(nrm);
 
             // Calibrate w_iso under tight OD-GWN (disk_alpha = 1.65 for crisp underlying micro-relief!)
@@ -746,11 +751,14 @@ public:
         const size_t total = static_cast<size_t>(M) * M * M;
         const size_t M2 = static_cast<size_t>(M) * M;
 
-        // Physical viscous bridging radius R_visc (never exceeds outer margin!)
+        // Physical viscous bridging radius R_visc:
+        // Scales with local point spacing so medium viscosity never cocoons complex limbs/coils,
+        // while high viscosity (v -> 1) still bridges large missing patches smoothly!
         const double max_safe_r = std::max(1.5 * h, (B - opts.target_half) - 1.5 * h);
         const double base_r = std::max(1.15 * h, 1.5 * init_stats.point_spacing);
+        const double visc_span = std::min(0.14, std::max(2.2 * h, 5.5 * init_stats.point_spacing));
         const double r_visc = std::clamp(
-            base_r + opts.viscosity * (0.18 + 2.0 * init_stats.point_spacing),
+            base_r + (opts.viscosity * opts.viscosity) * visc_span,
             1.15 * h, max_safe_r);
         init_stats.bridge_radius = r_visc;
 

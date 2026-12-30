@@ -429,7 +429,7 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
     std::vector<Vec3d> nrm(tree.points.size());
     bool is_open_sheet = opt.force_open_sheet;
     double w_iso = 0.5;
-    constexpr double tight_alpha = 1.65;
+    constexpr double tight_alpha = 2.05;
     std::vector<float> F_core(total, 1.0f);
 
     if (!is_open_sheet) {
@@ -485,8 +485,17 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                 nrm[i] = (norm(r) > 0.5) ? r : Vec3d{1, 0, 0};
             }
         }
-        w_iso = run_dwg_jacobi_cpu(tree, nrm, std::clamp(opt.dwg_iters, 4, 16), 0.5, 0.25, false, 0.0);
-        bilateral_filter_normals(tree, nrm, 4, 16, 12.0);
+        auto patches = build_tangent_patches(tree, 14, 0.84, 0.35, 0.42, 16, true);
+        std::vector<Vec3d> synced_n;
+        vote_patch_signs(patches, nrm, synced_n, 16);
+        nrm.swap(synced_n);
+        fix_parallel_slab_patches(tree, patches, nrm);
+        w_iso = run_dwg_jacobi_cpu(tree, nrm, std::clamp(opt.dwg_iters, 6, 16), 0.5, 0.25, false, 0.0);
+        if (!patches.noise_adapted) {
+            bilateral_filter_normals(tree, nrm, 4, 16, 12.0);
+        } else {
+            bilateral_filter_normals(tree, nrm, 4, 18, 22.0);
+        }
         tree.update_moments(nrm);
 
         const size_t n_pts = tree.points.size();
@@ -601,9 +610,9 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
     // ---- Pillar 1 & 3: Continuous Variational PDE (F, nu) + Anisotropic Viscosity Tensor ----
     auto t_pde0 = std::chrono::steady_clock::now();
 
-    // Compute Exterior-In Rolling-Ball Envelope F_env (unilateral anti-sag obstacle!)
+    // Compute Exterior-In Rolling-Ball Envelope F_env (spacing-calibrated so limbs & coils stay crisp!)
     const double max_safe_r = std::max(1.5 * h, (B - opt.target_half) - 1.5 * h);
-    const double r_visc = std::clamp(std::max(1.25 * h, 1.8 * med_eps) + 0.16, 1.25 * h, max_safe_r);
+    const double r_visc = std::clamp(std::max(1.25 * h, 2.8 * med_eps), 1.20 * h, std::min(2.6 * h, max_safe_r));
     std::vector<uint8_t> ext_vis(total, 0);
     std::vector<uint32_t> q;
     q.reserve(total / 2);
@@ -716,10 +725,13 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                     double gl = norm(g);
                     core_grad[id] = (gl > 1e-9) ? (g / gl) : Vec3d{0.0, 1.0, 0.0};
 
-                    // Gap viscosity: rises smoothly to 1.0 inside missing holes/gaps!
+                    // Gap viscosity: strictly gated to the F_core=0 surface band so empty exterior air
+                    // between limbs (Armadillo legs, Dragon coils) NEVER gets bridged as a hole!
+                    const float hf = static_cast<float>(h);
+                    float surf_gate = 1.0f - sv_detail::smoothstep01((std::abs(F_core[id]) - 1.4f * hf) / (1.6f * hf));
                     float ng = is_open_sheet
                         ? 0.0f
-                        : sv_detail::smoothstep01((dist_pts[id] - 1.75f * h_eff) / (2.2f * h_eff));
+                        : surf_gate * sv_detail::smoothstep01((dist_pts[id] - 2.0f * h_eff) / (2.2f * h_eff));
                     nu_gap[id] = ng;
 
                     // Local noise viscosity: smooth trilinear sample of spatial bin noise
@@ -964,12 +976,13 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                 } else {
                     Vec3d p{-B + fx * hf, -B + fy * hf, -B + fz * hf};
                     double w = tree.eval_point_od(p, nrm, tight_alpha, 0.55);
-                    // Convert fine OD-GWN to matching local metric sign/scale via coarse |grad w| proxy
-                    float raw_f = static_cast<float>(w_iso - w);
-                    // Estimate local metric scale from |F_core| / |raw| or unit normal magnitude (~1/(2*h) near surf)
-                    // Use smooth sign-preserving blend: exact zero crossing of raw_f when nu_loc == 0!
-                    float metric_scale = static_cast<float>(0.45 * h);
-                    float f_od = raw_f * metric_scale;
+                    // Exact analytical inverse of the regularized double-layer dipole sigmoid:
+                    //   w(d) - w_iso ≈ -0.5 * d / sqrt(d^2 + sigma^2)  =>  d = sigma * u / sqrt(1 - u^2)
+                    // Eliminates nonlinear sigmoid-step Kuhn-6 staircasing with zero extra tree queries!
+                    const double sigma = std::max(tight_alpha * med_eps, 0.35 * hf);
+                    const double u = std::clamp(2.0 * (w_iso - w), -0.96, 0.96);
+                    float f_od = static_cast<float>(std::clamp(
+                        sigma * (u / std::sqrt(1.0 - u * u)), -2.5 * h, 2.5 * h));
                     float blend_nu = sv_detail::smoothstep01(nu_loc / 0.45f);
                     f_fine[i] = (1.0f - blend_nu) * f_od + blend_nu * f_interp;
                 }
@@ -1135,6 +1148,45 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                     }
                 }
         st.extract_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_ex0).count();
+    }
+
+    // Prune tiny disconnected dust bubbles (< 0.5% of total triangles, e.g. isolated outlier specks)
+    if (!is_open_sheet && mesh.tris.size() > 500) {
+        const size_t nv = mesh.verts.size();
+        std::vector<uint32_t> parent(nv);
+        for (size_t i = 0; i < nv; ++i) parent[i] = static_cast<uint32_t>(i);
+        auto find_r = [&](uint32_t x) {
+            while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+            return x;
+        };
+        auto unite = [&](uint32_t a, uint32_t b) {
+            a = find_r(a); b = find_r(b);
+            if (a != b) parent[b] = a;
+        };
+        for (const auto& t : mesh.tris) { unite(t[0], t[1]); unite(t[1], t[2]); }
+        std::unordered_map<uint32_t, size_t> comp_cnt;
+        for (const auto& t : mesh.tris) ++comp_cnt[find_r(t[0])];
+        const size_t min_keep = std::max<size_t>(24, mesh.tris.size() / 200);
+        size_t keep_tris = 0;
+        for (const auto& kv : comp_cnt) if (kv.second >= min_keep) keep_tris += kv.second;
+        if (keep_tris > 0 && keep_tris < mesh.tris.size()) {
+            TriMesh clean;
+            std::vector<uint32_t> vmap(nv, UINT32_MAX);
+            clean.tris.reserve(keep_tris);
+            for (const auto& t : mesh.tris) {
+                if (comp_cnt[find_r(t[0])] < min_keep) continue;
+                std::array<uint32_t, 3> nt{};
+                for (int k = 0; k < 3; ++k) {
+                    if (vmap[t[k]] == UINT32_MAX) {
+                        vmap[t[k]] = static_cast<uint32_t>(clean.verts.size());
+                        clean.verts.push_back(mesh.verts[t[k]]);
+                    }
+                    nt[k] = vmap[t[k]];
+                }
+                clean.tris.push_back(nt);
+            }
+            mesh = std::move(clean);
+        }
     }
 
     st.total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_total0).count();

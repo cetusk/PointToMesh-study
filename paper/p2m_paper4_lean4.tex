@@ -327,9 +327,10 @@ Module & Theorems & Verified Properties \\
 \section{Remaining Open Frontiers and Conclusion}
 
 Three honest frontiers remain beyond our current kernel:
-(1)~\texttt{HomotopyPeel-3D} currently tests $(26,6)$-connectivity simple
-points~\cite{bertrand} whereas Kuhn-6 induces a $14$-connected Freudenthal complex (aligning
-the digital link condition to $14$-connectivity is clean future work);
+(1)~Phase~47 upgraded \texttt{HomotopyPeel-3D} in C++20 from $(26,6)$-connectivity
+to the exact $24$-triangle Freudenthal $14$-connected simplicial link check
+($\chi(\mathrm{Lk}(v)\cap X)=1$~\cite{bertrand}); mechanising that $2^{14}$-state
+Kuhn-6 link theorem in Lean~4 is clean future work;
 (2)~proving full C++20-to-Lean semantic equivalence would require extracting an
 executable Lean checker or formally verified C compiler; and
 (3)~continuous PDE convergence to an unknown ground-truth surface remains

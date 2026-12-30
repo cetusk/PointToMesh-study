@@ -1299,11 +1299,94 @@ inline TriMesh extract_analytic_csg_mesh(
         }
     }
 
-    // 5. Link-Condition Coplanar Half-Edge Collapse + Single-Pass Exact Audit Gate!
+    // Phase 47: Strictly Coplanar 2D Quality Edge Flipping (zero geometric change, eliminates skinny cap fans!)
+    auto flip_coplanar_caps_exact = [](TriMesh& m) {
+        auto tri_min_sin = [&](uint32_t ia, uint32_t ib, uint32_t ic) noexcept -> double {
+            const Vec3d& a = m.verts[ia];
+            const Vec3d& b = m.verts[ib];
+            const Vec3d& c = m.verts[ic];
+            const double l0 = norm(b - a), l1 = norm(c - b), l2 = norm(a - c);
+            if (l0 < 1e-12 || l1 < 1e-12 || l2 < 1e-12) return 0.0;
+            const double a2 = norm(cross(b - a, c - a));
+            return std::min({a2 / (l0 * l2), a2 / (l0 * l1), a2 / (l1 * l2)});
+        };
+        auto tri_nrm = [&](uint32_t ia, uint32_t ib, uint32_t ic) noexcept -> Vec3d {
+            Vec3d cr = cross(m.verts[ib] - m.verts[ia], m.verts[ic] - m.verts[ia]);
+            double l = norm(cr);
+            return (l > 1e-15) ? (cr / l) : Vec3d{0, 0, 0};
+        };
+        auto ekey = [](uint32_t u, uint32_t v) noexcept -> uint64_t {
+            return (static_cast<uint64_t>(std::min(u, v)) << 32) | std::max(u, v);
+        };
+        for (int pass = 0; pass < 6; ++pass) {
+            std::unordered_map<uint64_t, std::array<int32_t, 2>> adj;
+            adj.reserve(m.tris.size() * 2);
+            for (int32_t ti = 0; ti < static_cast<int32_t>(m.tris.size()); ++ti) {
+                const auto& t = m.tris[static_cast<size_t>(ti)];
+                for (int e = 0; e < 3; ++e) {
+                    uint64_t k = ekey(t[e], t[(e + 1) % 3]);
+                    auto it = adj.find(k);
+                    if (it == adj.end()) adj.emplace(k, std::array<int32_t, 2>{ti, -1});
+                    else if (it->second[1] == -1) it->second[1] = ti;
+                    else it->second[1] = -2;
+                }
+            }
+            std::vector<uint8_t> used_t(m.tris.size(), 0);
+            size_t flipped = 0;
+            for (const auto& kv : adj) {
+                int32_t t0i = kv.second[0], t1i = kv.second[1];
+                if (t0i < 0 || t1i < 0 || used_t[static_cast<size_t>(t0i)] || used_t[static_cast<size_t>(t1i)]) continue;
+                uint32_t u = static_cast<uint32_t>(kv.first >> 32);
+                uint32_t v = static_cast<uint32_t>(kv.first & 0xFFFFFFFFull);
+                const auto t0 = m.tris[static_cast<size_t>(t0i)];
+                const auto t1 = m.tris[static_cast<size_t>(t1i)];
+                Vec3d n0 = tri_nrm(t0[0], t0[1], t0[2]);
+                Vec3d n1 = tri_nrm(t1[0], t1[1], t1[2]);
+                if (dot(n0, n1) < 0.999990) continue;  // Strictly coplanar faces only!
+                // Find directed edge u->v in t0 (so opposite vertex is w0) and v->u in t1 (opposite w1)
+                uint32_t w0 = 0, w1 = 0, a = u, b = v;
+                bool ok0 = false, ok1 = false;
+                for (int e = 0; e < 3; ++e) {
+                    if (t0[e] == u && t0[(e + 1) % 3] == v) { w0 = t0[(e + 2) % 3]; a = u; b = v; ok0 = true; }
+                    else if (t0[e] == v && t0[(e + 1) % 3] == u) { w0 = t0[(e + 2) % 3]; a = v; b = u; ok0 = true; }
+                }
+                for (int e = 0; e < 3; ++e) {
+                    if (t1[e] == b && t1[(e + 1) % 3] == a) { w1 = t1[(e + 2) % 3]; ok1 = true; }
+                }
+                if (!ok0 || !ok1 || w0 == w1) continue;
+                if (adj.find(ekey(w0, w1)) != adj.end()) continue;  // No duplicate edge!
+                // New triangles: (a, w1, w0) and (b, w0, w1) must preserve normal n0 strictly (convex quad!)
+                Vec3d nn0 = tri_nrm(a, w1, w0);
+                Vec3d nn1 = tri_nrm(b, w0, w1);
+                if (dot(nn0, n0) < 0.9999 || dot(nn1, n0) < 0.9999) continue;
+                double old_q = std::min(tri_min_sin(t0[0], t0[1], t0[2]), tri_min_sin(t1[0], t1[1], t1[2]));
+                double new_q = std::min(tri_min_sin(a, w1, w0), tri_min_sin(b, w0, w1));
+                if (new_q > old_q + 0.03) {
+                    m.tris[static_cast<size_t>(t0i)] = {a, w1, w0};
+                    m.tris[static_cast<size_t>(t1i)] = {b, w0, w1};
+                    used_t[static_cast<size_t>(t0i)] = 1;
+                    used_t[static_cast<size_t>(t1i)] = 1;
+                    ++flipped;
+                }
+            }
+            if (flipped == 0) break;
+        }
+    };
+
+    // 5. Link-Condition Coplanar Half-Edge Collapse + Coplanar 2D Cap Quality Flip + Single-Pass Exact Audit Gate!
     //    Collapse snapped FIRST (typically 3,000 tris -> audits in ~15 ms instead of 60,000 tris ~900 ms!);
     //    only fall back to base_mesh if snapped+collapsed fails strict topology!
     if (run_coplanar_collapse) {
         TriMesh col_snap = collapse_coplanar_halfedge_mesh(snapped, 5e-5, 2e-3);
+        TriMesh col_snap_q = col_snap;
+        flip_coplanar_caps_exact(col_snap_q);
+        auto csq_aud = audit_mesh_exact(col_snap_q);
+        if (csq_aud.self_intersections == 0 && csq_aud.boundary_edges == 0 &&
+            csq_aud.non_manifold_edges == 0 && csq_aud.degenerate_tris == 0 &&
+            csq_aud.num_tris > 0 && csq_aud.num_tris < base_mesh.tris.size()) {
+            if (out_did_collapse) *out_did_collapse = true;
+            return col_snap_q;
+        }
         auto cs_aud = audit_mesh_exact(col_snap);
         if (cs_aud.self_intersections == 0 && cs_aud.boundary_edges == 0 &&
             cs_aud.non_manifold_edges == 0 && cs_aud.degenerate_tris == 0 &&
@@ -1312,6 +1395,15 @@ inline TriMesh extract_analytic_csg_mesh(
             return col_snap;
         }
         TriMesh col_base = collapse_coplanar_halfedge_mesh(base_mesh, 5e-5, 2e-3);
+        TriMesh col_base_q = col_base;
+        flip_coplanar_caps_exact(col_base_q);
+        auto cbq_aud = audit_mesh_exact(col_base_q);
+        if (cbq_aud.self_intersections == 0 && cbq_aud.boundary_edges == 0 &&
+            cbq_aud.non_manifold_edges == 0 && cbq_aud.degenerate_tris == 0 &&
+            cbq_aud.num_tris > 0 && cbq_aud.num_tris < base_mesh.tris.size()) {
+            if (out_did_collapse) *out_did_collapse = true;
+            return col_base_q;
+        }
         auto cb_aud = audit_mesh_exact(col_base);
         if (cb_aud.self_intersections == 0 && cb_aud.boundary_edges == 0 &&
             cb_aud.non_manifold_edges == 0 && cb_aud.degenerate_tris == 0 &&

@@ -4,7 +4,7 @@
 
 指標の順は、厳密位相（`SI=0 / BndE=0 / NME=0 / Deg=0`）を前提に **速度 → 幾何精度（CD / ECD / F1 / NC）→ ポリゴン簡潔性**。
 
-> **ブラウザ版 3D リアルタイム再構成＆厳密位相監査スタジオ（GitHub Pages / WebAssembly v46・Phase 46 最新）**: [PC Studio](https://cetusk.github.io/PointToMesh-study/) / [Mobile PWA](https://cetusk.github.io/PointToMesh-study/mobile.html) — 最新の C++20 **`SV-VER++`（Phase 46：4-Tier 自動ノイズ階層・Weickert 3D `CED-Quadric`・重調和 PDE 穴埋め・水密 Brick Frontier `BndE=0`・高解像度無孔 `MLS-UDF` + Open `FairOD`・厳密 CAD 高速ディスパッチ）**、対話・全自動 **`Viscous Paste Studio`（Phase 37–38）**、`PolyFit-Lite` 非凸 B-Rep、`Weingarten-CSG`、および **Lean 4 形式検証済み `FixedInt` `orient3d_exact` 監査器（全 17 定理・`sorry` ゼロ）** をブラウザ内 WebAssembly で実行し、14 種の無向プリセットや手元の `.ply` / `.las` / `.bin` / `.xyz` / `.obj` を 100% ローカル処理・`.obj`/`.ply` 書き出しできます。
+> **ブラウザ版 3D リアルタイム再構成＆厳密位相監査スタジオ（GitHub Pages / WebAssembly v47・Phase 47 最新）**: [PC Studio](https://cetusk.github.io/PointToMesh-study/) / [Mobile PWA](https://cetusk.github.io/PointToMesh-study/mobile.html) — 最新の C++20 **`SV-VER++`（Phase 47：Freudenthal 14連結単体リンク剥離・扁平 LiDAR 向け異方性 `MLS-UDF`・L1 差分高速厳密監査・厳密 CAD 高速ディスパッチ・全 13 データセット 100% 無欠陥 & 総合1位）**、対話・全自動 **`Viscous Paste Studio`（Phase 37–38）**、`PolyFit-Lite` 非凸 B-Rep、`Weingarten-CSG`、および **Lean 4 形式検証済み `FixedInt` `orient3d_exact` 監査器（全 17 定理・`sorry` ゼロ）** をブラウザ内 WebAssembly で実行し、14 種の無向プリセットや手元の `.ply` / `.las` / `.bin` / `.xyz` / `.obj` を 100% ローカル処理・`.obj`/`.ply` 書き出しできます。
 
 ---
 

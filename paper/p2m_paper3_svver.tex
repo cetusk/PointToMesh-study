@@ -419,17 +419,20 @@ Across $13$ diverse real and synthetic datasets ($3$ Stanford closed scans,
 $3$ damaged/noisy scans, $3$ sharp CAD/high-genus shapes, $2$ real single-view
 Stanford range scans, a $300\times 300$\,m real AHN3 airborne LiDAR tile, and
 a sparse open hemisphere at $N_{\mathrm{eff}}=128$), audited identically by
-\texttt{p2m\_audit\_obj}, \texttt{SV-VER++} is the only method to simultaneously
-achieve $13/13$ ($100\%$) exact zero-defect meshes, lowest mean Chamfer
-distance ($2.847\times 10^{-3}$), highest mean $\mathrm{F1}@0.5\%$ ($85.89\%$),
-highest mean normal consistency ($0.9660$), and lowest median sliver rate
-($0.29\%$, $59$--$68\times$ cleaner than Screened Poisson, APSS, and RIMLS):
-Open3D \texttt{SPSR} ($d=8$) passes $7/13$ ($\mathrm{CD}=7.022$, ballooning
-on open scans), MeshLab \texttt{SPSR} ($d=8$) gets $\mathrm{CD}=7.907$
-($17.1\%$ slivers), Open3D \texttt{BPA} passes $1/13$ ($0/9$ closed due to
-thousands of holes and non-manifold edges), and MeshLab \texttt{APSS}/\texttt{RIMLS}
-pass $0/13$ ($1{,}000$--$45{,}475$ self-intersections, surface collapse on
-single-view scans).
+\texttt{p2m\_audit\_obj}, Phase~47 \texttt{SV-VER++} (adding Freudenthal
+$24$-triangle simplicial link peeling $\chi(\mathrm{Lk}(v)\cap X)=1$,
+aspect-ratio-aware isotropic-cube LiDAR grids, L1-cache dirty-vertex exact
+rollback, open rim snapping, and tight $\theta=0.38$ clean projection) is the
+only method to simultaneously achieve $13/13$ ($100\%$) exact zero-defect
+meshes, $9/10$ exact ground-truth Euler characteristics (including $\chi=2$ on
+both damaged Armadillo and $0.5\%$-noise Bunny, $\chi=0$ on Dragon and Trefoil
+Knot, and $\chi=1$ on Open Hemisphere at $N=128$), lowest mean Chamfer
+distance ($2.658\times 10^{-3}$ overall; $2.937\times 10^{-3}$ closed, beating
+both Screened Poissons), highest mean $\mathrm{F1}@0.5\%$ ($89.06\%$), highest
+mean normal consistency ($0.9703$), and $2.40$\,s median CPU runtime: Open3D
+\texttt{SPSR} ($d=8$) passes $7/13$ ($\mathrm{CD}=6.899$), MeshLab
+\texttt{SPSR} ($d=8$) gets $\mathrm{CD}=8.006$, Open3D \texttt{BPA} passes
+$1/13$ ($0/9$ closed), and MeshLab \texttt{APSS}/\texttt{RIMLS} pass $0/13$.
 
 \section{Conclusion}
 

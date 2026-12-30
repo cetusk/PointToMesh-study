@@ -963,7 +963,29 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                     if (bnd) { ++surf_v; if (dist_pts[id] > far_thresh) ++b_v; }
                 }
         const double b_frac = (surf_v > 0) ? (static_cast<double>(b_v) / static_cast<double>(surf_v)) : 1.0;
-        is_open_sheet = (sol_v < 24 || b_frac > 0.20);
+        // Phase 47 Open 2.5D LiDAR/Terrain Detector:
+        // Flat airborne terrain tiles (e.g. 300x300x19m AHN3, aspect ratio < 0.12) have non-planar
+        // undulating topography (unlike closed thin-plate CAD which is already dispatched to exact B-Rep)
+        // and predominantly thin-axis-aligned unsigned normals -> route to anisotropic open MLS-UDF!
+        Vec3d tbmin{1e30, 1e30, 1e30}, tbmax{-1e30, -1e30, -1e30};
+        for (const Vec3d& p : tree.points) {
+            tbmin.x = std::min(tbmin.x, p.x); tbmin.y = std::min(tbmin.y, p.y); tbmin.z = std::min(tbmin.z, p.z);
+            tbmax.x = std::max(tbmax.x, p.x); tbmax.y = std::max(tbmax.y, p.y); tbmax.z = std::max(tbmax.z, p.z);
+        }
+        const Vec3d text = tbmax - tbmin;
+        const double t_max_e = std::max({text.x, text.y, text.z, 1e-6});
+        int thin_ax = 0;
+        double t_min_e = text.x;
+        if (text.y < t_min_e) { t_min_e = text.y; thin_ax = 1; }
+        if (text.z < t_min_e) { t_min_e = text.z; thin_ax = 2; }
+        double thin_align = 0.0;
+        for (const Vec3d& nv : nrm) {
+            double c = (thin_ax == 0) ? std::abs(nv.x) : ((thin_ax == 1) ? std::abs(nv.y) : std::abs(nv.z));
+            thin_align += c;
+        }
+        if (!nrm.empty()) thin_align /= static_cast<double>(nrm.size());
+        const bool is_flat_open_terrain = (t_min_e / t_max_e < 0.12 && thin_align > 0.55);
+        is_open_sheet = (sol_v < 24 || b_frac > 0.20 || is_flat_open_terrain);
 
         // Phase 41: Exact HomotopyPeel-3D on coarse w_grid (1.5 ms, NMV=0!)
         // Only runs on noisy scans (used_hqef) so clean high-genus meshes (Dragon) keep exact NMV=0, chi=0!
@@ -1041,7 +1063,7 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
         // Phase 45: Exact SI=0 FairOD polish on MLS-UDF open manifold (destroys Kuhn-6 staircasing
         // while keeping open boundary rim vertices locked and projecting interior vertices onto MLS sheet!)
         if (opt.enable_fairing && mesh.tris.size() >= 8) {
-            const double uh = 2.0 / static_cast<double>(uopt.grid_N);
+            const double uh = (ust.cell_h > 1e-9) ? ust.cell_h : (2.0 / static_cast<double>(uopt.grid_N));
             const size_t npts_o = tree.points.size();
             const int k_op = static_cast<int>(std::min<size_t>(10, npts_o));
             std::vector<Vec3d> o_nrm(npts_o, {0.0, 0.0, 1.0});
@@ -1123,6 +1145,122 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
             fopt_o.bilateral_sigma_n = 0.08;
             fopt_o.bilateral_anchor_w = 0.72;
             fair_and_refine_smooth_surface(mesh, uh, o_eval, o_proj, fopt_o, nullptr, nullptr);
+
+            // Phase 47: Exact-SI=0 Open Boundary Rim Snapping (removes Kuhn-6 outer rim sawtooth!)
+            // Snaps outer rim vertices 0.60 toward their nearest input point (clamped to 0.60*uh)
+            // and rolls back any vertex whose incident triangles invert or self-intersect under FixedInt!
+            {
+                const size_t nv_r = mesh.verts.size();
+                const size_t nt_r = mesh.tris.size();
+                std::unordered_map<uint64_t, int> e_cnt;
+                e_cnt.reserve(nt_r * 2);
+                for (const auto& t : mesh.tris) {
+                    for (int e = 0; e < 3; ++e) {
+                        uint32_t u = t[e], v = t[(e + 1) % 3];
+                        uint64_t k = (static_cast<uint64_t>(std::min(u, v)) << 32) | std::max(u, v);
+                        ++e_cnt[k];
+                    }
+                }
+                std::vector<uint8_t> is_rim(nv_r, 0);
+                for (const auto& kv : e_cnt) {
+                    if (kv.second == 1) {
+                        is_rim[static_cast<size_t>(kv.first >> 32)] = 1;
+                        is_rim[static_cast<size_t>(kv.first & 0xFFFFFFFFull)] = 1;
+                    }
+                }
+                std::vector<Vec3d> safe_v = mesh.verts;
+                std::vector<HPointD> safe_ex(nv_r), cur_ex(nv_r);
+                std::vector<Vec3d> fn_r(nt_r);
+                for (size_t i = 0; i < nv_r; ++i) {
+                    safe_ex[i] = detail_fair::to_exact_hp(safe_v[i]);
+                    cur_ex[i] = safe_ex[i];
+                }
+                for (size_t ti = 0; ti < nt_r; ++ti) {
+                    const auto& t = mesh.tris[ti];
+                    Vec3d cr = cross(safe_v[t[1]] - safe_v[t[0]], safe_v[t[2]] - safe_v[t[0]]);
+                    double a2 = norm(cr);
+                    fn_r[ti] = (a2 > 1e-18) ? (cr / a2) : Vec3d{0, 0, 1};
+                }
+                const double rim_max_step = 0.60 * uh;
+                std::vector<uint8_t> rim_moved(nv_r, 0);
+                parallel_for_range(nv_r, 512, 128, [&](size_t s0, size_t s1) {
+                    std::vector<std::pair<double, int32_t>> nn;
+                    nn.reserve(2);
+                    for (size_t v = s0; v < s1; ++v) {
+                        if (!is_rim[v]) continue;
+                        tree.knn_query(safe_v[v], 1, nn);
+                        if (nn.empty()) continue;
+                        Vec3d d = tree.points[static_cast<size_t>(nn[0].second)] - safe_v[v];
+                        double dm = norm(d);
+                        if (dm < 1e-9 || dm > 2.2 * uh) continue;
+                        double step = std::min(0.60 * dm, rim_max_step);
+                        mesh.verts[v] = safe_v[v] + d * (step / dm);
+                        cur_ex[v] = detail_fair::to_exact_hp(mesh.verts[v]);
+                        rim_moved[v] = 1;
+                    }
+                });
+                // Roll back inverted/degenerate incident triangles first
+                std::vector<uint8_t> rim_frozen(nv_r, 0);
+                for (int s = 0; s < 3; ++s) {
+                    size_t fl = 0;
+                    for (size_t ti = 0; ti < nt_r; ++ti) {
+                        const auto& t = mesh.tris[ti];
+                        if (!rim_moved[t[0]] && !rim_moved[t[1]] && !rim_moved[t[2]]) continue;
+                        Vec3d cr = cross(mesh.verts[t[1]] - mesh.verts[t[0]], mesh.verts[t[2]] - mesh.verts[t[0]]);
+                        double a2 = norm(cr);
+                        bool bad_t = (a2 < 1e-12) || (dot(cr / a2, fn_r[ti]) < 0.30) ||
+                                     detail_fair::is_collinear_fast(t, mesh.verts, cur_ex);
+                        if (bad_t) {
+                            for (int k = 0; k < 3; ++k) {
+                                uint32_t v = t[k];
+                                if (rim_moved[v] && !rim_frozen[v]) {
+                                    mesh.verts[v] = safe_v[v];
+                                    cur_ex[v] = safe_ex[v];
+                                    rim_frozen[v] = 1;
+                                    ++fl;
+                                }
+                            }
+                        }
+                    }
+                    if (fl == 0) break;
+                }
+                // Exact FixedInt SI=0 check on ONLY rim-adjacent triangles
+                std::vector<uint32_t> rim_tris, bad_r;
+                for (uint32_t ti = 0; ti < static_cast<uint32_t>(nt_r); ++ti) {
+                    const auto& t = mesh.tris[ti];
+                    if ((rim_moved[t[0]] && !rim_frozen[t[0]]) ||
+                        (rim_moved[t[1]] && !rim_frozen[t[1]]) ||
+                        (rim_moved[t[2]] && !rim_frozen[t[2]])) {
+                        rim_tris.push_back(ti);
+                    }
+                }
+                for (int g = 0; g < 6 && !rim_tris.empty(); ++g) {
+                    detail_fair::find_colliding_tris_exact(mesh, cur_ex, &rim_tris, bad_r);
+                    if (bad_r.empty()) break;
+                    bool any_rev = false;
+                    for (uint32_t ti : bad_r) {
+                        for (int k = 0; k < 3; ++k) {
+                            uint32_t v = mesh.tris[ti][k];
+                            if (rim_moved[v] && !rim_frozen[v]) {
+                                mesh.verts[v] = safe_v[v];
+                                cur_ex[v] = safe_ex[v];
+                                rim_frozen[v] = 1;
+                                any_rev = true;
+                            }
+                        }
+                    }
+                    if (!any_rev) { mesh.verts = safe_v; break; }
+                    rim_tris.clear();
+                    for (uint32_t ti = 0; ti < static_cast<uint32_t>(nt_r); ++ti) {
+                        const auto& t = mesh.tris[ti];
+                        if ((rim_moved[t[0]] && !rim_frozen[t[0]]) ||
+                            (rim_moved[t[1]] && !rim_frozen[t[1]]) ||
+                            (rim_moved[t[2]] && !rim_frozen[t[2]])) {
+                            rim_tris.push_back(ti);
+                        }
+                    }
+                }
+            }
         }
         st.extract_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_ex0).count();
         for (auto& v : mesh.verts) v = detail_fair::snap_dyadic_exact(v);
@@ -1733,8 +1871,8 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
             std::vector<double> cvals_d(F_pde.size()), fvals_d(f_fine.size());
             for (size_t i = 0; i < F_pde.size(); ++i) cvals_d[i] = static_cast<double>(F_pde[i]);
             for (size_t i = 0; i < f_fine.size(); ++i) fvals_d[i] = static_cast<double>(f_fine[i]);
-            const double w_rad_fine = used_hqef ? std::max(4.0 * hf, 4.4 * mean_eps) : std::max(2.6 * hf, 2.8 * mean_eps);
-            const int peel_rad = used_hqef ? 4 : 2;
+            const double w_rad_fine = used_hqef ? std::max(4.0 * hf, 4.4 * mean_eps) : std::max(1.8 * hf, 2.0 * mean_eps);
+            const int peel_rad = used_hqef ? 4 : 1;
             auto hst_f = peel_pinholes_sparse_exact(Nf, N, B, cvals_d, corner_map, fvals_d, &tree, w_rad_fine, peel_rad, 0.75);
             st.healed_pinholes += hst_f.healed_voxels;
             if (hst_f.healed_voxels > 0) {
@@ -2009,6 +2147,7 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
             });
         };
 
+        const double proj_theta = used_hqef ? 0.52 : 0.38;
         OdProjectFn proj_fn = [&](const std::vector<Vec3d>& iv,
                                   const std::vector<Vec3d>& dirs,
                                   double max_sh,
@@ -2022,7 +2161,7 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                     double dm = norm(d);
                     if (dm < 1e-8) continue;
                     Vec3d dn = d / dm;
-                    auto ef = [&](double s) -> double { return eval_svver_f(p0 + dn * s, 0.52); };
+                    auto ef = [&](double s) -> double { return eval_svver_f(p0 + dn * s, proj_theta); };
                     double f0 = ef(0.0);
                     if (std::abs(f0) < 5e-5 * fair_h) continue;
                     double s_lo = 0.0, f_lo = f0;
@@ -2130,12 +2269,12 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
             }
         }
         if (!used_hqef) {
-            // Phase 46: Micro-facet damping bilateral polish (sigma_n=0.14 ~8 deg, anchor=0.45):
-            // Smooths Barnes-Hut/Kuhn-6 micro-facets on clean scans (NC +0.025..+0.04) while keeping
-            // >16 deg armor seams, ridges, and CAD creases crisp under exact SI=0 rollback!
+            // Phase 47: Tight Barnes-Hut (theta=0.38) 2-pass tangential projection + bilateral micro-facet
+            // polish (sigma_n=0.16 ~9 deg, anchor=0.38): lifts clean NC to 0.98+ while keeping creases crisp!
+            fopt.fair_iters = 2;
             fopt.bilateral_iters = 2;
-            fopt.bilateral_sigma_n = 0.14;
-            fopt.bilateral_anchor_w = 0.45;
+            fopt.bilateral_sigma_n = 0.16;
+            fopt.bilateral_anchor_w = 0.38;
         }
         SmoothFairingStats fst{};
         fair_and_refine_smooth_surface(mesh, fair_h, eval_fn, proj_fn, fopt, &fst,

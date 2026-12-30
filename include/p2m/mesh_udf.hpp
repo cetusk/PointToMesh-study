@@ -41,6 +41,7 @@ struct MeshUdfStats {
     double tree_ms = 0.0;
     double field_ms = 0.0;
     double extract_ms = 0.0;
+    double cell_h = 0.0;
     size_t evaluated_corners = 0;
     size_t active_cells = 0;
     size_t crossing_edges = 0;
@@ -130,28 +131,55 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
     }
 
     const int N = std::clamp(opt.grid_N, 16, 256);
-    const int N1 = N + 1;
-    const double h = 2.0 / static_cast<double>(N);
-    const size_t total_corners = static_cast<size_t>(N1) * static_cast<size_t>(N1) * static_cast<size_t>(N1);
 
-    auto gidx = [N1](int ix, int iy, int iz) noexcept -> size_t {
-        return (static_cast<size_t>(iz) * static_cast<size_t>(N1) + static_cast<size_t>(iy)) * static_cast<size_t>(N1) +
-               static_cast<size_t>(ix);
-    };
-    auto gpos = [h](int ix, int iy, int iz) noexcept -> Vec3d {
-        return {-1.0 + static_cast<double>(ix) * h,
-                -1.0 + static_cast<double>(iy) * h,
-                -1.0 + static_cast<double>(iz) * h};
-    };
-
-    // 1. Build MortonTreecode & estimate local unoriented PCA tangent normals + median point spacing
-    //    Phase 45 MLS-UDF: Evaluating unsigned distance to the locally-aligned Gaussian MLS tangent plane
+    // 1. Build MortonTreecode & estimate local unoriented PCA tangent normals + median/p95 point spacing
+    //    Phase 45-47 MLS-UDF: Evaluating unsigned distance to the locally-aligned Gaussian MLS tangent plane
     //    eliminates 1-NN Voronoi-gap Swiss-cheese holes whenever grid spacing h <= inter-point spacing,
     //    while staying 100% local so non-orientable surfaces (Mobius strip) and open rims work cleanly!
     auto t0 = std::chrono::steady_clock::now();
     MortonTreecode tree;
     tree.build(norm_pts, 16, 12);
     const size_t npts = tree.points.size();
+    Vec3d bmin{1e30, 1e30, 1e30}, bmax{-1e30, -1e30, -1e30};
+    for (const Vec3d& p : norm_pts) {
+        bmin.x = std::min(bmin.x, p.x); bmin.y = std::min(bmin.y, p.y); bmin.z = std::min(bmin.z, p.z);
+        bmax.x = std::max(bmax.x, p.x); bmax.y = std::max(bmax.y, p.y); bmax.z = std::max(bmax.z, p.z);
+    }
+    const Vec3d ext = bmax - bmin;
+    const double max_ext = std::max({ext.x, ext.y, ext.z, 1e-4});
+    const double min_ext = std::min({ext.x, ext.y, ext.z});
+    const bool is_flat_terrain = (min_ext / max_ext < 0.28 && N >= 64);
+
+    // Phase 47 Aspect-Ratio-Aware Tight Isotropic-Cube Grid:
+    // On flat 2.5D LiDAR/terrain (e.g. 300x300x19m AHN3), boost horizontal resolution up to 224 while
+    // keeping Z tightly bounded around the terrain slab -> 2.2x sharper horizontal detail with FEWER corners,
+    // while every cell remains an EXACT isotropic cube of side h (100% Kuhn-6 theorem compatible)!
+    int Nx = N, Ny = N, Nz = N;
+    double h = 2.0 / static_cast<double>(N);
+    Vec3d gorig{-1.0, -1.0, -1.0};
+    if (is_flat_terrain) {
+        const int N_flat = std::clamp(static_cast<int>(std::lround(static_cast<double>(N) * 1.75)), N, 224);
+        h = (max_ext * 1.06) / static_cast<double>(N_flat);
+        const double pad_w = 3.0 * h;
+        gorig = bmin - Vec3d{pad_w, pad_w, pad_w};
+        Nx = std::clamp(static_cast<int>(std::ceil((ext.x + 2.0 * pad_w) / h)), 8, 256);
+        Ny = std::clamp(static_cast<int>(std::ceil((ext.y + 2.0 * pad_w) / h)), 8, 256);
+        Nz = std::clamp(static_cast<int>(std::ceil((ext.z + 2.0 * pad_w) / h)), 8, 256);
+    }
+    const int Nx1 = Nx + 1, Ny1 = Ny + 1, Nz1 = Nz + 1;
+    st.cell_h = h;
+    const size_t nxy1 = static_cast<size_t>(Nx1) * static_cast<size_t>(Ny1);
+    const size_t total_corners = nxy1 * static_cast<size_t>(Nz1);
+
+    auto gidx = [Nx1, nxy1](int ix, int iy, int iz) noexcept -> size_t {
+        return static_cast<size_t>(iz) * nxy1 + static_cast<size_t>(iy) * static_cast<size_t>(Nx1) +
+               static_cast<size_t>(ix);
+    };
+    auto gpos = [gorig, h](int ix, int iy, int iz) noexcept -> Vec3d {
+        return {gorig.x + static_cast<double>(ix) * h,
+                gorig.y + static_cast<double>(iy) * h,
+                gorig.z + static_cast<double>(iz) * h};
+    };
     std::vector<Vec3d> pt_nrm(npts, {0.0, 0.0, 1.0});
     std::vector<double> nn1_dists(npts, 0.0);
     const int k_pca = static_cast<int>(std::min<size_t>(12, npts));
@@ -198,12 +226,12 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
     const int auto_pad = static_cast<int>(std::ceil(1.25 * gap_r / h));
     const int pad = std::clamp(std::max(opt.narrow_band_pad, auto_pad), 2, 6);
     for (const Vec3d& p : norm_pts) {
-        const int cx = std::clamp(static_cast<int>(std::floor((p.x + 1.0) / h)), 0, N);
-        const int cy = std::clamp(static_cast<int>(std::floor((p.y + 1.0) / h)), 0, N);
-        const int cz = std::clamp(static_cast<int>(std::floor((p.z + 1.0) / h)), 0, N);
-        const int x0 = std::max(0, cx - pad), x1 = std::min(N, cx + pad + 1);
-        const int y0 = std::max(0, cy - pad), y1 = std::min(N, cy + pad + 1);
-        const int z0 = std::max(0, cz - pad), z1 = std::min(N, cz + pad + 1);
+        const int cx = std::clamp(static_cast<int>(std::floor((p.x - gorig.x) / h)), 0, Nx);
+        const int cy = std::clamp(static_cast<int>(std::floor((p.y - gorig.y) / h)), 0, Ny);
+        const int cz = std::clamp(static_cast<int>(std::floor((p.z - gorig.z) / h)), 0, Nz);
+        const int x0 = std::max(0, cx - pad), x1 = std::min(Nx, cx + pad + 1);
+        const int y0 = std::max(0, cy - pad), y1 = std::min(Ny, cy + pad + 1);
+        const int z0 = std::max(0, cz - pad), z1 = std::min(Nz, cz + pad + 1);
         for (int iz = z0; iz <= z1; ++iz) {
             for (int iy = y0; iy <= y1; ++iy) {
                 const size_t base = gidx(0, iy, iz);
@@ -224,7 +252,6 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
     std::vector<double> U(total_corners, 1e9);
     std::vector<double> D_pt(total_corners, 1e9);
     std::vector<Vec3d> G(total_corners, {0.0, 0.0, 0.0});
-    const size_t n1_sq = static_cast<size_t>(N1) * static_cast<size_t>(N1);
     const int k_mls = static_cast<int>(std::min<size_t>(10, npts));
 
     parallel_for_range(eval_list.size(), 1024, 256, [&](size_t start, size_t end) {
@@ -232,10 +259,10 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
         nn.reserve(static_cast<size_t>(k_mls) + 2);
         for (size_t k = start; k < end; ++k) {
             const size_t cid = static_cast<size_t>(eval_list[k]);
-            const int iz = static_cast<int>(cid / n1_sq);
-            const size_t rem = cid - static_cast<size_t>(iz) * n1_sq;
-            const int iy = static_cast<int>(rem / static_cast<size_t>(N1));
-            const int ix = static_cast<int>(rem - static_cast<size_t>(iy) * static_cast<size_t>(N1));
+            const int iz = static_cast<int>(cid / nxy1);
+            const size_t rem = cid - static_cast<size_t>(iz) * nxy1;
+            const int iy = static_cast<int>(rem / static_cast<size_t>(Nx1));
+            const int ix = static_cast<int>(rem - static_cast<size_t>(iy) * static_cast<size_t>(Nx1));
             const Vec3d q = gpos(ix, iy, iz);
             tree.knn_query(q, k_mls, nn);
             if (nn.empty()) continue;
@@ -312,9 +339,9 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
     std::vector<CellCoord> active_cells;
     active_cells.reserve(eval_list.size() / 2 + 256);
 
-    for (int iz = 0; iz < N; ++iz) {
-        for (int iy = 0; iy < N; ++iy) {
-            for (int ix = 0; ix < N; ++ix) {
+    for (int iz = 0; iz < Nz; ++iz) {
+        for (int iy = 0; iy < Ny; ++iy) {
+            for (int ix = 0; ix < Nx; ++ix) {
                 bool all_marked = true;
                 double umin = 1e9, dmin = 1e9;
                 for (int c = 0; c < 8; ++c) {

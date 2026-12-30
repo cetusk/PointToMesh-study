@@ -315,7 +315,7 @@ inline void find_colliding_tris_exact(const TriMesh& mesh,
     double pad = 0.02 * span;
     bmin = bmin - Vec3d{pad, pad, pad};
     bmax = bmax + Vec3d{pad, pad, pad};
-    const int SG = (nt > 200000) ? 128 : ((nt > 40000) ? 80 : 48);
+    const int SG = (nt > 120000) ? 96 : ((nt > 30000) ? 64 : 40);
     const double invx = static_cast<double>(SG) / std::max(bmax.x - bmin.x, 1e-9);
     const double invy = static_cast<double>(SG) / std::max(bmax.y - bmin.y, 1e-9);
     const double invz = static_cast<double>(SG) / std::max(bmax.z - bmin.z, 1e-9);
@@ -324,25 +324,33 @@ inline void find_colliding_tris_exact(const TriMesh& mesh,
     auto gz = [&](double c) noexcept -> int { return std::clamp(static_cast<int>((c - bmin.z) * invz), 0, SG - 1); };
 
     std::vector<std::array<double, 6>> tbb(nt);
-    std::vector<uint32_t> cell_cnt(static_cast<size_t>(SG) * SG * SG, 0);
+    std::vector<std::array<uint16_t, 6>> tcell(nt);
+    parallel_for_range(nt, 8192, 512, [&](size_t s0, size_t s1) {
+        for (size_t ti = s0; ti < s1; ++ti) {
+            const auto& t = mesh.tris[ti];
+            const Vec3d& a = mesh.verts[t[0]];
+            const Vec3d& b = mesh.verts[t[1]];
+            const Vec3d& c = mesh.verts[t[2]];
+            auto bb = std::array<double, 6>{
+                std::min({a.x, b.x, c.x}), std::min({a.y, b.y, c.y}), std::min({a.z, b.z, c.z}),
+                std::max({a.x, b.x, c.x}), std::max({a.y, b.y, c.y}), std::max({a.z, b.z, c.z})
+            };
+            tbb[ti] = bb;
+            tcell[ti] = {
+                static_cast<uint16_t>(gx(bb[0])), static_cast<uint16_t>(gx(bb[3])),
+                static_cast<uint16_t>(gy(bb[1])), static_cast<uint16_t>(gy(bb[4])),
+                static_cast<uint16_t>(gz(bb[2])), static_cast<uint16_t>(gz(bb[5]))
+            };
+        }
+    });
 
+    std::vector<uint32_t> cell_cnt(static_cast<size_t>(SG) * SG * SG, 0);
     for (size_t ti = 0; ti < nt; ++ti) {
-        const auto& t = mesh.tris[ti];
-        const Vec3d& a = mesh.verts[t[0]];
-        const Vec3d& b = mesh.verts[t[1]];
-        const Vec3d& c = mesh.verts[t[2]];
-        auto bb = std::array<double, 6>{
-            std::min({a.x, b.x, c.x}), std::min({a.y, b.y, c.y}), std::min({a.z, b.z, c.z}),
-            std::max({a.x, b.x, c.x}), std::max({a.y, b.y, c.y}), std::max({a.z, b.z, c.z})
-        };
-        tbb[ti] = bb;
-        int x0 = gx(bb[0]), x1 = gx(bb[3]);
-        int y0 = gy(bb[1]), y1 = gy(bb[4]);
-        int z0 = gz(bb[2]), z1 = gz(bb[5]);
-        for (int zz = z0; zz <= z1; ++zz)
-            for (int yy = y0; yy <= y1; ++yy) {
+        const auto& tc = tcell[ti];
+        for (int zz = tc[4]; zz <= tc[5]; ++zz)
+            for (int yy = tc[2]; yy <= tc[3]; ++yy) {
                 size_t row = (static_cast<size_t>(zz) * SG + yy) * SG;
-                for (int xx = x0; xx <= x1; ++xx) ++cell_cnt[row + xx];
+                for (int xx = tc[0]; xx <= tc[1]; ++xx) ++cell_cnt[row + xx];
             }
     }
 
@@ -351,14 +359,11 @@ inline void find_colliding_tris_exact(const TriMesh& mesh,
     std::vector<uint32_t> wpos = cell_off;
     std::vector<uint32_t> grid_tris(cell_off.back());
     for (uint32_t ti = 0; ti < static_cast<uint32_t>(nt); ++ti) {
-        const auto& bb = tbb[ti];
-        int x0 = gx(bb[0]), x1 = gx(bb[3]);
-        int y0 = gy(bb[1]), y1 = gy(bb[4]);
-        int z0 = gz(bb[2]), z1 = gz(bb[5]);
-        for (int zz = z0; zz <= z1; ++zz)
-            for (int yy = y0; yy <= y1; ++yy) {
+        const auto& tc = tcell[ti];
+        for (int zz = tc[4]; zz <= tc[5]; ++zz)
+            for (int yy = tc[2]; yy <= tc[3]; ++yy) {
                 size_t row = (static_cast<size_t>(zz) * SG + yy) * SG;
-                for (int xx = x0; xx <= x1; ++xx) grid_tris[wpos[row + xx]++] = ti;
+                for (int xx = tc[0]; xx <= tc[1]; ++xx) grid_tris[wpos[row + xx]++] = ti;
             }
     }
 
@@ -368,9 +373,10 @@ inline void find_colliding_tris_exact(const TriMesh& mesh,
     const bool check_all = (active_tris == nullptr);
     const size_t ncheck = check_all ? nt : active_tris->size();
 
+    // Phase 47: Zero-alloc L1-cache local candidate deduplication (replaces 872KB per-chunk `seen(nt)`!)
     parallel_for_range(ncheck, 2048, 256, [&](size_t s0, size_t s1) {
-        std::vector<uint32_t> seen(nt, 0);
-        uint32_t stamp = 1;
+        std::vector<uint32_t> cands;
+        cands.reserve(128);
         for (size_t ii = s0; ii < s1; ++ii) {
             uint32_t ti = check_all ? static_cast<uint32_t>(ii) : (*active_tris)[ii];
             const auto& t1 = mesh.tris[ti];
@@ -379,32 +385,54 @@ inline void find_colliding_tris_exact(const TriMesh& mesh,
                 continue;
             }
             const auto& bb1 = tbb[ti];
-            int x0 = gx(bb1[0]), x1 = gx(bb1[3]);
-            int y0 = gy(bb1[1]), y1 = gy(bb1[4]);
-            int z0 = gz(bb1[2]), z1 = gz(bb1[5]);
-            ++stamp;
-            if (stamp == 0) { std::fill(seen.begin(), seen.end(), 0); stamp = 1; }
-            for (int zz = z0; zz <= z1; ++zz) {
-                for (int yy = y0; yy <= y1; ++yy) {
-                    size_t row = (static_cast<size_t>(zz) * SG + yy) * SG;
-                    for (int xx = x0; xx <= x1; ++xx) {
-                        uint32_t s = cell_off[row + xx];
-                        uint32_t e = cell_off[row + xx + 1];
-                        for (uint32_t k = s; k < e; ++k) {
-                            uint32_t tj = grid_tris[k];
-                            if (check_all ? (tj <= ti) : (tj == ti)) continue;
-                            if (seen[tj] == stamp) continue;
-                            seen[tj] = stamp;
-                            const auto& bb2 = tbb[tj];
-                            if (bb1[3] < bb2[0] - 1e-12 || bb2[3] < bb1[0] - 1e-12 ||
-                                bb1[4] < bb2[1] - 1e-12 || bb2[4] < bb1[1] - 1e-12 ||
-                                bb1[5] < bb2[2] - 1e-12 || bb2[5] < bb1[2] - 1e-12) continue;
-                            if (fast_separated_exact_safe(t1, mesh.tris[tj], mesh.verts)) continue;
-                            if (detail::triangles_self_intersect_exact(t1, mesh.tris[tj], exact_v)) {
-                                is_bad[ti].store(1, std::memory_order_relaxed);
-                                is_bad[tj].store(1, std::memory_order_relaxed);
+            const auto& tc = tcell[ti];
+            const bool multi_cell = (tc[0] != tc[1] || tc[2] != tc[3] || tc[4] != tc[5]);
+            if (!multi_cell) {
+                size_t cell_id = (static_cast<size_t>(tc[4]) * SG + tc[2]) * SG + tc[0];
+                uint32_t s = cell_off[cell_id];
+                uint32_t e = cell_off[cell_id + 1];
+                for (uint32_t k = s; k < e; ++k) {
+                    uint32_t tj = grid_tris[k];
+                    if (check_all ? (tj <= ti) : (tj == ti)) continue;
+                    const auto& bb2 = tbb[tj];
+                    if (bb1[3] < bb2[0] - 1e-12 || bb2[3] < bb1[0] - 1e-12 ||
+                        bb1[4] < bb2[1] - 1e-12 || bb2[4] < bb1[1] - 1e-12 ||
+                        bb1[5] < bb2[2] - 1e-12 || bb2[5] < bb1[2] - 1e-12) continue;
+                    if (fast_separated_exact_safe(t1, mesh.tris[tj], mesh.verts)) continue;
+                    if (detail::triangles_self_intersect_exact(t1, mesh.tris[tj], exact_v)) {
+                        is_bad[ti].store(1, std::memory_order_relaxed);
+                        is_bad[tj].store(1, std::memory_order_relaxed);
+                    }
+                }
+            } else {
+                cands.clear();
+                for (int zz = tc[4]; zz <= tc[5]; ++zz) {
+                    for (int yy = tc[2]; yy <= tc[3]; ++yy) {
+                        size_t row = (static_cast<size_t>(zz) * SG + yy) * SG;
+                        for (int xx = tc[0]; xx <= tc[1]; ++xx) {
+                            uint32_t s = cell_off[row + xx];
+                            uint32_t e = cell_off[row + xx + 1];
+                            for (uint32_t k = s; k < e; ++k) {
+                                uint32_t tj = grid_tris[k];
+                                if (check_all ? (tj <= ti) : (tj == ti)) continue;
+                                const auto& bb2 = tbb[tj];
+                                if (bb1[3] < bb2[0] - 1e-12 || bb2[3] < bb1[0] - 1e-12 ||
+                                    bb1[4] < bb2[1] - 1e-12 || bb2[4] < bb1[1] - 1e-12 ||
+                                    bb1[5] < bb2[2] - 1e-12 || bb2[5] < bb1[2] - 1e-12) continue;
+                                cands.push_back(tj);
                             }
                         }
+                    }
+                }
+                if (cands.size() > 1) {
+                    std::sort(cands.begin(), cands.end());
+                    cands.erase(std::unique(cands.begin(), cands.end()), cands.end());
+                }
+                for (uint32_t tj : cands) {
+                    if (fast_separated_exact_safe(t1, mesh.tris[tj], mesh.verts)) continue;
+                    if (detail::triangles_self_intersect_exact(t1, mesh.tris[tj], exact_v)) {
+                        is_bad[ti].store(1, std::memory_order_relaxed);
+                        is_bad[tj].store(1, std::memory_order_relaxed);
                     }
                 }
             }
@@ -1421,19 +1449,27 @@ inline void bilateral_normal_fair_exact(TriMesh& mesh,
         mesh.verts.swap(v_next);
     }
 
-    // 3. Update exact coordinates + fast 1-ring orientation check + Monotone Exact FixedInt SI=0 Rollback!
+    // 3. Update exact coordinates + fast 1-ring orientation check + Dirty-Vertex Exact FixedInt SI=0 Rollback!
     std::vector<uint8_t> frozen(nv, 0);
-    #pragma omp parallel for schedule(static) if(nv > 8192)
-    for (int64_t ii = 0; ii < static_cast<int64_t>(nv); ++ii) {
-        size_t v = static_cast<size_t>(ii);
-        if (is_bnd[v]) {
-            mesh.verts[v] = safe_verts[v];
-            exact_v[v] = safe_exact[v];
-            frozen[v] = 1;
-        } else {
-            exact_v[v] = to_exact_hp(mesh.verts[v]);
+    std::vector<uint8_t> moved_v(nv, 0);
+    parallel_for_range(nv, 4096, 256, [&](size_t s0, size_t s1) {
+        for (size_t v = s0; v < s1; ++v) {
+            if (is_bnd[v]) {
+                mesh.verts[v] = safe_verts[v];
+                exact_v[v] = safe_exact[v];
+                frozen[v] = 1;
+            } else {
+                const Vec3d dv = mesh.verts[v] - safe_verts[v];
+                if (dv.x * dv.x + dv.y * dv.y + dv.z * dv.z > 1e-22) {
+                    moved_v[v] = 1;
+                    exact_v[v] = to_exact_hp(mesh.verts[v]);
+                } else {
+                    mesh.verts[v] = safe_verts[v];
+                    exact_v[v] = safe_exact[v];
+                }
+            }
         }
-    }
+    });
 
     for (int s = 0; s < 4; ++s) {
         size_t fl = 0;
@@ -1460,7 +1496,22 @@ inline void bilateral_normal_fair_exact(TriMesh& mesh,
     }
 
     std::vector<uint32_t> active, bad;
-    bool use_all = true;
+    active.reserve(nt);
+    for (uint32_t ti = 0; ti < static_cast<uint32_t>(nt); ++ti) {
+        const auto& t = mesh.tris[ti];
+        if ((moved_v[t[0]] && !frozen[t[0]]) ||
+            (moved_v[t[1]] && !frozen[t[1]]) ||
+            (moved_v[t[2]] && !frozen[t[2]])) {
+            active.push_back(ti);
+        }
+    }
+    if (active.empty()) {
+        for (size_t v = 0; v < nv; ++v) {
+            if (frozen[v] && !is_bnd[v]) ++out_rolled_back;
+        }
+        return;
+    }
+    bool use_all = (active.size() > (nt * 4) / 5);
     for (int guard = 0; guard < 12; ++guard) {
         find_colliding_tris_exact(mesh, exact_v, use_all ? nullptr : &active, bad);
         if (bad.empty()) break;

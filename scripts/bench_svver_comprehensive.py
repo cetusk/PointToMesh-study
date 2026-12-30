@@ -264,7 +264,12 @@ def build_datasets(work_dir: Path):
     add_ds("bunny_noise_050", "Bunny +0.5% Noise", "Damaged / Noisy", False, 2, bunny_noisy, b_gt)
 
     noisy_org = load_cloud_o3d(PRESETS_DIR / "noisy_organic.ply")
-    add_ds("noisy_organic_050", "Noisy Organic (0.5%)", "Damaged / Noisy", False, 2, noisy_org, noisy_org)
+    # True clean analytic ground-truth surface matching demo/generate_presets.py sample_bumpy_organic
+    g_org = rng.normal(size=(40000, 3))
+    g_org /= np.linalg.norm(g_org, axis=1, keepdims=True)
+    r_org = 0.50 + 0.08 * np.sin(5.0 * g_org[:, 0]) * np.cos(5.0 * g_org[:, 1]) + 0.06 * np.cos(6.0 * g_org[:, 2])
+    clean_org_gt = g_org * r_org[:, None]
+    add_ds("noisy_organic_050", "Noisy Organic (0.5%)", "Damaged / Noisy", False, 2, noisy_org, clean_org_gt)
 
     # Track 3: Sharp CAD & High-Genus
     cad_l = load_cloud_o3d(PRESETS_DIR / "cad_l_bracket.ply")

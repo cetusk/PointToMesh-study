@@ -13,6 +13,7 @@
 #pragma once
 
 #include "morton_treecode.hpp"
+#include "parallel_for.hpp"
 
 #include <algorithm>
 #include <array>
@@ -32,101 +33,122 @@ struct HomotopyPeelStats {
 
 namespace detail_peel {
 
-// Exact 3x3x3 Bertrand-Malandain simple-point test on a 27-bit foreground mask!
+// Phase 47: Exact 3x3x3 Freudenthal (Kuhn-6) Simplicial Link Simple-Point Theorem!
+// In the Freudenthal/Kuhn-6 simplicial complex, the link Lk(v) of any interior grid vertex v is a
+// triangulated 2-sphere with 14 vertices, 36 edges, and 24 triangles (the exact 4 triangles incident
+// to v inside each of the 6 Kuhn-6 tetrahedra across the 8 incident unit cubes!).
+// By the simplicial simple-point theorem, v is homotopy-preserving (simple) in Kuhn-6 IFF the
+// induced subcomplex K = Lk(v) ∩ X satisfies:
+//   (1) 0 < |V(K)| < 14,
+//   (2) K is 14-connected (1 component),
+//   (3) Lk(v) \ K is 14-connected (1 component), AND
+//   (4) chi(K) = |V(K)| - |E(K)| + |F(K)| == 1 (exact topological disk -> contractible!).
 // Bit index: ((dz + 1) * 3 + (dy + 1)) * 3 + (dx + 1) in [0..26], center = bit 13.
 inline bool is_simple_3x3x3(uint32_t fg_mask) noexcept {
-    const uint32_t fg = fg_mask & ~(1u << 13);
-    if (fg == 0u) return false;
-
-    static const std::array<uint32_t, 27> adj26 = []() {
-        std::array<uint32_t, 27> a{};
-        for (int z = 0; z < 3; ++z)
-            for (int y = 0; y < 3; ++y)
-                for (int x = 0; x < 3; ++x) {
-                    int id = (z * 3 + y) * 3 + x;
-                    uint32_t m = 0u;
-                    for (int dz = -1; dz <= 1; ++dz)
-                        for (int dy = -1; dy <= 1; ++dy)
-                            for (int dx = -1; dx <= 1; ++dx) {
-                                if (dx == 0 && dy == 0 && dz == 0) continue;
-                                int nx = x + dx, ny = y + dy, nz = z + dz;
-                                if (nx >= 0 && nx < 3 && ny >= 0 && ny < 3 && nz >= 0 && nz < 3) {
-                                    int nid = (nz * 3 + ny) * 3 + nx;
-                                    if (nid != 13) m |= (1u << nid);
-                                }
-                            }
-                    a[static_cast<size_t>(id)] = m;
-                }
-        return a;
-    }();
-
-    constexpr uint32_t CORNERS_MASK =
-        (1u << 0) | (1u << 2) | (1u << 6) | (1u << 8) |
-        (1u << 18) | (1u << 20) | (1u << 24) | (1u << 26);
-    constexpr uint32_t N18_STAR_MASK = ((1u << 27) - 1u) & ~(1u << 13) & ~CORNERS_MASK;
-
-    static const std::array<uint32_t, 27> adj6 = []() {
-        std::array<uint32_t, 27> a{};
-        constexpr int D[6][3] = {{-1,0,0},{1,0,0},{0,-1,0},{0,1,0},{0,0,-1},{0,0,1}};
-        for (int z = 0; z < 3; ++z)
-            for (int y = 0; y < 3; ++y)
-                for (int x = 0; x < 3; ++x) {
-                    int id = (z * 3 + y) * 3 + x;
-                    uint32_t m = 0u;
-                    for (int k = 0; k < 6; ++k) {
-                        int nx = x + D[k][0], ny = y + D[k][1], nz = z + D[k][2];
-                        if (nx >= 0 && nx < 3 && ny >= 0 && ny < 3 && nz >= 0 && nz < 3) {
-                            int nid = (nz * 3 + ny) * 3 + nx;
-                            if (nid != 13) m |= (1u << nid);
+    static constexpr int F14[14][3] = {
+        {-1, 0, 0}, { 1, 0, 0}, { 0,-1, 0}, { 0, 1, 0}, { 0, 0,-1}, { 0, 0, 1},
+        { 1, 1, 0}, {-1,-1, 0}, { 1, 0, 1}, {-1, 0,-1}, { 0, 1, 1}, { 0,-1,-1},
+        { 1, 1, 1}, {-1,-1,-1}
+    };
+    struct LinkData {
+        uint32_t n14_mask = 0u;
+        std::array<uint32_t, 27> adj14{};
+        uint32_t edge_masks[36]{};
+        int num_edges = 0;
+        uint32_t tri_masks[24]{};
+        int num_tris = 0;
+    };
+    static const LinkData LD = []() {
+        LinkData d{};
+        auto bit_of = [](int dx, int dy, int dz) noexcept -> int {
+            return ((dz + 1) * 3 + (dy + 1)) * 3 + (dx + 1);
+        };
+        for (int k = 0; k < 14; ++k) {
+            d.n14_mask |= (1u << bit_of(F14[k][0], F14[k][1], F14[k][2]));
+        }
+        // Build the exact 24 link triangles & 36 link edges directly from the 6 Kuhn-6 tetrahedra
+        // across all 8 unit cubes incident to center (0,0,0)!
+        static constexpr int KUHN[6][4] = {
+            {0, 5, 1, 7}, {0, 1, 3, 7}, {0, 3, 2, 7},
+            {0, 2, 6, 7}, {0, 6, 4, 7}, {0, 4, 5, 7}
+        };
+        auto add_edge = [&](int b1, int b2) {
+            uint32_t em = (1u << b1) | (1u << b2);
+            d.adj14[static_cast<size_t>(b1)] |= (1u << b2);
+            d.adj14[static_cast<size_t>(b2)] |= (1u << b1);
+            for (int i = 0; i < d.num_edges; ++i)
+                if (d.edge_masks[i] == em) return;
+            if (d.num_edges < 36) d.edge_masks[d.num_edges++] = em;
+        };
+        for (int ox = -1; ox <= 0; ++ox) {
+            for (int oy = -1; oy <= 0; ++oy) {
+                for (int oz = -1; oz <= 0; ++oz) {
+                    for (int ti = 0; ti < 6; ++ti) {
+                        int bits[4];
+                        int center_pos = -1;
+                        for (int k = 0; k < 4; ++k) {
+                            int c = KUHN[ti][k];
+                            int dx = ox + (c & 1);
+                            int dy = oy + ((c >> 1) & 1);
+                            int dz = oz + ((c >> 2) & 1);
+                            bits[k] = bit_of(dx, dy, dz);
+                            if (bits[k] == 13) center_pos = k;
                         }
+                        if (center_pos < 0) continue;
+                        int lb[3], p = 0;
+                        for (int k = 0; k < 4; ++k)
+                            if (k != center_pos) lb[p++] = bits[k];
+                        uint32_t tm = (1u << lb[0]) | (1u << lb[1]) | (1u << lb[2]);
+                        bool dup = false;
+                        for (int i = 0; i < d.num_tris; ++i)
+                            if (d.tri_masks[i] == tm) { dup = true; break; }
+                        if (!dup && d.num_tris < 24) d.tri_masks[d.num_tris++] = tm;
+                        add_edge(lb[0], lb[1]);
+                        add_edge(lb[1], lb[2]);
+                        add_edge(lb[2], lb[0]);
                     }
-                    a[static_cast<size_t>(id)] = m & N18_STAR_MASK;
                 }
-        return a;
+            }
+        }
+        return d;
     }();
 
-    // 1. Foreground 26-connectedness in N26*(v)
-    uint32_t seed_fg = fg & (~fg + 1u);
-    uint32_t vis_fg = seed_fg;
-    uint32_t front = seed_fg;
-    while (front) {
-        uint32_t next = 0u;
-        while (front) {
-            uint32_t lsb = front & (~front + 1u);
-            front ^= lsb;
-            int bit = 0;
-            uint32_t tmp = lsb;
-            while (tmp > 1u) { tmp >>= 1; ++bit; }
-            next |= (adj26[static_cast<size_t>(bit)] & fg) & ~vis_fg;
-        }
-        vis_fg |= next;
-        front = next;
-    }
-    if (vis_fg != fg) return false;
+    const uint32_t fg = fg_mask & LD.n14_mask;
+    const uint32_t bg = (~fg_mask) & LD.n14_mask;
+    if (fg == 0u || bg == 0u) return false;
 
-    // 2. Background 6-connectedness in N18*(v)
-    const uint32_t bg = (~fg_mask) & N18_STAR_MASK;
-    constexpr uint32_t N6_MASK = (1u << 4) | (1u << 10) | (1u << 12) | (1u << 14) | (1u << 16) | (1u << 22);
-    const uint32_t bg6 = bg & N6_MASK;
-    if (bg6 == 0u) return false;
-
-    uint32_t seed_bg = bg6 & (~bg6 + 1u);
-    uint32_t vis_bg = seed_bg;
-    front = seed_bg;
-    while (front) {
-        uint32_t next = 0u;
+    auto is_one_comp = [&](uint32_t set_mask) noexcept -> bool {
+        uint32_t seed = set_mask & (~set_mask + 1u);
+        uint32_t vis = seed;
+        uint32_t front = seed;
         while (front) {
-            uint32_t lsb = front & (~front + 1u);
-            front ^= lsb;
-            int bit = 0;
-            uint32_t tmp = lsb;
-            while (tmp > 1u) { tmp >>= 1; ++bit; }
-            next |= (adj6[static_cast<size_t>(bit)] & bg) & ~vis_bg;
+            uint32_t next = 0u;
+            while (front) {
+                uint32_t lsb = front & (~front + 1u);
+                front ^= lsb;
+                int bit = 0;
+                uint32_t tmp = lsb;
+                while (tmp > 1u) { tmp >>= 1; ++bit; }
+                next |= (LD.adj14[static_cast<size_t>(bit)] & set_mask) & ~vis;
+            }
+            vis |= next;
+            front = next;
         }
-        vis_bg |= next;
-        front = next;
-    }
-    return (vis_bg & bg6) == bg6;
+        return vis == set_mask;
+    };
+
+    if (!is_one_comp(fg) || !is_one_comp(bg)) return false;
+
+    // Exact Euler characteristic chi(K) = |V| - |E| + |F| == 1 (topological disk in Lk(v)!)
+    int nV = 0;
+    for (uint32_t m = fg; m; m &= (m - 1u)) ++nV;
+    int nE = 0;
+    for (int i = 0; i < LD.num_edges; ++i)
+        if ((fg & LD.edge_masks[i]) == LD.edge_masks[i]) ++nE;
+    int nF = 0;
+    for (int i = 0; i < LD.num_tris; ++i)
+        if ((fg & LD.tri_masks[i]) == LD.tri_masks[i]) ++nF;
+    return (nV - nE + nF) == 1;
 }
 
 struct CandVox {
@@ -188,15 +210,15 @@ inline void run_homotopy_peel_core(
         }
     }
 
-    // Collect closing candidates DeltaS = (erode(dil) \ solid) ∩ witness
-    std::vector<CandVox> cand;
-    #pragma omp parallel
-    {
-        std::vector<CandVox> local;
+    // Collect closing candidates DeltaS = (erode(dil) \ solid) ∩ witness (deterministic C++20 parallel!)
+    const size_t nz_inner = (N1 > 2) ? static_cast<size_t>(N1 - 2) : 0;
+    std::vector<std::vector<CandVox>> slice_cands(nz_inner);
+    parallel_for_range(nz_inner, 1, 1, [&](size_t s0, size_t s1) {
         std::vector<std::pair<double, int32_t>> nn;
         nn.reserve(2);
-        #pragma omp for schedule(dynamic, 4) nowait
-        for (int z = 1; z < N1 - 1; ++z) {
+        for (size_t zs = s0; zs < s1; ++zs) {
+            const int z = static_cast<int>(zs) + 1;
+            auto& local = slice_cands[zs];
             for (int y = 1; y < N1 - 1; ++y) {
                 for (int x = 1; x < N1 - 1; ++x) {
                     size_t id = gidx(x, y, z);
@@ -220,11 +242,9 @@ inline void run_homotopy_peel_core(
                 }
             }
         }
-        #pragma omp critical
-        {
-            cand.insert(cand.end(), local.begin(), local.end());
-        }
-    }
+    });
+    std::vector<CandVox> cand;
+    for (auto& sc : slice_cands) cand.insert(cand.end(), sc.begin(), sc.end());
 
     st.candidate_voxels = cand.size();
     out_healed.clear();

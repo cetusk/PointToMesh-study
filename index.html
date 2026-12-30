@@ -360,7 +360,7 @@
 </header>
 <div class="mob-status">
   <div class="mob-stat-pill" id="mobStatPill"><span class="mob-stat-warn">Loading WASM...</span></div>
-  <button class="mob-preset-chip" id="mobPresetChip">Rotated CAD Cube &#9662;</button>
+  <button class="mob-preset-chip" id="mobPresetChip">Noisy Organic (SV-VER++) &#9662;</button>
 </div>
 <div class="mob-fab-row" id="mobFabRow">
   <div class="mob-fab-grp">
@@ -441,12 +441,12 @@
       <div class="ctrl-row">
         <label for="openSel">Open-Surface Trim</label>
         <select id="openSel">
-          <option value="0">Off (Closed Solid)</option>
-          <option value="2">Auto (--auto-open)</option>
-          <option value="1">Force (--open)</option>
-          <option value="3">Zero-Thickness MeshUDF (--udf)</option>
-          <option value="4">SV-VER++ Ultra (Phase 43 &middot; BndE=0 / SI=0)</option>
+          <option value="4" selected>SV-VER++ Ultra (Phase 44 &middot; BndE=0 / SI=0)</option>
           <option value="5">SV-VER++ 4&times; SuperRes + CreaseSnap</option>
+          <option value="0">Legacy Hybrid: Closed Solid (B-Rep / CSG)</option>
+          <option value="2">Legacy Hybrid: Auto-Open (--auto-open)</option>
+          <option value="1">Legacy Hybrid: Force Open (--open)</option>
+          <option value="3">Zero-Thickness MeshUDF (--udf)</option>
         </select>
       </div>
       <div class="ctrl-row">
@@ -612,6 +612,12 @@
 <script>
 (() => {
   const PRESETS = [
+    { id: "noisy_organic", ext: "ply", name: "Noisy Organic (0.5% Noise)", category: "SV-VER++ P44", default_res: 32, default_open: 4, default_tile: 0,
+      desc: "Flagship Phase 44 SV-VER++ (CED-Quadric + Biharmonic PDE + Sparse 2x Bricks + FairOD): recovers smooth watertight manifold (SI=0, BndE=0, NME=0) under 0.5% 3D noise." },
+    { id: "trefoil_knot", ext: "ply", name: "Trefoil Knot (Genus 1)", category: "SV-VER++ P44", default_res: 32, default_open: 4, default_tile: 0,
+      desc: "Smooth knotted tube (chi=0). Phase 44 SV-VER++ Sparse 2x Bricks + HomotopyPeel-3D reconstructs strict 2-manifold with zero self-intersections." },
+    { id: "open_bowl", ext: "ply", name: "Open Hemisphere Scan", category: "SV-VER++ Open", default_res: 32, default_open: 4, default_tile: 0,
+      desc: "Incomplete open scan missing its top cap. Phase 44 SV-VER++ auto-detects open-sheet geometry and extracts a zero-thickness NME=0, SI=0 MeshUDF manifold." },
     { id: "rotated_cube", ext: "ply", name: "Rotated CAD Cube", category: "Exact B-Rep", default_res: 32, default_open: 0, default_tile: 0,
       desc: "Off-axis rotated cube (23/37/19 deg). Exact integer half-space clipping yields theoretical-minimum 12 triangles." },
     { id: "acute_wedge_20deg", ext: "ply", name: "20-deg Acute Wedge", category: "Exact B-Rep", default_res: 32, default_open: 0, default_tile: 0,
@@ -630,12 +636,6 @@
       desc: "Cube with cylindrical through-hole (chi=0): 6 planes + 1 inner cylinder with razor-sharp circular rims." },
     { id: "sphere_cut_cube", ext: "ply", name: "Sphere-Cut Cube", category: "Weingarten-CSG", default_res: 48, default_open: 0, default_tile: 0,
       desc: "Boolean box minus sphere cavity (chi=2): 6 planes + 1 inner sphere + Crease-Snap + flat collapse." },
-    { id: "trefoil_knot", ext: "ply", name: "Trefoil Knot (Genus 1)", category: "Smooth Organic", default_res: 48, default_open: 0, default_tile: 0,
-      desc: "Smooth knotted tube (chi=0). OD-GWN + Patch-DWG reconstructs strict 2-manifold with zero self-intersections." },
-    { id: "noisy_organic", ext: "ply", name: "Noisy Organic (0.5% Noise)", category: "Noise Stress", default_res: 32, default_open: 0, default_tile: 0,
-      desc: "Corrugated organic surface with 0.5% 3D Gaussian noise. QBJP + Gauss-integral self-calibration stays watertight & SI=0." },
-    { id: "open_bowl", ext: "ply", name: "Open Hemisphere Scan", category: "Open Surface", default_res: 48, default_open: 2, default_tile: 0,
-      desc: "Incomplete open scan missing its top cap. Auto-Open (--auto-open) automatically detects and excises the closing cap." },
     { id: "urban_als_rgb", ext: "las", name: "Urban ALS Block (.las RGB)", category: "LAS + Tiled", real: true, default_res: 32, default_open: 1, default_tile: 2,
       desc: "Native ASPRS .las 1.2 (16-bit RGB) 100m urban block. Reconstructed via 2x2x1 SI=0 Spatial Tiling + true-color RGB vertex transfer." },
     { id: "lidar_road_32ch", ext: "bin", name: "Rotating LiDAR (.bin 32-ch)", category: "Auto-LiDAR", real: true, default_res: 32, default_open: 0, default_tile: 0,
@@ -938,7 +938,7 @@
     viewMode: "split", shadeMode: "flat",
     showWire: true, showCrease: true, autoRotate: false,
     dragging: false, panMode: false, lx: 0, ly: 0,
-    activePreset: "rotated_cube", activeExt: "ply", customFile: null, customBuf: null, busy: false,
+    activePreset: "noisy_organic", activeExt: "ply", customFile: null, customBuf: null, busy: false,
     // Phase 37: Viscous Paste Studio interactive state
     studioMode: "auto",     // "auto" | "viscous"
     viscReady: false,
@@ -1425,8 +1425,8 @@
     state.activePreset = null;
     document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
     document.getElementById("presetDesc").textContent =
-      `Custom File: ${file.name} (${(file.size/1024).toFixed(1)} KB) — Auto-SOR & Auto-Open active`;
-    document.getElementById("openSel").value = "2";
+      `Custom File: ${file.name} (${(file.size/1024).toFixed(1)} KB) — Phase 44 SV-VER++ (Auto-SOR + Auto Open/Closed) active`;
+    document.getElementById("openSel").value = "4";
     document.getElementById("sorSel").value = "1";
     document.getElementById("tileSel").value = "0";
     updateMobilePresetChip();
@@ -1529,7 +1529,7 @@
   }
 
   // ---- WebAssembly Worker Bridge ----
-  const worker = new Worker("./worker.js?v=p39");
+  const worker = new Worker("./worker.js?v=p44");
   let workerReady = false;
 
   const AUTO_PHASE_LABELS = {
@@ -1742,7 +1742,7 @@
     state.busy = true;
     document.getElementById("runBtn").disabled = true;
     document.getElementById("spinMsg").textContent =
-      "Running C++20 Phase 37 WebAssembly (OD-GWN + PolyFit-Lite + MeshUDF + FairOD) + orient3d_exact audit...";
+      "Running C++20 Phase 44 WebAssembly (SV-VER++ CED-Quadric + Biharmonic PDE + FairOD + Exact Kernel) + orient3d_exact audit...";
     document.getElementById("spinner").classList.add("show");
 
     const payload = {
@@ -2100,6 +2100,7 @@
   }
   document.getElementById("presetDesc").textContent = PRESETS[0].desc;
   document.getElementById("resSel").value = String(PRESETS[0].default_res);
+  document.getElementById("openSel").value = String(PRESETS[0].default_open);
   // On mobile viewports, start in full-screen Overlay view instead of narrow Split Compare
   if (isMobileViewport()) {
     state.viewMode = "overlay";

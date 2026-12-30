@@ -1,8 +1,8 @@
-// PointToMesh-study Phase 37 WebAssembly Worker (WASM v34)
+// PointToMesh-study Phase 44 WebAssembly Worker (WASM v36)
 // Runs 100% locally off main thread (zero COOP/COEP required).
-// Includes Phase 20-37 Deterministic Exact-SI=0 Surface Engine +
+// Includes Phase 44 SV-VER++ (CED-Quadric, BndE=0, NME=0, Lean-Verified Kernel) +
 // Interactive Viscous Envelope & Macro Paste-Sculpting Studio (Coat / Add / Smooth / Thin / Peel).
-const WASM_VER = 'p39';
+const WASM_VER = 'p44';
 importScripts('./wasm/p2m_wasm.js?v=' + WASM_VER);
 
 let wasmReady = null;

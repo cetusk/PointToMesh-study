@@ -41,6 +41,7 @@
 #include "mesh_udf.hpp"
 #include "morton_treecode.hpp"
 #include "parallel_for.hpp"
+#include "surface_fairing.hpp"
 #include "viscous_envelope.hpp"
 
 #include <algorithm>
@@ -56,11 +57,12 @@ namespace p2m {
 struct SvVerOptions {
     int base_res = 48;            // Base PDE grid resolution N_base (N_eff = 2*N_base when adaptive!)
     double domain_half = 1.0;     // B = 1.0
-    double target_half = 0.72;    // Normalize cloud into [-0.72, 0.72]^3
+    double target_half = 0.78;    // Normalize cloud into [-0.78, 0.78]^3 (+27% voxel detail, >4.5h envelope margin)
     bool adaptive_2x = true;      // Pillar 2: Adaptive 2x sparse-brick narrow-band refinement
     bool anisotropic = true;      // Pillar 3: Crease-preserving anisotropic viscosity tensor
     bool zero_thick_open = true;  // Pillar 4: Zero-thickness single-sided open-sheet extraction
     bool force_open_sheet = false;// Force open-sheet mode
+    bool enable_fairing = true;   // Phase 40: Exact-SI=0 FairOD tangential relaxation + unified QOD/PDE projection
     double lambda_harm = 1.15;    // Harmonic surface-tension weight
     double lambda_bih = 0.42;     // Biharmonic C^1 thin-plate membrane weight (for holes)
     double mu_barrier = 3.5;      // Unilateral exterior envelope anti-sag barrier weight
@@ -362,74 +364,88 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
     tree.build(norm_pts, 16, 12);
     tree.estimate_areas_and_eps(8, 1.05);
 
-    std::vector<double> eps_copy = tree.eps;
-    double med_eps = h;
-    if (!eps_copy.empty()) {
+    auto compute_med_mean_eps = [&]() -> std::pair<double, double> {
+        if (tree.eps.empty()) return {h, h};
+        std::vector<double> eps_copy = tree.eps;
         std::nth_element(eps_copy.begin(),
                          eps_copy.begin() + static_cast<std::ptrdiff_t>(eps_copy.size() / 2),
                          eps_copy.end());
-        med_eps = std::max(eps_copy[eps_copy.size() / 2], 1e-4);
-    }
-
-    // Exact global + sub-voxel point distance D(x)
-    std::vector<float> seed_sq(total, 1e20f);
-    std::vector<uint32_t> cell_head(static_cast<size_t>(N) * N * N, UINT32_MAX);
-    std::vector<uint32_t> pt_next(norm_pts.size(), UINT32_MAX);
-    auto cidx = [N](int ix, int iy, int iz) noexcept -> size_t {
-        return (static_cast<size_t>(iz) * N + iy) * N + ix;
+        double med = std::max(eps_copy[eps_copy.size() / 2], 1e-4);
+        double mean = 0.0;
+        for (double e : tree.eps) mean += e;
+        mean = std::max(mean / static_cast<double>(tree.eps.size()), 1e-4);
+        return {med, mean};
     };
-    for (size_t i = 0; i < norm_pts.size(); ++i) {
-        const Vec3d& p = norm_pts[i];
-        int cx = std::clamp(static_cast<int>(std::floor((p.x + B) / h)), 0, N - 1);
-        int cy = std::clamp(static_cast<int>(std::floor((p.y + B) / h)), 0, N - 1);
-        int cz = std::clamp(static_cast<int>(std::floor((p.z + B) / h)), 0, N - 1);
-        size_t ci = cidx(cx, cy, cz);
-        pt_next[i] = cell_head[ci];
-        cell_head[ci] = static_cast<uint32_t>(i);
-        int vx = std::clamp(static_cast<int>(std::lround((p.x + B) / h)), 0, N);
-        int vy = std::clamp(static_cast<int>(std::lround((p.y + B) / h)), 0, N);
-        int vz = std::clamp(static_cast<int>(std::lround((p.z + B) / h)), 0, N);
-        seed_sq[gidx(vx, vy, vz)] = 0.0f;
-    }
-    std::vector<float> dist_pts;
-    detail::edt_3d_metric(seed_sq, M, h, dist_pts);
+    auto [med_eps, mean_eps] = compute_med_mean_eps();
 
-    const float refine_thresh = static_cast<float>(2.5 * h);
-    parallel_for_range(static_cast<size_t>(M), 1, 1, [&](size_t z0, size_t z1) {
-        for (size_t iz_s = z0; iz_s < z1; ++iz_s) {
-            int iz = static_cast<int>(iz_s);
-            for (int iy = 0; iy < M; ++iy) {
-                for (int ix = 0; ix < M; ++ix) {
-                    size_t id = gidx(ix, iy, iz);
-                    if (dist_pts[id] > refine_thresh) continue;
-                    Vec3d gp = gpos(ix, iy, iz);
-                    double best_d2 = static_cast<double>(dist_pts[id]) * dist_pts[id] + 4.0 * h * h;
-                    bool found = false;
-                    int cx0 = std::max(0, ix - 2), cx1 = std::min(N - 1, ix + 1);
-                    int cy0 = std::max(0, iy - 2), cy1 = std::min(N - 1, iy + 1);
-                    int cz0 = std::max(0, iz - 2), cz1 = std::min(N - 1, iz + 1);
-                    for (int cz = cz0; cz <= cz1; ++cz)
-                        for (int cy = cy0; cy <= cy1; ++cy)
-                            for (int cx = cx0; cx <= cx1; ++cx) {
-                                uint32_t pi = cell_head[cidx(cx, cy, cz)];
-                                while (pi != UINT32_MAX) {
-                                    Vec3d d = norm_pts[pi] - gp;
-                                    double d2 = dot(d, d);
-                                    if (d2 < best_d2) { best_d2 = d2; found = true; }
-                                    pi = pt_next[pi];
+    std::vector<float> dist_pts(total, 1e20f);
+    auto compute_dist_pts = [&]() {
+        std::vector<float> seed_sq(total, 1e20f);
+        std::vector<uint32_t> cell_head(static_cast<size_t>(N) * N * N, UINT32_MAX);
+        std::vector<uint32_t> pt_next(norm_pts.size(), UINT32_MAX);
+        auto cidx = [N](int ix, int iy, int iz) noexcept -> size_t {
+            return (static_cast<size_t>(iz) * N + iy) * N + ix;
+        };
+        for (size_t i = 0; i < norm_pts.size(); ++i) {
+            const Vec3d& p = norm_pts[i];
+            int cx = std::clamp(static_cast<int>(std::floor((p.x + B) / h)), 0, N - 1);
+            int cy = std::clamp(static_cast<int>(std::floor((p.y + B) / h)), 0, N - 1);
+            int cz = std::clamp(static_cast<int>(std::floor((p.z + B) / h)), 0, N - 1);
+            size_t ci = cidx(cx, cy, cz);
+            pt_next[i] = cell_head[ci];
+            cell_head[ci] = static_cast<uint32_t>(i);
+            int vx = std::clamp(static_cast<int>(std::lround((p.x + B) / h)), 0, N);
+            int vy = std::clamp(static_cast<int>(std::lround((p.y + B) / h)), 0, N);
+            int vz = std::clamp(static_cast<int>(std::lround((p.z + B) / h)), 0, N);
+            seed_sq[gidx(vx, vy, vz)] = 0.0f;
+        }
+        detail::edt_3d_metric(seed_sq, M, h, dist_pts);
+
+        const float refine_thresh = static_cast<float>(2.5 * h);
+        parallel_for_range(static_cast<size_t>(M), 1, 1, [&](size_t z0, size_t z1) {
+            for (size_t iz_s = z0; iz_s < z1; ++iz_s) {
+                int iz = static_cast<int>(iz_s);
+                for (int iy = 0; iy < M; ++iy) {
+                    for (int ix = 0; ix < M; ++ix) {
+                        size_t id = gidx(ix, iy, iz);
+                        if (dist_pts[id] > refine_thresh) continue;
+                        Vec3d gp = gpos(ix, iy, iz);
+                        double best_d2 = static_cast<double>(dist_pts[id]) * dist_pts[id] + 4.0 * h * h;
+                        bool found = false;
+                        int cx0 = std::max(0, ix - 2), cx1 = std::min(N - 1, ix + 1);
+                        int cy0 = std::max(0, iy - 2), cy1 = std::min(N - 1, iy + 1);
+                        int cz0 = std::max(0, iz - 2), cz1 = std::min(N - 1, iz + 1);
+                        for (int cz = cz0; cz <= cz1; ++cz)
+                            for (int cy = cy0; cy <= cy1; ++cy)
+                                for (int cx = cx0; cx <= cx1; ++cx) {
+                                    uint32_t pi = cell_head[cidx(cx, cy, cz)];
+                                    while (pi != UINT32_MAX) {
+                                        Vec3d d = norm_pts[pi] - gp;
+                                        double d2 = dot(d, d);
+                                        if (d2 < best_d2) { best_d2 = d2; found = true; }
+                                        pi = pt_next[pi];
+                                    }
                                 }
-                            }
-                    if (found) dist_pts[id] = static_cast<float>(std::sqrt(best_d2));
+                        if (found) dist_pts[id] = static_cast<float>(std::sqrt(best_d2));
+                    }
                 }
             }
-        }
-    });
+        });
+    };
 
-    // Fast coarse-to-fine RG-DWG orientation + tight OD-GWN evaluation
+    // Phase 40 Ultra-Precision Core:
+    //   1. Coarse-to-fine RG-DWG + 2-stage Patch-DWG + snap_unpatched_normals
+    //   2. Noise-adaptive P0-tethered RG-BNF + Chord-HQEF (zero ear/claw shrinkage on noisy scans!)
+    //   3. Exact O(eps^4) Curvature-Compensated QOD (compute_signed_mean_curvature) on clean scans!
     std::vector<Vec3d> nrm(tree.points.size());
+    std::vector<double> mean_curv;
+    std::vector<double> pt_planarity;
+    const std::vector<double>* curv_ptr = nullptr;
     bool is_open_sheet = opt.force_open_sheet;
+    bool used_hqef = false;
+    bool heavy_noise_hqef = false;
     double w_iso = 0.5;
-    constexpr double tight_alpha = 2.05;
+    double disk_alpha_eff = 2.00;
     std::vector<float> F_core(total, 1.0f);
 
     if (!is_open_sheet) {
@@ -485,31 +501,136 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                 nrm[i] = (norm(r) > 0.5) ? r : Vec3d{1, 0, 0};
             }
         }
+
+        // Exact 2-stage Patch-DWG orientation lock + snap_unpatched_normals (sharp claws/ears/horns!)
         auto patches = build_tangent_patches(tree, 14, 0.84, 0.35, 0.42, 16, true);
+        pt_planarity = patches.planarity;
         std::vector<Vec3d> synced_n;
+        w_iso = run_dwg_jacobi_cpu(tree, nrm, 6, 0.5, 0.25, false, 0.0);
         vote_patch_signs(patches, nrm, synced_n, 16);
         nrm.swap(synced_n);
         fix_parallel_slab_patches(tree, patches, nrm);
-        w_iso = run_dwg_jacobi_cpu(tree, nrm, std::clamp(opt.dwg_iters, 6, 16), 0.5, 0.25, false, 0.0);
-        if (!patches.noise_adapted) {
-            bilateral_filter_normals(tree, nrm, 4, 16, 12.0);
-        } else {
-            bilateral_filter_normals(tree, nrm, 4, 18, 22.0);
-        }
-        tree.update_moments(nrm);
+        w_iso = run_dwg_jacobi_cpu(tree, nrm, 2, 0.5, 0.0, false, 0.0);
+        vote_patch_signs(patches, nrm, synced_n, 16);
+        nrm.swap(synced_n);
+        fix_parallel_slab_patches(tree, patches, nrm);
+        snap_unpatched_normals(tree, patches, nrm, 14, 16);
 
+        if (patches.noise_adapted) {
+            bilateral_filter_normals(tree, nrm, 2, 16, 18.0);
+            double noise_ratio = estimate_normal_noise_ratio(tree, nrm);
+            if (noise_ratio > 0.16 && tree.points.size() <= 120000) {
+                heavy_noise_hqef = (noise_ratio > 0.50) && (noise_ratio * mean_eps > 0.0060);
+                std::vector<Vec3d> anchor_pts = tree.points;
+                std::vector<Vec3d> cur_nrm = nrm;
+                std::vector<Vec3d> next_pts, next_nrm;
+
+                if (heavy_noise_hqef) {
+                    next_nrm = cur_nrm;
+                    denoise_points_quadric_bilateral(tree, next_nrm, next_pts, 1, 48);
+                    MortonTreecode dtree;
+                    dtree.build(next_pts, 16, 12);
+                    std::vector<Vec3d> dnrm(next_pts.size()), danc(next_pts.size());
+                    for (size_t i = 0; i < next_pts.size(); ++i) {
+                        uint32_t oi = dtree.orig_indices[i];
+                        dnrm[i] = next_nrm[oi];
+                        danc[i] = anchor_pts[oi];
+                    }
+                    tree = std::move(dtree);
+                    cur_nrm = std::move(dnrm);
+                    anchor_pts = std::move(danc);
+                    tree.estimate_areas_and_eps(8, 1.05);
+                    run_dwg_jacobi_cpu(tree, cur_nrm, 5, 0.5, 0.18, false, 0.0);
+                }
+
+                struct HqefPass {
+                    int k; int rg_it; double rg_deg; double lam0; double cpos_deg;
+                    int pca_refresh_k; double pca_blend; int heal_dwg_iters; double heal_dwg_damp;
+                };
+                std::vector<HqefPass> sched = heavy_noise_hqef
+                    ? std::vector<HqefPass>{
+                        {48, 4, 21.0, 0.025, 38.0, 0,  0.00, 0, 0.00},
+                        {34, 4, 17.0, 0.045, 34.0, 26, 0.30, 0, 0.00}
+                      }
+                    : std::vector<HqefPass>{
+                        {36, 4, 18.0, 0.060, 36.0, 0,  0.00, 0, 0.00},
+                        {24, 4, 15.0, 0.100, 32.0, 18, 0.42, 5, 0.22}
+                      };
+                for (const auto& ps : sched) {
+                    if (ps.heal_dwg_iters > 0) {
+                        tree.estimate_areas_and_eps(8, 1.05);
+                        run_dwg_jacobi_cpu(tree, cur_nrm, ps.heal_dwg_iters, 0.5, ps.heal_dwg_damp, false, 0.0);
+                    }
+                    if (ps.pca_refresh_k > 0) {
+                        refresh_pca_normals_aligned_cpu(tree, ps.pca_refresh_k, ps.pca_blend, cur_nrm);
+                    }
+                    rg_bilateral_filter_normals_cpu(tree, cur_nrm, next_nrm, ps.k, ps.rg_it, ps.rg_deg);
+                    denoise_chord_hqef_step_cpu(tree, anchor_pts, next_nrm, ps.k, ps.lam0, ps.cpos_deg, next_pts);
+                    MortonTreecode dtree;
+                    dtree.build(next_pts, 16, 12);
+                    std::vector<Vec3d> dnrm(next_pts.size()), danc(next_pts.size());
+                    for (size_t i = 0; i < next_pts.size(); ++i) {
+                        uint32_t oi = dtree.orig_indices[i];
+                        dnrm[i] = next_nrm[oi];
+                        danc[i] = anchor_pts[oi];
+                    }
+                    tree = std::move(dtree);
+                    cur_nrm = std::move(dnrm);
+                    anchor_pts = std::move(danc);
+                }
+                nrm = std::move(cur_nrm);
+                tree.estimate_areas_and_eps(8, 1.05);
+                bilateral_filter_normals(tree, nrm, heavy_noise_hqef ? 2 : 1, 16, heavy_noise_hqef ? 20.0 : 15.0);
+                double post_nr = estimate_normal_noise_ratio(tree, nrm);
+                double min_a = heavy_noise_hqef ? 2.45 : 2.00;
+                disk_alpha_eff = std::clamp(
+                    min_a + 1.5 * std::max(0.0, post_nr - 0.06),
+                    min_a, heavy_noise_hqef ? 2.85 : 2.25);
+                norm_pts = tree.points;
+                auto mm = compute_med_mean_eps();
+                med_eps = mm.first;
+                mean_eps = mm.second;
+                used_hqef = true;
+            }
+        } else {
+            // Exact O(eps^4) Curvature-Compensated QOD cancels convex inward shrinkage on clean scans!
+            compute_signed_mean_curvature(tree, nrm, disk_alpha_eff, mean_curv);
+            curv_ptr = &mean_curv;
+        }
+
+        // Compute exact global + sub-voxel point distance D(x) on (possibly denoised) norm_pts
+        compute_dist_pts();
+
+        // Calibrate global sign, area normalization, and w_iso exactly matching OD-GWN
+        tree.update_moments(nrm);
         const size_t n_pts = tree.points.size();
-        const size_t step = std::max<size_t>(1, n_pts / 4096);
+        const size_t step = std::max<size_t>(1, n_pts / 2048);
         std::vector<double> w_samples;
         w_samples.reserve((n_pts + step - 1) / step);
         for (size_t i = 0; i < n_pts; i += step) {
-            w_samples.push_back(tree.eval_point_od(tree.points[i], nrm, tight_alpha, 0.55));
+            w_samples.push_back(tree.eval_point_od(tree.points[i], nrm, disk_alpha_eff, 0.50, curv_ptr));
+        }
+        double wsum = 0.0;
+        for (double wv : w_samples) wsum += wv;
+        if (wsum < 0.0) {
+            for (auto& nv : nrm) nv = -nv;
+            for (auto& wv : w_samples) wv = -wv;
+            for (auto& hv : mean_curv) hv = -hv;
+            tree.update_moments(nrm);
         }
         if (!w_samples.empty()) {
             std::nth_element(w_samples.begin(),
                              w_samples.begin() + static_cast<std::ptrdiff_t>(w_samples.size() / 2),
                              w_samples.end());
-            w_iso = std::clamp(w_samples[w_samples.size() / 2], 0.25, 0.75);
+            double ws_med = w_samples[w_samples.size() / 2];
+            if (ws_med > 0.56 && ws_med < 8.0) {
+                const double area_scale = 0.5 / ws_med;
+                for (double& a : tree.areas) a *= area_scale;
+                tree.update_moments(nrm);
+                w_iso = 0.5;
+            } else {
+                w_iso = std::clamp(ws_med, 0.25, 0.56);
+            }
         }
 
         std::vector<float> w_grid(total, 0.0f);
@@ -523,7 +644,7 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                             w_grid[id] = 0.0f;
                             continue;
                         }
-                        w_grid[id] = static_cast<float>(tree.eval_point_od(gpos(ix, iy, iz), nrm, tight_alpha, 0.55));
+                        w_grid[id] = static_cast<float>(tree.eval_point_od(gpos(ix, iy, iz), nrm, disk_alpha_eff, 0.50, curv_ptr));
                     }
                 }
             }
@@ -587,6 +708,9 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                 }
             });
         }
+    } else {
+        // force_open_sheet was requested; compute dist_pts only if finite-thickness open wafer is needed
+        if (!opt.zero_thick_open) compute_dist_pts();
     }
     st.detected_open_sheet = is_open_sheet;
     st.core_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_core0).count();
@@ -662,11 +786,12 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
         for (size_t i = 0; i < total; ++i) F_core[i] = dist_pts[i] - tau_t;
     }
 
-    // Continuous Spatially-Varying Noise Field sigma_loc(x) on 10x10x10 spatial grid
+    // Continuous Spatially-Varying Noise Field sigma_loc(x) on 10x10x10 spatial grid:
+    // Uses curvature-invariant k=14 PCA planarity (patches.planarity) instead of coarse-grid
+    // F_core trilinear sag so clean curved limbs/coils/ribs get STRICTLY nn = 0.0 (zero detail melt!),
+    // while genuinely noisy localized regions (e.g. mixed_hole_ridges_noise) activate smooth viscosity!
     constexpr int BN = 10;
     constexpr size_t BN3 = static_cast<size_t>(BN) * BN * BN;
-    std::vector<double> bin_sq(BN3, 0.0);
-    std::vector<uint32_t> bin_cnt(BN3, 0u);
     auto b_idx = [B](const Vec3d& p) noexcept -> size_t {
         int bx = std::clamp(static_cast<int>(std::floor((p.x + B) / (2.0 * B) * BN)), 0, BN - 1);
         int by = std::clamp(static_cast<int>(std::floor((p.y + B) / (2.0 * B) * BN)), 0, BN - 1);
@@ -674,27 +799,27 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
         return (static_cast<size_t>(bz) * BN + by) * BN + bx;
     };
     const size_t pt_step = std::max<size_t>(1, norm_pts.size() / 8000);
-    double glob_sq = 0.0;
-    size_t glob_n = 0;
-    for (size_t i = 0; i < norm_pts.size(); i += pt_step) {
-        const Vec3d& p = norm_pts[i];
-        double gx = (p.x + B) / h, gy = (p.y + B) / h, gz = (p.z + B) / h;
-        double fv = is_open_sheet
-            ? static_cast<double>(sv_detail::sample_trilinear(dist_pts, M, gx, gy, gz))
-            : static_cast<double>(sv_detail::sample_trilinear(F_core, M, gx, gy, gz));
-        double sq = fv * fv;
-        glob_sq += sq;
-        ++glob_n;
-        size_t bi = b_idx(p);
-        bin_sq[bi] += sq;
-        bin_cnt[bi] += 1u;
-    }
-    st.global_noise = (glob_n > 0) ? (std::sqrt(glob_sq / static_cast<double>(glob_n)) / h) : 0.0;
     std::vector<float> bin_noise(BN3, 0.0f);
-    for (size_t bi = 0; bi < BN3; ++bi) {
-        if (bin_cnt[bi] >= 4) {
-            bin_noise[bi] = static_cast<float>(std::sqrt(bin_sq[bi] / static_cast<double>(bin_cnt[bi])) / h);
+    if (!used_hqef && pt_planarity.size() == norm_pts.size()) {
+        std::vector<std::vector<float>> bin_vals(BN3);
+        double glob_sum = 0.0;
+        size_t glob_n = 0;
+        for (size_t i = 0; i < norm_pts.size(); i += pt_step) {
+            float pl = static_cast<float>(pt_planarity[i]);
+            bin_vals[b_idx(norm_pts[i])].push_back(pl);
+            glob_sum += pl;
+            ++glob_n;
         }
+        st.global_noise = (glob_n > 0) ? (glob_sum / static_cast<double>(glob_n)) : 0.0;
+        for (size_t bi = 0; bi < BN3; ++bi) {
+            auto& bv = bin_vals[bi];
+            if (bv.size() >= 6) {
+                std::nth_element(bv.begin(), bv.begin() + static_cast<std::ptrdiff_t>(bv.size() / 2), bv.end());
+                bin_noise[bi] = bv[bv.size() / 2];
+            }
+        }
+    } else {
+        st.global_noise = 0.0;
     }
 
     // Build continuous Spatially-Varying Viscosity Field nu(x), hole mask nu_gap(x),
@@ -734,13 +859,18 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                         : surf_gate * sv_detail::smoothstep01((dist_pts[id] - 2.0f * h_eff) / (2.2f * h_eff));
                     nu_gap[id] = ng;
 
-                    // Local noise viscosity: smooth trilinear sample of spatial bin noise
-                    Vec3d p = gpos(ix, iy, iz);
-                    double bfx = ((p.x + B) / (2.0 * B)) * (BN - 1);
-                    double bfy = ((p.y + B) / (2.0 * B)) * (BN - 1);
-                    double bfz = ((p.z + B) / (2.0 * B)) * (BN - 1);
-                    float loc_sig = sv_detail::sample_trilinear(bin_noise, BN, bfx, bfy, bfz);
-                    float nn = 0.85f * sv_detail::smoothstep01((loc_sig - 0.24f) / 0.45f);
+                    // Local noise viscosity from curvature-invariant PCA planarity:
+                    // Clean organic/CAD surfaces have bin median planarity < 0.14 -> STRICTLY nn = 0.0!
+                    // Noisy localized patches (planarity > 0.18) smoothly activate denoising viscosity.
+                    float nn = 0.0f;
+                    if (!used_hqef) {
+                        Vec3d p = gpos(ix, iy, iz);
+                        double bfx = ((p.x + B) / (2.0 * B)) * (BN - 1);
+                        double bfy = ((p.y + B) / (2.0 * B)) * (BN - 1);
+                        double bfz = ((p.z + B) / (2.0 * B)) * (BN - 1);
+                        float loc_pl = sv_detail::sample_trilinear(bin_noise, BN, bfx, bfy, bfz);
+                        nn = 0.80f * sv_detail::smoothstep01((loc_pl - 0.17f) / 0.18f);
+                    }
 
                     nu[id] = std::clamp(std::max(ng, nn), 0.0f, 1.0f);
                 }
@@ -891,6 +1021,26 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
         }
     st.pde_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_pde0).count();
 
+    // Unified continuous hybrid implicit field F_svver(p):
+    //   - Clean/HQEF-denoised regions (nu < 0.45): exact O(eps^4) QOD/OD-GWN dipole-inverse SDF
+    //   - Bridged holes / high-viscosity regions (nu >= 0.45): C^1 Catmull-Rom tricubic Biharmonic PDE!
+    const double dipole_sigma = std::max(disk_alpha_eff * med_eps, 0.22 * h);
+    auto eval_svver_f = [&](const Vec3d& p) noexcept -> double {
+        double cgx = std::clamp((p.x + B) / h, 0.0, static_cast<double>(N));
+        double cgy = std::clamp((p.y + B) / h, 0.0, static_cast<double>(N));
+        double cgz = std::clamp((p.z + B) / h, 0.0, static_cast<double>(N));
+        double f_interp = static_cast<double>(sv_detail::sample_tricubic(F_pde, M, cgx, cgy, cgz));
+        float nu_loc = sv_detail::sample_trilinear(nu, M, cgx, cgy, cgz);
+        if (nu_loc >= 0.45f || std::abs(f_interp) > 2.5 * h) {
+            return f_interp;
+        }
+        double w = tree.eval_point_od(p, nrm, disk_alpha_eff, 0.50, curv_ptr);
+        double u = std::clamp(2.0 * (w_iso - w), -0.96, 0.96);
+        double f_od = std::clamp(dipole_sigma * (u / std::sqrt(1.0 - u * u)), -2.5 * h, 2.5 * h);
+        double blend_nu = static_cast<double>(sv_detail::smoothstep01(nu_loc / 0.45f));
+        return (1.0 - blend_nu) * f_od + blend_nu * f_interp;
+    };
+
     // ---- Pillar 2: Adaptive 2x Sparse-Brick Narrow-Band Refinement + Exact Kuhn-6 ----
     TriMesh mesh;
     if (opt.adaptive_2x && !is_open_sheet) {
@@ -957,9 +1107,7 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                     }
         }
 
-        // Evaluate fine field in deterministic parallel:
-        //   - Low viscosity (nu <= 0.35, clean detail): exact fine OD-GWN blended with tricubic PDE!
-        //   - High viscosity (nu > 0.35, bridged holes / noisy): smooth Catmull-Rom tricubic PDE!
+        // Evaluate fine field in deterministic parallel using unified QOD/PDE field F_svver(p):
         std::vector<float> f_fine(corner_ijk.size(), 1.0f);
         parallel_for_range(corner_ijk.size(), 256, 64, [&](size_t s0, size_t s1) {
             for (size_t i = s0; i < s1; ++i) {
@@ -968,24 +1116,8 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                     f_fine[i] = static_cast<float>(0.25 * hf);
                     continue;
                 }
-                double cgx = fx * 0.5, cgy = fy * 0.5, cgz = fz * 0.5;
-                float f_interp = sv_detail::sample_tricubic(F_pde, M, cgx, cgy, cgz);
-                float nu_loc = sv_detail::sample_trilinear(nu, M, cgx, cgy, cgz);
-                if (nu_loc >= 0.45f || std::abs(f_interp) > static_cast<float>(2.5 * h)) {
-                    f_fine[i] = f_interp;
-                } else {
-                    Vec3d p{-B + fx * hf, -B + fy * hf, -B + fz * hf};
-                    double w = tree.eval_point_od(p, nrm, tight_alpha, 0.55);
-                    // Exact analytical inverse of the regularized double-layer dipole sigmoid:
-                    //   w(d) - w_iso ≈ -0.5 * d / sqrt(d^2 + sigma^2)  =>  d = sigma * u / sqrt(1 - u^2)
-                    // Eliminates nonlinear sigmoid-step Kuhn-6 staircasing with zero extra tree queries!
-                    const double sigma = std::max(tight_alpha * med_eps, 0.35 * hf);
-                    const double u = std::clamp(2.0 * (w_iso - w), -0.96, 0.96);
-                    float f_od = static_cast<float>(std::clamp(
-                        sigma * (u / std::sqrt(1.0 - u * u)), -2.5 * h, 2.5 * h));
-                    float blend_nu = sv_detail::smoothstep01(nu_loc / 0.45f);
-                    f_fine[i] = (1.0f - blend_nu) * f_od + blend_nu * f_interp;
-                }
+                Vec3d p{-B + fx * hf, -B + fy * hf, -B + fz * hf};
+                f_fine[i] = static_cast<float>(eval_svver_f(p));
             }
         });
         st.refine_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_ref0).count();
@@ -994,6 +1126,9 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
         auto t_ex0 = std::chrono::steady_clock::now();
         std::unordered_map<uint64_t, uint32_t> edge_vmap;
         edge_vmap.reserve(corner_ijk.size() * 2);
+        struct EdgeSeg { Vec3d pa, pb; double fa, fb; };
+        std::vector<EdgeSeg> edge_segs;
+        edge_segs.reserve(corner_ijk.size());
 
         auto get_ev = [&](uint32_t u, uint32_t v, const Vec3d& pu, const Vec3d& pv, float fu, float fv) -> uint32_t {
             uint32_t lo = std::min(u, v), hi = std::max(u, v);
@@ -1008,6 +1143,7 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
             double t = (std::abs(denom) > 1e-12) ? std::clamp(fa / denom, 1e-3, 1.0 - 1e-3) : 0.5;
             uint32_t vid = static_cast<uint32_t>(mesh.verts.size());
             mesh.verts.push_back(pa + (pb - pa) * t);
+            edge_segs.push_back({pa, pb, fa, fb});
             edge_vmap.emplace(key, vid);
             return vid;
         };
@@ -1070,6 +1206,28 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                         }
                     }
         }
+        // Parallel exact safeguarded Illinois/secant edge root-finding along each Kuhn-6 grid edge!
+        // Because every vertex stays strictly inside t in [1e-3, 1-1e-3] of its own tetrahedron edge,
+        // SI=0, BndE=0, NME=0, Deg=0 are mathematically preserved while landing on exact F_svver(p)=0!
+        parallel_for_range(edge_segs.size(), 256, 64, [&](size_t s0, size_t s1) {
+            for (size_t i = s0; i < s1; ++i) {
+                const auto& eg = edge_segs[i];
+                double t0 = 0.0, t1 = 1.0;
+                double f0 = eg.fa, f1 = eg.fb;
+                double tm = std::clamp(f0 / (f0 - f1), 1e-3, 1.0 - 1e-3);
+                for (int it = 0; it < 4; ++it) {
+                    double fm = eval_svver_f(eg.pa + (eg.pb - eg.pa) * tm);
+                    if (std::abs(fm) < 2e-5 * hf) break;
+                    if ((f0 < 0.0) == (fm < 0.0)) { t0 = tm; f0 = fm; }
+                    else { t1 = tm; f1 = fm; }
+                    double den = f0 - f1;
+                    tm = (std::abs(den) > 1e-12)
+                        ? std::clamp(t0 + (t1 - t0) * std::clamp(f0 / den, 0.12, 0.88), 1e-3, 1.0 - 1e-3)
+                        : std::clamp(0.5 * (t0 + t1), 1e-3, 1.0 - 1e-3);
+                }
+                mesh.verts[i] = eg.pa + (eg.pb - eg.pa) * tm;
+            }
+        });
         (void)Mf;
         st.extract_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_ex0).count();
     } else {
@@ -1187,6 +1345,95 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
             }
             mesh = std::move(clean);
         }
+    }
+
+    // Phase 40: Exact-SI=0 FairOD Tangential Relaxation + Unified QOD/PDE Zero-Level-Set Projection!
+    //   - Destroys Kuhn-6 45-deg diagonal slivers via exact FixedInt quality edge flips
+    //   - Projects every vertex onto the exact unified F_svver(p) = 0 surface (QOD on clean detail,
+    //     C^1 Biharmonic PDE across bridged holes -> zero dome collapse & sub-millimeter precision!)
+    //   - On noisy scans (used_hqef), adds data-anchored bilateral normal fairing (SI=0 guaranteed!)
+    if (opt.enable_fairing && !is_open_sheet && mesh.tris.size() >= 8) {
+        auto t_fair0 = std::chrono::steady_clock::now();
+        const double fair_h = (2.0 * B) / static_cast<double>(std::max(16, st.eff_N));
+        const double probe_eps = std::max(1e-5, std::min(0.18 * fair_h, 0.85 * mean_eps));
+
+        OdEvalFn eval_fn = [&](const std::vector<Vec3d>& qpts, std::vector<double>& out_f) {
+            out_f.resize(qpts.size());
+            parallel_for_range(qpts.size(), 256, 64, [&](size_t s0, size_t s1) {
+                for (size_t i = s0; i < s1; ++i) out_f[i] = eval_svver_f(qpts[i]);
+            });
+        };
+
+        OdProjectFn proj_fn = [&](const std::vector<Vec3d>& iv,
+                                  const std::vector<Vec3d>& dirs,
+                                  double max_sh,
+                                  std::vector<Vec3d>& ov) {
+            const size_t nv = iv.size();
+            ov = iv;
+            parallel_for_range(nv, 256, 64, [&](size_t s0, size_t s1) {
+                for (size_t i = s0; i < s1; ++i) {
+                    const Vec3d p0 = iv[i];
+                    const Vec3d d = dirs[i];
+                    double dm = norm(d);
+                    if (dm < 1e-8) continue;
+                    Vec3d dn = d / dm;
+                    auto ef = [&](double s) -> double { return eval_svver_f(p0 + dn * s); };
+                    double f0 = ef(0.0);
+                    if (std::abs(f0) < 2e-5 * fair_h) continue;
+                    // Unit-gradient SDF Newton/secant first step (exact for both dipole-inverse QOD & F_pde!)
+                    double s_lo = 0.0, f_lo = f0;
+                    double s_hi = std::clamp(-f0, -max_sh, max_sh);
+                    if (std::abs(s_hi) < 0.15 * probe_eps) {
+                        s_hi = (f0 > 0.0 ? -1.0 : 1.0) * std::min(probe_eps, 0.30 * max_sh);
+                    }
+                    double f_hi = ef(s_hi);
+                    if ((f_lo < 0.0) == (f_hi < 0.0)) {
+                        double s_try = std::clamp(s_hi * 2.5, -max_sh, max_sh);
+                        double f_try = ef(s_try);
+                        if ((f_lo < 0.0) != (f_try < 0.0)) {
+                            s_lo = s_hi; f_lo = f_hi; s_hi = s_try; f_hi = f_try;
+                        } else {
+                            double best_s = 0.0;
+                            double best_a = std::abs(f_lo);
+                            if (std::abs(f_hi) < best_a) { best_a = std::abs(f_hi); best_s = s_hi; }
+                            if (std::abs(f_try) < best_a) { best_s = s_try; }
+                            ov[i] = p0 + dn * best_s;
+                            continue;
+                        }
+                    }
+                    for (int it = 0; it < 2; ++it) {
+                        double denom = f_lo - f_hi;
+                        double sm = (std::abs(denom) > 1e-12)
+                            ? (s_lo + (s_hi - s_lo) * std::clamp(f_lo / denom, 0.08, 0.92))
+                            : (0.5 * (s_lo + s_hi));
+                        double fm = ef(sm);
+                        if ((f_lo < 0.0) == (fm < 0.0)) { s_lo = sm; f_lo = fm; }
+                        else { s_hi = sm; f_hi = fm; }
+                        if (std::abs(fm) < 4e-5 * fair_h) break;
+                    }
+                    double denom = f_lo - f_hi;
+                    double s_fin = (std::abs(denom) > 1e-12)
+                        ? (s_lo + (s_hi - s_lo) * std::clamp(f_lo / denom, 0.0, 1.0))
+                        : (0.5 * (s_lo + s_hi));
+                    ov[i] = p0 + dn * std::clamp(s_fin, -max_sh, max_sh);
+                }
+            });
+        };
+
+        SmoothFairingOptions fopt{};
+        fopt.flip_passes = 2;
+        fopt.fair_iters = 1;
+        fopt.lambda_tan = 0.65;
+        fopt.crease_deg = 42.0;
+        fopt.subdiv_iters = 0;
+        if (used_hqef) {
+            fopt.bilateral_iters = heavy_noise_hqef ? 8 : 5;
+            fopt.bilateral_sigma_n = heavy_noise_hqef ? 0.34 : 0.25;
+            fopt.bilateral_anchor_w = heavy_noise_hqef ? 0.05 : 0.10;
+        }
+        SmoothFairingStats fst{};
+        fair_and_refine_smooth_surface(mesh, fair_h, eval_fn, proj_fn, fopt, &fst);
+        st.extract_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_fair0).count();
     }
 
     st.total_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_total0).count();

@@ -10,10 +10,12 @@
 //              exact OD-GWN midpoint projection + exact fallback to linear midpoint -> provably SI=0!)
 #pragma once
 
+#include "parallel_for.hpp"
 #include "topology_audit.hpp"
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -304,7 +306,6 @@ inline void find_colliding_tris_exact(const TriMesh& mesh,
     auto gz = [&](double c) noexcept -> int { return std::clamp(static_cast<int>((c - bmin.z) * invz), 0, SG - 1); };
 
     std::vector<std::array<double, 6>> tbb(nt);
-    std::vector<uint8_t> is_bad(nt, 0);
     std::vector<uint32_t> cell_cnt(static_cast<size_t>(SG) * SG * SG, 0);
 
     for (size_t ti = 0; ti < nt; ++ti) {
@@ -343,19 +344,20 @@ inline void find_colliding_tris_exact(const TriMesh& mesh,
             }
     }
 
+    std::vector<std::atomic<uint8_t>> is_bad(nt);
+    for (size_t i = 0; i < nt; ++i) is_bad[i].store(0, std::memory_order_relaxed);
+
     const bool check_all = (active_tris == nullptr);
     const size_t ncheck = check_all ? nt : active_tris->size();
 
-    #pragma omp parallel if(ncheck > 2048)
-    {
+    parallel_for_range(ncheck, 2048, 256, [&](size_t s0, size_t s1) {
         std::vector<uint32_t> seen(nt, 0);
         uint32_t stamp = 1;
-        #pragma omp for schedule(dynamic, 128)
-        for (int64_t ii = 0; ii < static_cast<int64_t>(ncheck); ++ii) {
-            uint32_t ti = check_all ? static_cast<uint32_t>(ii) : (*active_tris)[static_cast<size_t>(ii)];
+        for (size_t ii = s0; ii < s1; ++ii) {
+            uint32_t ti = check_all ? static_cast<uint32_t>(ii) : (*active_tris)[ii];
             const auto& t1 = mesh.tris[ti];
             if (is_collinear_fast(t1, mesh.verts, exact_v)) {
-                is_bad[ti] = 1;
+                is_bad[ti].store(1, std::memory_order_relaxed);
                 continue;
             }
             const auto& bb1 = tbb[ti];
@@ -381,18 +383,18 @@ inline void find_colliding_tris_exact(const TriMesh& mesh,
                                 bb1[5] < bb2[2] - 1e-12 || bb2[5] < bb1[2] - 1e-12) continue;
                             if (fast_separated_exact_safe(t1, mesh.tris[tj], mesh.verts)) continue;
                             if (detail::triangles_self_intersect_exact(t1, mesh.tris[tj], exact_v)) {
-                                is_bad[ti] = 1;
-                                is_bad[tj] = 1;
+                                is_bad[ti].store(1, std::memory_order_relaxed);
+                                is_bad[tj].store(1, std::memory_order_relaxed);
                             }
                         }
                     }
                 }
             }
         }
-    }
+    });
 
     for (uint32_t ti = 0; ti < static_cast<uint32_t>(nt); ++ti) {
-        if (is_bad[ti]) out_bad_tris.push_back(ti);
+        if (is_bad[ti].load(std::memory_order_relaxed)) out_bad_tris.push_back(ti);
     }
 }
 
@@ -666,36 +668,36 @@ inline void relax_and_project_exact(TriMesh& mesh,
 
         // 1. Area-weighted tangential centroid relaxation (eliminates Kuhn-6 slivers & diagonal bias!)
         const double max_tan_step = 0.38 * cell_h;
-        #pragma omp parallel for schedule(static) if(nv > 8192)
-        for (int64_t ii = 0; ii < static_cast<int64_t>(nv); ++ii) {
-            size_t v = static_cast<size_t>(ii);
-            if (is_bnd[v] || is_crease[v] || v_tris[v].empty()) {
-                cand[v] = step_base[v];
-                continue;
+        parallel_for_range(nv, 4096, 256, [&](size_t s0, size_t s1) {
+            for (size_t v = s0; v < s1; ++v) {
+                if (is_bnd[v] || is_crease[v] || v_tris[v].empty()) {
+                    cand[v] = step_base[v];
+                    continue;
+                }
+                Vec3d acc{0, 0, 0};
+                double wsum = 0.0;
+                for (uint32_t ti : v_tris[v]) {
+                    const auto& t = mesh.tris[ti];
+                    const Vec3d& a = step_base[t[0]];
+                    const Vec3d& b = step_base[t[1]];
+                    const Vec3d& c = step_base[t[2]];
+                    double area = 0.5 * norm(cross(b - a, c - a));
+                    Vec3d cen = (a + b + c) * (1.0 / 3.0);
+                    double w = area + 1e-12;
+                    acc = acc + cen * w;
+                    wsum += w;
+                }
+                if (wsum > 1e-15) {
+                    Vec3d d = (acc / wsum) - step_base[v];
+                    Vec3d d_tan = d - vn[v] * dot(d, vn[v]);
+                    double dm = norm(d_tan);
+                    if (dm > max_tan_step) d_tan = d_tan * (max_tan_step / dm);
+                    cand[v] = step_base[v] + d_tan * lambda_tan;
+                } else {
+                    cand[v] = step_base[v];
+                }
             }
-            Vec3d acc{0, 0, 0};
-            double wsum = 0.0;
-            for (uint32_t ti : v_tris[v]) {
-                const auto& t = mesh.tris[ti];
-                const Vec3d& a = step_base[t[0]];
-                const Vec3d& b = step_base[t[1]];
-                const Vec3d& c = step_base[t[2]];
-                double area = 0.5 * norm(cross(b - a, c - a));
-                Vec3d cen = (a + b + c) * (1.0 / 3.0);
-                double w = area + 1e-12;
-                acc = acc + cen * w;
-                wsum += w;
-            }
-            if (wsum > 1e-15) {
-                Vec3d d = (acc / wsum) - step_base[v];
-                Vec3d d_tan = d - vn[v] * dot(d, vn[v]);
-                double dm = norm(d_tan);
-                if (dm > max_tan_step) d_tan = d_tan * (max_tan_step / dm);
-                cand[v] = step_base[v] + d_tan * lambda_tan;
-            } else {
-                cand[v] = step_base[v];
-            }
-        }
+        });
 
         // 2. Batch Exact C^infinity OD-GWN Zero-Level-Set Projection!
         auto tp0 = std::chrono::steady_clock::now();
@@ -1312,90 +1314,92 @@ inline void bilateral_normal_fair_exact(TriMesh& mesh,
 
     std::vector<Vec3d> fn = g_fn;
     for (int it = 0; it < nrm_iters; ++it) {
-        #pragma omp parallel for schedule(static) if(nt > 8192)
-        for (int64_t ti64 = 0; ti64 < static_cast<int64_t>(nt); ++ti64) {
-            uint32_t ti = static_cast<uint32_t>(ti64);
-            const Vec3d gi = fn[ti];
-            const Vec3d ci = tri_cen[ti];
-            Vec3d acc = gi * (tri_area[ti] + 1e-12);
-            const auto& t = mesh.tris[ti];
-            for (int k = 0; k < 3; ++k) {
-                for (uint32_t tj : v_tris[t[k]]) {
-                    if (tj == ti) continue;
-                    const Vec3d gj = fn[tj];
-                    Vec3d dg = gi - gj;
-                    Vec3d dc = ci - tri_cen[tj];
-                    double w = (tri_area[tj] + 1e-12) *
-                               std::exp(-dot(dc, dc) * inv_2ss2) *
-                               std::exp(-dot(dg, dg) * inv_2sn2);
-                    acc = acc + gj * w;
+        parallel_for_range(nt, 4096, 256, [&](size_t s0, size_t s1) {
+            for (size_t ti_s = s0; ti_s < s1; ++ti_s) {
+                uint32_t ti = static_cast<uint32_t>(ti_s);
+                const Vec3d gi = fn[ti];
+                const Vec3d ci = tri_cen[ti];
+                Vec3d acc = gi * (tri_area[ti] + 1e-12);
+                const auto& t = mesh.tris[ti];
+                for (int k = 0; k < 3; ++k) {
+                    for (uint32_t tj : v_tris[t[k]]) {
+                        if (tj == ti) continue;
+                        const Vec3d gj = fn[tj];
+                        Vec3d dg = gi - gj;
+                        Vec3d dc = ci - tri_cen[tj];
+                        double w = (tri_area[tj] + 1e-12) *
+                                   std::exp(-dot(dc, dc) * inv_2ss2) *
+                                   std::exp(-dot(dg, dg) * inv_2sn2);
+                        acc = acc + gj * w;
+                    }
                 }
+                double m = norm(acc);
+                fn_next[ti] = (m > 1e-15) ? (acc / m) : gi;
             }
-            double m = norm(acc);
-            fn_next[ti] = (m > 1e-15) ? (acc / m) : gi;
-        }
+        });
         fn.swap(fn_next);
     }
 
     // 2. Data-Anchored Volume-Preserving Sun-Rosin Vertex Alignment to Filtered Face Normals
     const std::vector<Vec3d> safe_verts = mesh.verts;
     const std::vector<HPointD> safe_exact = exact_v;
-    const int v_iters = std::min(10, std::max(5, nrm_iters));
+    const int v_iters = (anchor_w >= 0.65) ? 3 : std::min(10, std::max(5, nrm_iters));
     const double max_total_shift = 1.05 * cell_h;
-    const double aw = std::clamp(anchor_w, 0.0, 0.35);
+    const double aw = std::clamp(anchor_w, 0.0, 0.85);
+    const double dn_scale = (anchor_w >= 0.65) ? 0.15 : 0.65;
     std::vector<Vec3d> v_next(nv);
 
     for (int vit = 0; vit < v_iters; ++vit) {
         // Recompute current triangle centroids & areas
-        #pragma omp parallel for schedule(static) if(nt > 8192)
-        for (int64_t ti64 = 0; ti64 < static_cast<int64_t>(nt); ++ti64) {
-            size_t ti = static_cast<size_t>(ti64);
-            const auto& t = mesh.tris[ti];
-            const Vec3d& a = mesh.verts[t[0]];
-            const Vec3d& b = mesh.verts[t[1]];
-            const Vec3d& c = mesh.verts[t[2]];
-            tri_area[ti] = 0.5 * norm(cross(b - a, c - a));
-            tri_cen[ti] = (a + b + c) * (1.0 / 3.0);
-        }
+        parallel_for_range(nt, 4096, 256, [&](size_t s0, size_t s1) {
+            for (size_t ti = s0; ti < s1; ++ti) {
+                const auto& t = mesh.tris[ti];
+                const Vec3d& a = mesh.verts[t[0]];
+                const Vec3d& b = mesh.verts[t[1]];
+                const Vec3d& c = mesh.verts[t[2]];
+                tri_area[ti] = 0.5 * norm(cross(b - a, c - a));
+                tri_cen[ti] = (a + b + c) * (1.0 / 3.0);
+            }
+        });
 
-        #pragma omp parallel for schedule(static) if(nv > 8192)
-        for (int64_t ii = 0; ii < static_cast<int64_t>(nv); ++ii) {
-            size_t v = static_cast<size_t>(ii);
-            if (is_bnd[v] || v_tris[v].empty()) {
-                v_next[v] = safe_verts[v];
-                continue;
+        parallel_for_range(nv, 4096, 256, [&](size_t s0, size_t s1) {
+            for (size_t v = s0; v < s1; ++v) {
+                if (is_bnd[v] || v_tris[v].empty()) {
+                    v_next[v] = safe_verts[v];
+                    continue;
+                }
+                const Vec3d pv = mesh.verts[v];
+                Vec3d disp_n{0, 0, 0};
+                Vec3d cen_acc{0, 0, 0};
+                Vec3d n_acc{0, 0, 0};
+                double wsum = 0.0;
+                for (uint32_t ti : v_tris[v]) {
+                    double w = tri_area[ti] + 1e-12;
+                    const Vec3d& nf = fn[ti];
+                    double proj_d = dot(nf, tri_cen[ti] - pv);
+                    disp_n = disp_n + nf * (w * proj_d);
+                    cen_acc = cen_acc + tri_cen[ti] * w;
+                    n_acc = n_acc + nf * w;
+                    wsum += w;
+                }
+                if (wsum > 1e-15) {
+                    Vec3d dn = disp_n / wsum;
+                    // Gentle tangential regularization + data-fidelity anchor keeps detail crisp!
+                    Vec3d nv_u = normalize(n_acc);
+                    Vec3d dc = (cen_acc / wsum) - pv;
+                    Vec3d d_tan = dc - nv_u * dot(dc, nv_u);
+                    Vec3d d_anc = safe_verts[v] - pv;
+                    Vec3d d_anc_n = nv_u * dot(d_anc, nv_u);
+                    Vec3d cand = pv + dn * dn_scale + d_anc_n * aw + d_tan * 0.12;
+                    Vec3d tot = cand - safe_verts[v];
+                    double tm = norm(tot);
+                    if (tm > max_total_shift) cand = safe_verts[v] + tot * (max_total_shift / tm);
+                    v_next[v] = cand;
+                } else {
+                    v_next[v] = pv;
+                }
             }
-            const Vec3d pv = mesh.verts[v];
-            Vec3d disp_n{0, 0, 0};
-            Vec3d cen_acc{0, 0, 0};
-            Vec3d n_acc{0, 0, 0};
-            double wsum = 0.0;
-            for (uint32_t ti : v_tris[v]) {
-                double w = tri_area[ti] + 1e-12;
-                const Vec3d& nf = fn[ti];
-                double proj_d = dot(nf, tri_cen[ti] - pv);
-                disp_n = disp_n + nf * (w * proj_d);
-                cen_acc = cen_acc + tri_cen[ti] * w;
-                n_acc = n_acc + nf * w;
-                wsum += w;
-            }
-            if (wsum > 1e-15) {
-                Vec3d dn = disp_n / wsum;
-                // Gentle tangential regularization + data-fidelity anchor keeps detail crisp!
-                Vec3d nv_u = normalize(n_acc);
-                Vec3d dc = (cen_acc / wsum) - pv;
-                Vec3d d_tan = dc - nv_u * dot(dc, nv_u);
-                Vec3d d_anc = safe_verts[v] - pv;
-                Vec3d d_anc_n = nv_u * dot(d_anc, nv_u);
-                Vec3d cand = pv + dn * 0.65 + d_anc_n * aw + d_tan * 0.12;
-                Vec3d tot = cand - safe_verts[v];
-                double tm = norm(tot);
-                if (tm > max_total_shift) cand = safe_verts[v] + tot * (max_total_shift / tm);
-                v_next[v] = cand;
-            } else {
-                v_next[v] = pv;
-            }
-        }
+        });
         mesh.verts.swap(v_next);
     }
 
@@ -1771,10 +1775,11 @@ inline void fair_and_refine_smooth_surface(TriMesh& mesh,
 
     // Build exact HPointD array once (maintained incrementally across all stages!)
     std::vector<HPointD> exact_v(mesh.verts.size());
-    #pragma omp parallel for schedule(static) if(mesh.verts.size() > 8192)
-    for (int64_t i = 0; i < static_cast<int64_t>(mesh.verts.size()); ++i) {
-        exact_v[static_cast<size_t>(i)] = detail_fair::to_exact_hp(mesh.verts[static_cast<size_t>(i)]);
-    }
+    parallel_for_range(mesh.verts.size(), 4096, 512, [&](size_t s0, size_t s1) {
+        for (size_t i = s0; i < s1; ++i) {
+            exact_v[i] = detail_fair::to_exact_hp(mesh.verts[i]);
+        }
+    });
     mesh.has_exact = false;
     mesh.exact_verts.clear();
 

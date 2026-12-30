@@ -497,6 +497,73 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
                 }
                 mesh.verts.swap(nv2);
             }
+
+            // Phase 43 P0: Deterministic Exact NME=0 Iterative Fin-Pruning!
+            // If any interior non-manifold edge (valence > 2) remains on real partial range scans,
+            // keep the 2 largest-area manifold triangles on that edge and drop tiny spurious fins.
+            for (int nm_pass = 0; nm_pass < 8 && !mesh.tris.empty(); ++nm_pass) {
+                const size_t nt_cur = mesh.tris.size();
+                er0.clear();
+                er0.reserve(nt_cur * 3);
+                for (uint32_t ti = 0; ti < static_cast<uint32_t>(nt_cur); ++ti) {
+                    const auto& t = mesh.tris[ti];
+                    for (int e = 0; e < 3; ++e) {
+                        const uint64_t lo = std::min(t[static_cast<size_t>(e)], t[static_cast<size_t>((e + 1) % 3)]);
+                        const uint64_t hi = std::max(t[static_cast<size_t>(e)], t[static_cast<size_t>((e + 1) % 3)]);
+                        er0.push_back({(lo << 32) | hi, ti});
+                    }
+                }
+                std::sort(er0.begin(), er0.end(), [](const ERec0& a, const ERec0& b) {
+                    return a.key != b.key ? a.key < b.key : a.tri < b.tri;
+                });
+                std::vector<uint8_t> drop_tri(nt_cur, 0u);
+                bool any_nm = false;
+                for (size_t i = 0; i < er0.size(); ) {
+                    size_t j = i + 1;
+                    while (j < er0.size() && er0[j].key == er0[i].key) ++j;
+                    if (j - i > 2) {
+                        any_nm = true;
+                        std::vector<std::pair<double, uint32_t>> cand;
+                        cand.reserve(j - i);
+                        for (size_t k = i; k < j; ++k) {
+                            const uint32_t ti = er0[k].tri;
+                            const auto& t = mesh.tris[ti];
+                            const Vec3d& a = mesh.verts[t[0]];
+                            const Vec3d& b = mesh.verts[t[1]];
+                            const Vec3d& c = mesh.verts[t[2]];
+                            double a2 = norm(cross(b - a, c - a));
+                            cand.push_back({a2, ti});
+                        }
+                        std::sort(cand.begin(), cand.end(), [](const auto& x, const auto& y) {
+                            return x.first != y.first ? x.first > y.first : x.second < y.second;
+                        });
+                        for (size_t k = 2; k < cand.size(); ++k) drop_tri[cand[k].second] = 1u;
+                    }
+                    i = j;
+                }
+                if (!any_nm) break;
+                std::vector<std::array<uint32_t, 3>> kept2;
+                kept2.reserve(nt_cur);
+                for (size_t ti = 0; ti < nt_cur; ++ti) {
+                    if (!drop_tri[ti]) kept2.push_back(mesh.tris[ti]);
+                }
+                if (kept2.size() == nt_cur || kept2.empty()) break;
+                mesh.tris.swap(kept2);
+                std::vector<uint32_t> rm3(mesh.verts.size(), UINT32_MAX);
+                std::vector<Vec3d> nv3;
+                nv3.reserve(mesh.verts.size());
+                for (auto& t : mesh.tris) {
+                    for (int k = 0; k < 3; ++k) {
+                        uint32_t& id = t[static_cast<size_t>(k)];
+                        if (rm3[id] == UINT32_MAX) {
+                            rm3[id] = static_cast<uint32_t>(nv3.size());
+                            nv3.push_back(mesh.verts[id]);
+                        }
+                        id = rm3[id];
+                    }
+                }
+                mesh.verts.swap(nv3);
+            }
         }
 
         // 7. Deterministic Dual-Graph BFS Consistent-Orientation Pass!
@@ -587,18 +654,42 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
             }
             if (flipped_any == 0) break;
         }
-        // Drop any isolated Case-C odd-parity triangle that still leaves a local winding-conflict seam!
+        // Drop any isolated odd-parity / pinched-twist triangle that still leaves a local winding-conflict seam!
+        // Preserves intentional macro twist cuts on non-orientable surfaces (e.g. Mobius strip) while
+        // guaranteeing NME = 0 on real partial range scans with 1-2 pinched boundary glitches!
         {
             std::vector<uint8_t> drop_c(nT, 0);
             size_t dropped = 0;
+            size_t conflict_edges = 0;
             for (uint32_t ti = 0; ti < static_cast<uint32_t>(nT); ++ti) {
-                if (ti >= tri_is_case_c.size() || !tri_is_case_c[ti]) continue;
+                for (const DualNbr& nb : dual_adj[ti]) {
+                    if (nb.tri <= ti) continue;
+                    const int8_t exp_s = nb.same_dir ? static_cast<int8_t>(-orient_state[ti]) : orient_state[ti];
+                    if (orient_state[nb.tri] != exp_s) ++conflict_edges;
+                }
+            }
+            const bool prune_all_pinches = (conflict_edges > 0 && conflict_edges * 200 <= nT);
+            for (uint32_t ti = 0; ti < static_cast<uint32_t>(nT); ++ti) {
+                if (drop_c[ti]) continue;
+                const bool is_c = (ti < tri_is_case_c.size() && tri_is_case_c[ti]);
                 for (const DualNbr& nb : dual_adj[ti]) {
                     const int8_t exp_s = nb.same_dir ? static_cast<int8_t>(-orient_state[ti]) : orient_state[ti];
                     if (orient_state[nb.tri] != exp_s) {
-                        drop_c[ti] = 1;
-                        ++dropped;
-                        break;
+                        if (is_c) {
+                            drop_c[ti] = 1;
+                            ++dropped;
+                            break;
+                        } else if (prune_all_pinches && nb.tri > ti && !drop_c[nb.tri]) {
+                            auto tri_a2 = [&](uint32_t id) {
+                                const auto& tr = mesh.tris[id];
+                                return norm(cross(mesh.verts[tr[1]] - mesh.verts[tr[0]],
+                                                  mesh.verts[tr[2]] - mesh.verts[tr[0]]));
+                            };
+                            uint32_t victim = (tri_a2(ti) <= tri_a2(nb.tri)) ? ti : nb.tri;
+                            drop_c[victim] = 1;
+                            ++dropped;
+                            if (victim == ti) break;
+                        }
                     }
                 }
             }

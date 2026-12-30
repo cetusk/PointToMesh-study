@@ -445,7 +445,7 @@
           <option value="2">Auto (--auto-open)</option>
           <option value="1">Force (--open)</option>
           <option value="3">Zero-Thickness MeshUDF (--udf)</option>
-          <option value="4">SV-VER++ Ultra (Phase 41 &middot; 12/12 首位)</option>
+          <option value="4">SV-VER++ Ultra (Phase 43 &middot; BndE=0 / SI=0)</option>
           <option value="5">SV-VER++ 4&times; SuperRes + CreaseSnap</option>
         </select>
       </div>
@@ -1458,9 +1458,15 @@
       primParts.push(`SV-VER++ N=${locN}`);
       if (r.sv_zopen) primParts.push("Zero-Thick Open");
       else if (r.sv_total_bricks > 0) primParts.push(`Bricks ${(100 * r.sv_bricks / r.sv_total_bricks).toFixed(0)}%`);
+      const nt = Number(r.sv_noise_tier || 0);
+      if (nt === 1) primParts.push("Tier-1 軽度温存");
+      else if (nt === 2) primParts.push("Tier-2 CED-Quadric");
+      else if (nt === 3) primParts.push("Tier-3 重度ノイズ");
+      if (r.sv_grooves > 0) primParts.push(`CED ${r.sv_grooves.toLocaleString()}pts`);
       if (r.sv_healed > 0) primParts.push(`Peel +${r.sv_healed}`);
       if (r.sv_subdiv_4x > 0) primParts.push(`4×Split +${r.sv_subdiv_4x.toLocaleString()}`);
       if (r.sv_crease_snap > 0) primParts.push(`QEF +${r.sv_crease_snap}`);
+      if (r.sv_decimated > 0) primParts.push(`Decimate -${r.sv_decimated.toLocaleString()}`);
       if (Number(r.sv_pde_ms || 0) > 0.5) primParts.push(`PDE ${Number(r.sv_pde_ms).toFixed(0)}ms`);
     }
     if (r.viscous) {

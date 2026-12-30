@@ -266,6 +266,8 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         sopt.super_res_4x = opt.sv_ver_4x;
         sopt.peel_pinholes = opt.sv_ver_peel;
         sopt.groove_rescue = opt.sv_ver_groove;
+        sopt.enable_decimate = opt.use_decimate;
+        sopt.decimate_ang_deg = opt.decimate_ang_deg;
         sopt.force_open_sheet = opt.open_mode;
         out_mesh = p2m::reconstruct_sv_ver(raw_world_pts, sopt, &out_st.sv_ver_stats, unnormalize_output);
         out_st.tf = out_st.sv_ver_stats.tf;
@@ -2279,6 +2281,7 @@ static int run_one_cli(int argc, char** argv) {
               << ",\"sv_subdiv_4x\":" << st.sv_ver_stats.subdiv_4x_edges
               << ",\"sv_crease_snap\":" << st.sv_ver_stats.crease_snapped_edges
               << ",\"sv_grooves\":" << st.sv_ver_stats.groove_rescued_pts
+              << ",\"sv_decimated\":" << st.sv_ver_stats.decimated_edges
               << ",\"sv_noise_tier\":" << st.sv_ver_stats.noise_tier
               << ",\"sv_noise_nr\":" << st.sv_ver_stats.noise_ratio
               << ",\"sv_noise_sig\":" << st.sv_ver_stats.noise_sigma

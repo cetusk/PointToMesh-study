@@ -185,6 +185,7 @@ struct RunnerOptions {
     bool sv_ver_zopen = true;
     bool sv_ver_4x = false;
     bool sv_ver_peel = true;
+    bool sv_ver_groove = true;
 };
 
 struct SingleRunStats {
@@ -264,6 +265,7 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         sopt.zero_thick_open = opt.sv_ver_zopen;
         sopt.super_res_4x = opt.sv_ver_4x;
         sopt.peel_pinholes = opt.sv_ver_peel;
+        sopt.groove_rescue = opt.sv_ver_groove;
         sopt.force_open_sheet = opt.open_mode;
         out_mesh = p2m::reconstruct_sv_ver(raw_world_pts, sopt, &out_st.sv_ver_stats, unnormalize_output);
         out_st.tf = out_st.sv_ver_stats.tf;
@@ -2007,6 +2009,7 @@ static int run_one_cli(int argc, char** argv) {
             else if (a == "--sv-ver-4x") { opt.use_sv_ver = true; opt.sv_ver_4x = true; }
             else if (a == "--sv-ver-no-4x") { opt.use_sv_ver = true; opt.sv_ver_4x = false; }
             else if (a == "--sv-ver-no-peel") { opt.use_sv_ver = true; opt.sv_ver_peel = false; }
+            else if (a == "--sv-ver-no-groove") { opt.use_sv_ver = true; opt.sv_ver_groove = false; }
             else if (a == "--viscosity" && i + 1 < argc) { opt.use_viscous = true; opt.viscosity = std::clamp(std::stod(argv[++i]), 0.0, 1.0); }
             else if (a == "--viscous-blank") { opt.use_viscous = true; opt.viscous_blank = true; }
             else if (a == "--paste-recipe" && i + 1 < argc) { opt.use_viscous = true; opt.paste_recipe_path = argv[++i]; }
@@ -2275,6 +2278,7 @@ static int run_one_cli(int argc, char** argv) {
               << ",\"sv_healed\":" << st.sv_ver_stats.healed_pinholes
               << ",\"sv_subdiv_4x\":" << st.sv_ver_stats.subdiv_4x_edges
               << ",\"sv_crease_snap\":" << st.sv_ver_stats.crease_snapped_edges
+              << ",\"sv_grooves\":" << st.sv_ver_stats.groove_rescued_pts
               << ",\"sv_zopen\":" << (st.sv_ver_stats.used_zero_thick_open ? "true" : "false")
               << ",\"sparse_corners\":" << st.sparse_corners
               << ",\"input_fmt\":\"" << cloud.format << "\""

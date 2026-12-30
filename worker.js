@@ -2,7 +2,7 @@
 // Runs 100% locally off main thread (zero COOP/COEP required).
 // Includes Phase 44 SV-VER++ (CED-Quadric, BndE=0, NME=0, Lean-Verified Kernel) +
 // Interactive Viscous Envelope & Macro Paste-Sculpting Studio (Coat / Add / Smooth / Thin / Peel).
-const WASM_VER = 'p44';
+const WASM_VER = 'p45';
 importScripts('./wasm/p2m_wasm.js?v=' + WASM_VER);
 
 let wasmReady = null;

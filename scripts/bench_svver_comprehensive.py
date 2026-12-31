@@ -28,6 +28,8 @@ import numpy as np
 import open3d as o3d
 import pymeshlab
 from PIL import Image, ImageDraw, ImageFont
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 warnings.filterwarnings("ignore")
@@ -130,9 +132,21 @@ def estimate_ref_normals(ref_pts: np.ndarray) -> np.ndarray:
     return np.asarray(pcd.normals, dtype=np.float64)
 
 
+def _empty_metrics() -> dict:
+    return {
+        "cd": None, "rms": None, "p95": None, "hd": None,
+        "f1_025": None, "f1_05": None, "f1_10": None, "nc": None,
+        "mean_min_ang": None, "p05_min_ang": None, "mean_q": None,
+        "sliver_pct": None, "edge_cv": None,
+        "mean_dih": None, "p90_dih": None, "fold_pct": None,
+        "n_comp": 0, "extra_comp": None, "giant_comp_pct": None,
+        "n_bnd_loops": None, "n_flip_e": None,
+    }
+
+
 def compute_metrics(verts: np.ndarray, faces: np.ndarray, ref_pts: np.ndarray, ref_normals: np.ndarray, rng: np.random.Generator) -> dict:
     if len(verts) == 0 or len(faces) == 0:
-        return {"cd": None, "p95": None, "f1_05": None, "nc": None, "sliver_pct": None}
+        return _empty_metrics()
 
     v0 = verts[faces[:, 0]]
     v1 = verts[faces[:, 1]]
@@ -146,9 +160,9 @@ def compute_metrics(verts: np.ndarray, faces: np.ndarray, ref_pts: np.ndarray, r
     areas = np.where(np.isfinite(areas) & (areas > 0.0), areas, 0.0)
     tot_area = float(areas.sum())
     if not math.isfinite(tot_area) or tot_area <= 1e-18:
-        return {"cd": None, "p95": None, "f1_05": None, "nc": None, "sliver_pct": None}
+        return _empty_metrics()
 
-    # Sliver percentage (< 15 deg min interior angle)
+    # --- Mesh Element Quality ---
     l0 = np.linalg.norm(e0, axis=1) + 1e-15
     l1 = np.linalg.norm(e1, axis=1) + 1e-15
     l2 = np.linalg.norm(e2, axis=1) + 1e-15
@@ -156,8 +170,98 @@ def compute_metrics(verts: np.ndarray, faces: np.ndarray, ref_pts: np.ndarray, r
     c1 = np.clip(np.sum((-e0) * e2, axis=1) / (l0 * l2), -1.0, 1.0)
     c2 = np.clip(np.sum((-e1) * (-e2), axis=1) / (l1 * l2), -1.0, 1.0)
     min_ang = np.degrees(np.minimum(np.arccos(c0), np.minimum(np.arccos(c1), np.arccos(c2))))
+    mean_min_ang = float(np.mean(min_ang))
+    p05_min_ang = float(np.percentile(min_ang, 5))
     sliver_pct = float(100.0 * np.mean(min_ang < 15.0))
+    # Equilateral triangle quality Q = 4*sqrt(3)*A / (l0^2 + l1^2 + l2^2) in [0, 1]
+    tri_q = np.clip((4.0 * math.sqrt(3.0) * areas) / np.maximum(l0 * l0 + l1 * l1 + l2 * l2, 1e-30), 0.0, 1.0)
+    mean_q = float(np.mean(tri_q))
 
+    fn = cross / np.maximum(area2[:, None], 1e-15)
+
+    # --- Topological Cleanliness & Dihedral Smoothness ---
+    # Connected components over active (face-referenced) vertices
+    active_v, inv_f = np.unique(faces.ravel(), return_inverse=True)
+    f_loc = inv_f.reshape(-1, 3)
+    n_av = len(active_v)
+    u_cc = np.concatenate([f_loc[:, 0], f_loc[:, 1], f_loc[:, 2]])
+    v_cc = np.concatenate([f_loc[:, 1], f_loc[:, 2], f_loc[:, 0]])
+    adj = coo_matrix((np.ones(len(u_cc), dtype=np.int8), (u_cc, v_cc)), shape=(n_av, n_av))
+    n_comp, v_labels = connected_components(adj, directed=False)
+    n_comp = int(n_comp)
+    extra_comp = max(0, n_comp - 1)
+    f_comp = v_labels[f_loc[:, 0]]
+    comp_areas = np.bincount(f_comp, weights=areas, minlength=n_comp)
+    giant_comp_pct = float(100.0 * comp_areas.max() / tot_area) if tot_area > 0 else 0.0
+
+    # Directed half-edges -> undirected edge grouping
+    n_f = len(faces)
+    he_u = np.concatenate([f_loc[:, 0], f_loc[:, 1], f_loc[:, 2]]).astype(np.int64)
+    he_v = np.concatenate([f_loc[:, 1], f_loc[:, 2], f_loc[:, 0]]).astype(np.int64)
+    he_f = np.tile(np.arange(n_f, dtype=np.int64), 3)
+    lo = np.minimum(he_u, he_v)
+    hi = np.maximum(he_u, he_v)
+    ekey = lo * np.int64(n_av) + hi
+    sgn = (he_u < he_v)
+
+    order = np.argsort(ekey, kind="mergesort")
+    ks = ekey[order]
+    fs = he_f[order]
+    ss = sgn[order]
+    los = lo[order]
+    his = hi[order]
+
+    # Run-length encoding of identical undirected edges
+    change = np.empty(len(ks) + 1, dtype=bool)
+    change[0] = True
+    change[-1] = True
+    change[1:-1] = ks[1:] != ks[:-1]
+    starts = np.flatnonzero(change[:-1])
+    counts = np.diff(np.flatnonzero(change))
+
+    # Unique edge-length CV (regularity)
+    uniq_u = active_v[los[starts]]
+    uniq_v = active_v[his[starts]]
+    elens = np.linalg.norm(verts[uniq_u] - verts[uniq_v], axis=1)
+    el_mean = float(np.mean(elens)) if len(elens) > 0 else 0.0
+    edge_cv = float(np.std(elens) / el_mean) if el_mean > 1e-15 else 0.0
+
+    # Boundary loops (connected components of degree-1 boundary edges)
+    bnd_idx = starts[counts == 1]
+    if len(bnd_idx) == 0:
+        n_bnd_loops = 0
+    else:
+        bu = los[bnd_idx]
+        bv = his[bnd_idx]
+        b_nodes, b_inv = np.unique(np.concatenate([bu, bv]), return_inverse=True)
+        bu_loc = b_inv[: len(bu)]
+        bv_loc = b_inv[len(bu) :]
+        b_adj = coo_matrix((np.ones(len(bu_loc), dtype=np.int8), (bu_loc, bv_loc)), shape=(len(b_nodes), len(b_nodes)))
+        n_bnd_loops = int(connected_components(b_adj, directed=False)[0])
+
+    # Interior manifold edges (count == 2): orientation consistency & dihedral angles
+    int_idx = starts[counts == 2]
+    if len(int_idx) > 0:
+        fa = fs[int_idx]
+        fb = fs[int_idx + 1]
+        sa = ss[int_idx]
+        sb = ss[int_idx + 1]
+        flipped = (sa == sb)
+        n_flip_e = int(np.sum(flipped))
+        dots = np.sum(fn[fa] * fn[fb], axis=1)
+        # Align normal sign on flipped pairs to measure true geometric bending angle
+        dots_aligned = np.where(flipped, -dots, dots)
+        dih = np.degrees(np.arccos(np.clip(dots_aligned, -1.0, 1.0)))
+        mean_dih = float(np.mean(dih))
+        p90_dih = float(np.percentile(dih, 90))
+        fold_pct = float(100.0 * np.mean(dih > 120.0))
+    else:
+        n_flip_e = 0
+        mean_dih = None
+        p90_dih = None
+        fold_pct = None
+
+    # --- Standard Academic Geometric Metrics ---
     # Area-weighted uniform surface sampling (40K samples)
     n_samp = 40000
     probs = areas / tot_area
@@ -168,7 +272,6 @@ def compute_metrics(verts: np.ndarray, faces: np.ndarray, ref_pts: np.ndarray, r
     w1 = (r1 * (1.0 - r2))[:, None]
     w2 = (r1 * r2)[:, None]
     samp_pts = w0 * v0[f_idx] + w1 * v1[f_idx] + w2 * v2[f_idx]
-    fn = cross / np.maximum(area2[:, None], 1e-15)
     samp_n = fn[f_idx]
 
     # Subsample ref if huge (>80K) for speed
@@ -186,11 +289,18 @@ def compute_metrics(verts: np.ndarray, faces: np.ndarray, ref_pts: np.ndarray, r
     d_r2m, idx_r2m = t_mesh.query(r_eval, workers=-1)
 
     cd = float(0.5 * (d_m2r.mean() + d_r2m.mean()) * 1000.0)
+    rms = float(math.sqrt(0.5 * (float(np.mean(d_m2r * d_m2r)) + float(np.mean(d_r2m * d_r2m)))) * 1000.0)
     p95 = float(max(np.percentile(d_m2r, 95), np.percentile(d_r2m, 95)) * 1000.0)
-    tau = 0.005  # 0.5% of unit diagonal
-    prec = float(np.mean(d_m2r <= tau))
-    rec = float(np.mean(d_r2m <= tau))
-    f1_05 = float(100.0 * (2.0 * prec * rec / (prec + rec))) if (prec + rec) > 0 else 0.0
+    hd = float(max(float(d_m2r.max()), float(d_r2m.max())) * 1000.0)
+
+    def _f1(tau: float) -> float:
+        prec = float(np.mean(d_m2r <= tau))
+        rec = float(np.mean(d_r2m <= tau))
+        return float(100.0 * (2.0 * prec * rec / (prec + rec))) if (prec + rec) > 0 else 0.0
+
+    f1_025 = _f1(0.0025)
+    f1_05 = _f1(0.0050)
+    f1_10 = _f1(0.0100)
 
     # Unsigned normal consistency (invariant to arbitrary global flip)
     nc1 = float(np.mean(np.abs(np.sum(samp_n * rn_eval[idx_m2r], axis=1))))
@@ -199,10 +309,26 @@ def compute_metrics(verts: np.ndarray, faces: np.ndarray, ref_pts: np.ndarray, r
 
     return {
         "cd": round(cd, 3),
+        "rms": round(rms, 3),
         "p95": round(p95, 3),
+        "hd": round(hd, 3),
+        "f1_025": round(f1_025, 2),
         "f1_05": round(f1_05, 2),
+        "f1_10": round(f1_10, 2),
         "nc": round(nc, 4),
+        "mean_min_ang": round(mean_min_ang, 2),
+        "p05_min_ang": round(p05_min_ang, 2),
+        "mean_q": round(mean_q, 4),
         "sliver_pct": round(sliver_pct, 2),
+        "edge_cv": round(edge_cv, 3),
+        "mean_dih": round(mean_dih, 2) if mean_dih is not None else None,
+        "p90_dih": round(p90_dih, 2) if p90_dih is not None else None,
+        "fold_pct": round(fold_pct, 2) if fold_pct is not None else None,
+        "n_comp": n_comp,
+        "extra_comp": extra_comp,
+        "giant_comp_pct": round(giant_comp_pct, 2),
+        "n_bnd_loops": n_bnd_loops,
+        "n_flip_e": n_flip_e,
     }
 
 
@@ -558,19 +684,37 @@ def main():
                 met = compute_metrics(v, f, ds["pts_gt"], ds["ref_n"], rng)
             else:
                 aud = {"verts": 0, "tris": 0, "si": -1, "bnd_e": -1, "nme": -1, "nmv": -1, "deg": -1, "chi": 0, "wt": False}
-                met = {"cd": None, "p95": None, "f1_05": None, "nc": None, "sliver_pct": None}
+                met = _empty_metrics()
 
             if ds["is_open"]:
                 zero_defect = (aud["tris"] >= 4 and aud["si"] == 0 and aud["nme"] == 0 and aud["deg"] == 0)
             else:
                 zero_defect = (aud["tris"] >= 4 and aud["si"] == 0 and aud["bnd_e"] == 0 and aud["nme"] == 0 and aud["deg"] == 0)
 
+            n_flip = met.get("n_flip_e")
+            strict_manifold = bool(zero_defect and aud["nmv"] == 0 and n_flip == 0)
+            chi_gt = ds["chi_gt"]
+            chi_err = abs(aud["chi"] - chi_gt) if (chi_gt is not None and aud["tris"] >= 4) else None
+            exact_chi = bool(aud["chi"] == chi_gt and aud["tris"] >= 4) if chi_gt is not None else None
+            expected_loops_ok = (
+                (met.get("n_bnd_loops") == 0) if not ds["is_open"]
+                else (met.get("n_bnd_loops") == 1 if ds["key"] == "open_hemisphere" else True)
+            )
+            exact_topo = (
+                bool(strict_manifold and met.get("n_comp") == 1 and exact_chi and expected_loops_ok)
+                if chi_gt is not None else None
+            )
+            total_defects = (
+                int(aud["si"] + aud["nme"] + aud["nmv"] + aud["deg"] + (n_flip or 0) + (0 if ds["is_open"] else aud["bnd_e"]))
+                if aud["tris"] >= 4 else None
+            )
+
             rec = {
                 "dataset": ds["key"],
                 "label": ds["label"],
                 "track": ds["track"],
                 "is_open": ds["is_open"],
-                "chi_gt": ds["chi_gt"],
+                "chi_gt": chi_gt,
                 "n_pts": ds["n_pts"],
                 "method": mkey,
                 "method_label": mlabel,
@@ -582,8 +726,13 @@ def main():
                 "nmv": aud["nmv"],
                 "deg": aud["deg"],
                 "chi": aud["chi"],
+                "chi_err": chi_err,
+                "exact_chi": exact_chi,
+                "exact_topo": exact_topo,
                 "wt": aud["wt"],
                 "zero_defect": zero_defect,
+                "strict_manifold": strict_manifold,
+                "total_defects": total_defects,
                 **met,
                 "error": err,
             }
@@ -598,52 +747,89 @@ def main():
             zd_tag = "PASS" if zero_defect else "FAIL"
             print(
                 f"  {mlabel:24s} | {str(rec['time_ms']):>7s}ms | tris={rec['tris']:>7d} | "
-                f"CD={str(rec['cd']):>6s} P95={str(rec['p95']):>6s} F1={str(rec['f1_05']):>5s}% NC={str(rec['nc']):>6s} | "
-                f"SI={rec['si']:>4d} BE={rec['bnd_e']:>5d} NME={rec['nme']:>4d} chi={rec['chi']:>4d} [{zd_tag}]"
+                f"CD={str(rec['cd']):>6s} RMS={str(rec['rms']):>6s} HD={str(rec['hd']):>6s} F1@25={str(rec['f1_025']):>5s}% NC={str(rec['nc']):>6s} | "
+                f"Q={str(rec['mean_q']):>6s} Ang={str(rec['mean_min_ang']):>5s} Fold={str(rec['fold_pct']):>5s}% | "
+                f"SI={rec['si']:>4d} BE={rec['bnd_e']:>5d} NME={rec['nme']:>4d} NMV={rec['nmv']:>4d} Flip={str(rec['n_flip_e']):>4s} "
+                f"Comp={rec['n_comp']:>4d} Loop={str(rec['n_bnd_loops']):>4s} chi={rec['chi']:>4d} [{zd_tag}]"
                 + (f" ERR:{err}" if err else "")
             )
         print()
 
     # Build summary aggregates per method
+    def _mean(vals, nd=3):
+        v = [x for x in vals if x is not None]
+        return round(float(np.mean(v)), nd) if v else None
+
+    def _med(vals, nd=3):
+        v = [x for x in vals if x is not None]
+        return round(float(np.median(v)), nd) if v else None
+
     summary = []
     for mkey, mlabel, _ in METHODS:
         rows = [r for r in results if r["method"] == mkey]
         closed = [r for r in rows if not r["is_open"]]
         opens = [r for r in rows if r["is_open"]]
-        cds = [r["cd"] for r in rows if r["cd"] is not None]
-        cds_cl = [r["cd"] for r in closed if r["cd"] is not None]
-        cds_op = [r["cd"] for r in opens if r["cd"] is not None]
-        f1s = [r["f1_05"] for r in rows if r["f1_05"] is not None]
-        ncs = [r["nc"] for r in rows if r["nc"] is not None]
-        tms = [r["time_ms"] for r in rows if r["time_ms"] is not None]
-        slv = [r["sliver_pct"] for r in rows if r["sliver_pct"] is not None]
+        known_chi = [r for r in rows if r["chi_gt"] is not None]
         summary.append({
             "method": mkey,
             "method_label": mlabel,
+            # Pillar 1: Topological Cleanliness
             "zd_all": sum(1 for r in rows if r["zero_defect"]),
             "zd_closed": sum(1 for r in closed if r["zero_defect"]),
             "zd_open": sum(1 for r in opens if r["zero_defect"]),
+            "strict_mf_all": sum(1 for r in rows if r["strict_manifold"]),
             "si0_all": sum(1 for r in rows if r["si"] == 0 and r["tris"] >= 4),
             "wt_closed": sum(1 for r in closed if r["bnd_e"] == 0 and r["tris"] >= 4),
+            "orient_ok_all": sum(1 for r in rows if r["n_flip_e"] == 0 and r["tris"] >= 4),
+            "single_comp_all": sum(1 for r in rows if r["n_comp"] == 1),
+            "exact_chi_n": sum(1 for r in known_chi if r["exact_chi"]),
+            "exact_topo_n": sum(1 for r in known_chi if r["exact_topo"]),
+            "n_known_chi": len(known_chi),
+            "mean_chi_err": _mean([r["chi_err"] for r in known_chi], 2),
+            "mean_extra_comp": _mean([r["extra_comp"] for r in rows], 2),
+            "mean_giant_comp_pct": _mean([r["giant_comp_pct"] for r in rows], 2),
+            "mean_bnd_loops_closed": _mean([r["n_bnd_loops"] for r in closed], 2),
+            "mean_bnd_loops_open": _mean([r["n_bnd_loops"] for r in opens], 2),
+            "total_defects_sum": int(sum(r["total_defects"] for r in rows if r["total_defects"] is not None)),
+            "median_defects": _med([r["total_defects"] for r in rows], 1),
+            # Pillar 2: Mesh Element Quality & Smoothness
+            "mean_q": _mean([r["mean_q"] for r in rows], 4),
+            "mean_min_ang": _mean([r["mean_min_ang"] for r in rows], 2),
+            "mean_p05_min_ang": _mean([r["p05_min_ang"] for r in rows], 2),
+            "mean_sliver_pct": _mean([r["sliver_pct"] for r in rows], 2),
+            "mean_edge_cv": _mean([r["edge_cv"] for r in rows], 3),
+            "mean_dih": _mean([r["mean_dih"] for r in rows], 2),
+            "mean_fold_pct": _mean([r["fold_pct"] for r in rows], 2),
+            # Pillar 3: Standard Academic Geometric Accuracy
             "n_all": len(rows),
             "n_closed": len(closed),
             "n_open": len(opens),
-            "mean_cd_all": round(float(np.mean(cds)), 3) if cds else None,
-            "mean_cd_closed": round(float(np.mean(cds_cl)), 3) if cds_cl else None,
-            "mean_cd_open": round(float(np.mean(cds_op)), 3) if cds_op else None,
-            "mean_f1_05": round(float(np.mean(f1s)), 2) if f1s else None,
-            "mean_nc": round(float(np.mean(ncs)), 4) if ncs else None,
-            "mean_sliver_pct": round(float(np.mean(slv)), 2) if slv else None,
-            "median_time_ms": round(float(np.median(tms)), 1) if tms else None,
-            "mean_time_ms": round(float(np.mean(tms)), 1) if tms else None,
+            "mean_cd_all": _mean([r["cd"] for r in rows], 3),
+            "mean_cd_closed": _mean([r["cd"] for r in closed], 3),
+            "mean_cd_open": _mean([r["cd"] for r in opens], 3),
+            "mean_rms_all": _mean([r["rms"] for r in rows], 3),
+            "mean_rms_closed": _mean([r["rms"] for r in closed], 3),
+            "mean_p95_all": _mean([r["p95"] for r in rows], 3),
+            "mean_hd_all": _mean([r["hd"] for r in rows], 3),
+            "mean_hd_closed": _mean([r["hd"] for r in closed], 3),
+            "mean_f1_025": _mean([r["f1_025"] for r in rows], 2),
+            "mean_f1_05": _mean([r["f1_05"] for r in rows], 2),
+            "mean_f1_10": _mean([r["f1_10"] for r in rows], 2),
+            "mean_nc": _mean([r["nc"] for r in rows], 4),
+            # Pillar 4: Efficiency
+            "median_time_ms": _med([r["time_ms"] for r in rows], 1),
+            "mean_time_ms": _mean([r["time_ms"] for r in rows], 1),
         })
 
     print("=== AGGREGATE SUMMARY (13 DATASETS: 9 CLOSED + 4 OPEN/LIDAR) ===")
     for s in summary:
         print(
-            f"{s['method_label']:24s} | ZD={s['zd_all']:2d}/{s['n_all']} (Cl {s['zd_closed']}/{s['n_closed']}, Op {s['zd_open']}/{s['n_open']}) | "
-            f"SI=0:{s['si0_all']:2d}/{s['n_all']} | CD(all/cl/op)={s['mean_cd_all']}/{s['mean_cd_closed']}/{s['mean_cd_open']} | "
-            f"F1={s['mean_f1_05']}% | NC={s['mean_nc']} | Sliv={s['mean_sliver_pct']}% | med={s['median_time_ms']}ms"
+            f"{s['method_label']:22s} | ZD={s['zd_all']:2d}/13 SMF={s['strict_mf_all']:2d}/13 "
+            f"Topo={s['exact_topo_n']:2d}/{s['n_known_chi']} Comp1={s['single_comp_all']:2d}/13 "
+            f"Loops(cl/op)={s['mean_bnd_loops_closed']}/{s['mean_bnd_loops_open']} DefSum={s['total_defects_sum']:>7d} | "
+            f"Q={s['mean_q']} Ang={s['mean_min_ang']} Sliv={s['mean_sliver_pct']}% CV={s['mean_edge_cv']} Fold={s['mean_fold_pct']}% | "
+            f"CD={s['mean_cd_all']} RMS={s['mean_rms_all']} HD={s['mean_hd_all']} F1@25={s['mean_f1_025']}% F1@50={s['mean_f1_05']}% NC={s['mean_nc']} | "
+            f"med={s['median_time_ms']}ms"
         )
 
     OUT_JSON.write_text(json.dumps({"summary": summary, "results": results}, indent=2), encoding="utf-8")

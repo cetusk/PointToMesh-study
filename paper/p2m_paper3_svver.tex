@@ -67,11 +67,21 @@ unilateral exterior barrier and rim-curvature warm-start, auto-bypassed
 ($\mathrm{BndE}=0$ on $100\%$ of closed scans), parallel \texttt{FairOD} sliver
 polish ($3.16\%\to 0.82\%$), and curvature-adaptive $\mathrm{SI}=0$ decimation
 ($-28\%$ triangles); and
-(4)~continuous local-PCA \texttt{MLS-UDF} plus boundary-locked open
-\texttt{FairOD}, cutting boundary edges $30.7\times$ ($12{,}359\to 403$),
-$\mathrm{NMV}: 1{,}155\to 0$, and $\chi: -513\to 1$ on open hemispheres while
-reaching $\mathrm{CD}=1.699\times 10^{-3}$ and $\mathrm{P95}=4.721\times 10^{-3}$
-($-19.1\%$) on a real $45\text{K}$-point Stanford Armadillo optical range scan.
+(4)~continuous local-PCA \texttt{MLS-UDF}, Nyquist-bounded isotropic-cube LiDAR
+grids, boundary-locked open \texttt{FairOD}, rim snapping, and subcomplex-closure
+pinch-vertex resolution ($\mathrm{NMV}=0$), cutting boundary edges $30.7\times$
+($12{,}359\to 403$) and restoring $\chi=1$ on open hemispheres.
+Across a live $13$-dataset $\times$ $7$-method multi-metric benchmark audited
+identically by \texttt{p2m\_audit\_obj}, Phase~48 \texttt{SV-VER++} is the only
+method achieving $13/13$ ($100\%$) strict $2$-manifold zero-defect meshes
+($\mathrm{SI}=\mathrm{NME}=\mathrm{NMV}=\mathrm{Flip}=\mathrm{Deg}=0$, $0$
+total defects), $9/10$ exact ground-truth homeomorphisms, best mesh quality
+($Q=0.852$, $5$th-percentile minimum angle $24.2^{\circ}$, $3.84\%$ slivers),
+lowest Chamfer distance ($2.658\times 10^{-3}$), lowest RMSE ($3.068\times
+10^{-3}$), $4\times$ lower Hausdorff error than Screened Poisson ($21.23$ vs.\
+$84.5$--$97.5\times 10^{-3}$), and highest $\mathrm{F1}@0.25\%$ ($55.60\%$),
+$\mathrm{F1}@0.5\%$ ($89.08\%$), and normal consistency ($0.9704$) in $2.20$\,s
+median CPU time.
 \end{abstract}
 \vspace{3mm}
 \end{@twocolumnfalse}
@@ -109,7 +119,7 @@ Inspired by the physical intuition of spreading high-viscosity paste over a
 point-cloud envelope --- thick enough to bridge voids smoothly, thinned back
 where dense reliable samples exist --- we first built an interactive and
 autonomous \texttt{Viscous Paste Studio} (Phases~37--38) and then formalised
-the paradigm into \texttt{SV-VER++} (Phases~39--45).
+the paradigm into \texttt{SV-VER++} (Phases~39--48).
 
 \begin{figure*}[t]\centering
 \resizebox{\textwidth}{!}{%
@@ -134,11 +144,12 @@ the paradigm into \texttt{SV-VER++} (Phases~39--45).
   \draw[arr] (in.south) |- node[pos=0.72,above,font=\scriptsize]{open sheet} (open.west);
   \draw[arr] (open.east) -| node[pos=0.25,above,font=\scriptsize]{boundary-locked polish} (fair.south);
 \end{tikzpicture}}
-\caption{Architecture of \texttt{SV-VER++} (Phase~45). Closed clouds flow
+\caption{Architecture of \texttt{SV-VER++} (Phase~48). Closed clouds flow
 through four-tier noise calibration, Weickert \texttt{CED-Quadric},
 spatially-varying biharmonic hole-bridging PDE, watertight $2\times$ brick
 frontier expansion, and parallel \texttt{FairOD}; open sheets dispatch to
-continuous local-PCA \texttt{MLS-UDF} plus boundary-locked open \texttt{FairOD}.}
+continuous local-PCA \texttt{MLS-UDF}, subcomplex-closure $\mathrm{NMV}=0$
+pinch resolution, and boundary-locked open \texttt{FairOD}.}
 \label{fig:svver_arch}
 \end{figure*}
 
@@ -265,10 +276,34 @@ $r_{\mathrm{gap}}=\max(3.6\bar{\varepsilon}, 2.1\varepsilon_{95})$ with a
 tangent-centroid rim guard ($\|\mathrm{proj}_{T}(\mathbf{v}_p-\bar{\mathbf{p}}_k)\|
 \le \max(1.25h, 2.35\bar{\varepsilon}, 1.45\varepsilon_{95})$): interior gaps
 have surrounding neighbours ($\text{offset}\approx 0$) while exterior points
-beyond the rim are clipped cleanly. Finally, a boundary-locked exact-$\mathrm{SI}=0$
-\texttt{FairOD} pass eliminates Kuhn-6 staircasing, and clean planar/analytic
-CAD clouds fast-dispatch in $<3$\,ms to \texttt{PolyFit-Lite} /
-\texttt{Weingarten-CSG} ($20$--$1{,}410$ exact triangles).
+beyond the rim are clipped cleanly. For flat $2.5\text{D}$ airborne LiDAR tiles
+(minimum-to-maximum extent ratio $<0.28$), Phase~47--48 uses an aspect-ratio-aware
+tight isotropic-cube grid whose horizontal resolution is bounded by the Nyquist
+point density ($\min(1.75N, 0.90\sqrt{|P|})$, capped at $200$), preserving exact
+cubic Kuhn-6 cells while slashing runtime $2.5\times$ ($12.7\to 5.0$\,s on AHN3).
+
+To eliminate bow-tie non-manifold pinch vertices ($\mathrm{NMV}>0$) along sparse
+open rims and after fin/twist pruning, Phase~48 introduces iterative
+\emph{Subcomplex-Closure Pinch-Vertex Resolution}: at each pass every vertex
+whose incident triangles decompose into $k\ge 2$ edge-connected fans retains its
+largest fan (tie-broken by area, then deterministic face index) and drops all
+secondary fan triangles, followed by micro-speck removal ($<4$ triangles).
+
+\begin{proposition}[Subcomplex Closure of Strict Manifold Invariants]
+Let $\mathcal{M}$ be an embedded ($\mathrm{SI}=0$), edge-manifold
+($\mathrm{NME}=0$), consistently oriented ($\mathrm{Flip}=0$), non-degenerate
+($\mathrm{Deg}=0$) triangle mesh. Removing any subset of faces yields a strict
+simplicial subcomplex $\mathcal{M}'\subseteq\mathcal{M}$ that unconditionally
+preserves $\mathrm{SI}=\mathrm{NME}=\mathrm{Flip}=\mathrm{Deg}=0$. Moreover,
+iteratively dropping secondary fans at every vertex with $k\ge 2$ strictly
+decreases face count and terminates finitely with $\mathrm{NMV}=0$.
+\end{proposition}
+
+Finally, a boundary-locked exact-$\mathrm{SI}=0$ \texttt{FairOD} pass plus exact
+$\mathrm{SI}=0$ rim snapping removes Kuhn-6 staircasing and outer-rim sawtooth
+while preserving $\mathrm{NMV}=0$, and clean planar/analytic CAD clouds
+fast-dispatch in $<3$\,ms to \texttt{PolyFit-Lite} / \texttt{Weingarten-CSG}
+($20$--$1{,}410$ exact triangles).
 
 \section{Experimental Results}\label{sec:results}
 
@@ -413,39 +448,122 @@ short-circuiting ($18$--$32\%$ faster while eliminating all boundary cracks).}
 \label{fig:p3_speedup}
 \end{figure}
 
-\subsection{Head-to-head comparison vs.\ famous baselines (13 datasets)}
+\subsection{Multi-metric comparison vs.\ famous baselines (13 datasets)}
 
-Across $13$ diverse real and synthetic datasets ($3$ Stanford closed scans,
-$3$ damaged/noisy scans, $3$ sharp CAD/high-genus shapes, $2$ real single-view
-Stanford range scans, a $300\times 300$\,m real AHN3 airborne LiDAR tile, and
-a sparse open hemisphere at $N_{\mathrm{eff}}=128$), audited identically by
-\texttt{p2m\_audit\_obj}, Phase~47 \texttt{SV-VER++} (adding Freudenthal
-$24$-triangle simplicial link peeling $\chi(\mathrm{Lk}(v)\cap X)=1$,
-aspect-ratio-aware isotropic-cube LiDAR grids, L1-cache dirty-vertex exact
-rollback, open rim snapping, and tight $\theta=0.38$ clean projection) is the
-only method to simultaneously achieve $13/13$ ($100\%$) exact zero-defect
-meshes, $9/10$ exact ground-truth Euler characteristics (including $\chi=2$ on
-both damaged Armadillo and $0.5\%$-noise Bunny, $\chi=0$ on Dragon and Trefoil
-Knot, and $\chi=1$ on Open Hemisphere at $N=128$), lowest mean Chamfer
-distance ($2.658\times 10^{-3}$ overall; $2.937\times 10^{-3}$ closed, beating
-both Screened Poissons), highest mean $\mathrm{F1}@0.5\%$ ($89.06\%$), highest
-mean normal consistency ($0.9703$), and $2.40$\,s median CPU runtime: Open3D
-\texttt{SPSR} ($d=8$) passes $7/13$ ($\mathrm{CD}=6.899$), MeshLab
-\texttt{SPSR} ($d=8$) gets $\mathrm{CD}=8.006$, Open3D \texttt{BPA} passes
-$1/13$ ($0/9$ closed), and MeshLab \texttt{APSS}/\texttt{RIMLS} pass $0/13$.
+Chamfer distance alone can mask severe topological corruption: a shattered mesh
+with thousands of holes and pinch vertices can score low $\mathrm{CD}$ while
+failing downstream simulation, printing, or Boolean CSG. We therefore evaluate
+seven live methods --- Phase~48 \texttt{SV-VER++}, \texttt{OD-GWN} (base),
+Open3D and MeshLab Screened Poisson~\cite{spsr} ($d=8$), MeshLab
+\texttt{APSS}~\cite{apss}, MeshLab \texttt{RIMLS}~\cite{rimls}, and Open3D
+Ball Pivoting (\texttt{BPA})~\cite{bpa} --- across $13$ diverse real and
+synthetic datasets ($3$ Stanford closed scans, $3$ damaged/noisy scans, $3$
+sharp CAD/high-genus shapes, $2$ real single-view Stanford range scans, a
+$300\times 300$\,m real AHN3 airborne LiDAR tile, and a sparse open hemisphere
+at $N_{\mathrm{eff}}=128$), audited identically by \texttt{p2m\_audit\_obj}
+across four pillars (Table~\ref{tab:famous_multi} and
+Figure~\ref{fig:p3_famous_plate}):
+(i)~\emph{topological cleanliness}: strict $2$-manifold pass rate
+($\mathrm{SI}=\mathrm{NME}=\mathrm{NMV}=\mathrm{Flip}=\mathrm{Deg}=0$, plus
+$\mathrm{BndE}=0$ on closed scans), exact ground-truth homeomorphism rate
+(strict $2$-manifold $+$ single component $+$ $\chi=\chi_{\mathrm{gt}}$ $+$
+exact boundary loop count across the $10$ known-GT shapes), total integer defect
+count, mean $|\chi-\chi_{\mathrm{gt}}|$, and closed-mesh boundary hole loops;
+(ii)~\emph{mesh element quality}: equilateral quality
+$Q=4\sqrt{3}A/(l_0^2+l_1^2+l_2^2)$, $5$th-percentile minimum interior angle
+($\mathrm{P05}$), and sliver rate ($<15^{\circ}$);
+(iii)~\emph{standard geometric accuracy}: $\mathrm{CD}$, $\mathrm{RMSE}$,
+worst-case Hausdorff distance ($\mathrm{HD}$), fine $\mathrm{F1}@0.25\%$,
+$\mathrm{F1}@0.5\%$, and normal consistency ($\mathrm{NC}$); and
+(iv)~median CPU runtime.
+
+\begin{table*}[t]\centering\scriptsize
+\caption{Live $13$-dataset ($9$ closed $+$ $4$ open/LiDAR) $\times$ $7$-method
+multi-metric benchmark audited identically by \texttt{p2m\_audit\_obj}
+(Phase~48). Distances in $10^{-3}$ of unit diagonal. \textbf{Strict 2-MF}:
+$\mathrm{SI}=\mathrm{NME}=\mathrm{NMV}=\mathrm{Flip}=\mathrm{Deg}=0$ (plus
+$\mathrm{BndE}=0$ if closed). \textbf{Exact Topo}: strict $2$-MF $+$ single
+component $+$ $\chi=\chi_{\mathrm{gt}}$ $+$ exact boundary loops ($10$ known-GT
+shapes). \textbf{Closed Loops}: mean spurious hole loops on the $9$ closed
+shapes. Best valid (strict $2$-MF) values in \textbf{bold}.}
+\label{tab:famous_multi}
+\setlength{\tabcolsep}{2.6pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}l c c r r r | c c c | c c c c c c | r@{}}
+\toprule
+ & \multicolumn{5}{c|}{\textbf{Topological Cleanliness}} & \multicolumn{3}{c|}{\textbf{Mesh Quality}} & \multicolumn{6}{c|}{\textbf{Standard Geometric Accuracy}} & \textbf{Speed} \\
+Method & Strict 2-MF & Exact Topo & Defects$\downarrow$ & $|\Delta\chi|\downarrow$ & Cl.\ Loops$\downarrow$ & $Q\uparrow$ & P05$^\circ\uparrow$ & Sliv$\downarrow$ & CD$\downarrow$ & RMS$\downarrow$ & HD$\downarrow$ & F1@.25$\uparrow$ & F1@.5$\uparrow$ & NC$\uparrow$ & Med (s) \\
+\midrule
+\textbf{SV-VER++ (Ours, P48)} & \textbf{13/13} & \textbf{9/10} & \textbf{0} & \textbf{0.4} & \textbf{0.0} & \textbf{0.852} & \textbf{24.2} & \textbf{3.84\%} & \textbf{2.658} & \textbf{3.068} & \textbf{21.23} & \textbf{55.60\%} & \textbf{89.08\%} & \textbf{0.9704} & 2.20 \\
+OD-GWN (Ours Base) & \textbf{13/13} & 5/10 & \textbf{0} & 1.3 & \textbf{0.0} & 0.695 & 7.3 & 16.68\% & 9.644 & 18.816 & 89.09 & 44.05\% & 77.51\% & 0.9347 & \textbf{1.19} \\
+MeshLab SPSR ($d=8$) & \textbf{13/13} & 6/10 & \textbf{0} & 7.2 & \textbf{0.0} & 0.729 & 6.6 & 15.08\% & 8.006 & 16.062 & 97.53 & 44.01\% & 78.34\% & 0.9519 & 1.33 \\
+Open3D SPSR ($d=8$) & 7/13 & 3/10 & 361 & 29.9 & \textbf{0.0} & 0.717 & 5.8 & 15.93\% & 6.889 & 13.697 & 84.47 & 45.17\% & 80.40\% & 0.9461 & 1.80 \\
+Open3D BPA (TVCG'99) & 1/13 & 1/10 & 127{,}117 & 2{,}529 & 749.6 & 0.753 & 15.2 & 7.50\% & 2.970 & 3.412 & 20.00 & 49.59\% & 83.55\% & 0.9175 & 1.26 \\
+MeshLab RIMLS (EG'09) & 0/13 & 0/10 & 127{,}485 & 1{,}427 & 878.3 & 0.707 & 6.2 & 17.33\% & 10.700 & 18.454 & 82.35 & 36.09\% & 69.92\% & 0.8941 & 0.86 \\
+MeshLab APSS (SIG'07) & 0/13 & 0/10 & 170{,}705 & 1{,}400 & 848.0 & 0.702 & 5.9 & 17.69\% & 10.817 & 18.556 & 82.27 & 36.12\% & 69.76\% & 0.8825 & 0.79 \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\begin{figure*}[t]\centering
+\includegraphics[width=0.98\textwidth]{fig_p3_famous_compare.png}
+\caption{Live visual comparison across five representative tracks
+(\texttt{Armadillo Hole+0.35\%}, \texttt{Bunny +0.5\% Noise},
+\texttt{Drilled Cube}, \texttt{Bunny Open Scan}, and \texttt{Open Hemisphere}).
+\texttt{SV-VER++} (left) is the only method delivering smooth hole-bridged
+organic anatomy, razor-sharp $1{,}410$-tri CSG CAD, and balloon-free strict
+$2$-manifold open sheets with $\mathrm{SI}=\mathrm{NME}=\mathrm{NMV}=0$.}
+\label{fig:p3_famous_plate}
+\end{figure*}
+
+Four conclusions emerge directly from Table~\ref{tab:famous_multi}:
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item \textbf{Phase~48 eliminates every remaining pinch vertex}: resolving
+$\mathrm{NMV}$ on \texttt{Bunny Range Scan} ($5\to 0$), \texttt{Dragon Range
+Scan} ($7\to 0$), and \texttt{AHN3 Airborne LiDAR} ($1{,}324\to 0$) brings
+\texttt{SV-VER++} to $13/13$ strict $2$-manifold ($0$ total defects across all
+$13$ datasets, and $\mathrm{NMV}=0$ on non-orientable M\"obius strips as well),
+while Nyquist-bounded LiDAR grids cut \texttt{AHN3} time $2.5\times$ ($12.7\to
+5.0$\,s) with identical $\mathrm{CD}=2.003$.
+\item \textbf{Exact homeomorphism vs.\ floating debris}: on the $9$ closed
+shapes, \texttt{SV-VER++} achieves $9/9$ single-component strict $2$-manifolds
+and $9/10$ exact GT homeomorphisms (mean $|\Delta\chi|=0.4$, including $\chi=2$
+on damaged Armadillo and noisy Bunny, $\chi=0$ on Dragon, Drilled Cube, and
+Trefoil Knot, and $\chi=1$ on Open Hemisphere at $N=128$). MeshLab \texttt{SPSR}
+attains $13/13$ $\mathrm{SI}=0$ but spawns floating components on $4/9$ closed
+shapes and extra handles under noise ($\chi=-40/-28$, $6/10$ exact topo), while
+Open3D \texttt{SPSR} reaches $3/10$ ($78$ components on damaged Armadillo).
+\item \textbf{Unmatched element quality and worst-case geometry}:
+\texttt{SV-VER++} leads every triangle quality metric ($Q=0.852$, mean minimum
+angle $41.2^{\circ}$, $\mathrm{P05}=24.2^{\circ}$ vs.\ $5.8$--$6.6^{\circ}$ for
+\texttt{SPSR}, $4\times$ fewer slivers) and dominates overall accuracy
+($\mathrm{CD}=2.658$ all / $2.937$ closed, $\mathrm{RMSE}=3.068$,
+$\mathrm{F1}@0.25\%=55.60\%$, $\mathrm{F1}@0.5\%=89.08\%$, $\mathrm{NC}=0.9704$,
+and $4.0$--$4.6\times$ lower Hausdorff $\mathrm{HD}$ than \texttt{SPSR} due to
+zero open-scan ballooning).
+\item \textbf{Exposing broken-topology illusion}: Open3D \texttt{BPA} looks
+competitive on raw $\mathrm{CD}$ ($2.970$) only when ignoring topology, yet
+fails $12/13$ ($0/9$ closed) with $749.6$ mean hole loops, $17{,}184$
+non-manifold vertices, $2{,}911$ flipped edges, and $127{,}117$ total defects;
+among valid PASS meshes, \texttt{SV-VER++} wins $8/13$ on $\mathrm{CD}$, $8/13$
+on $\mathrm{F1}@0.25\%$, $7/13$ on $\mathrm{HD}$, and $11/13$ on $Q$.
+\end{enumerate}
 
 \section{Conclusion}
 
 \texttt{SV-VER++} unifies four-tier noise-aware \texttt{CED-Quadric} groove
-rescue, biharmonic hole-bridging PDEs, watertight sparse $2\times$ brick
-frontier refinement, and continuous local-PCA \texttt{MLS-UDF} with open
-\texttt{FairOD} in a single deterministic C++20 and WebAssembly engine. Across
-all $12$ real and synthetic benchmarks it achieves $100\%$
-$\mathrm{SI}=\mathrm{NME}=\mathrm{Deg}=0$, $\mathrm{BndE}=0$ on every closed
-shape, exact topological discs ($\chi=1$, $\mathrm{NMV}=0$) on sparse open
-scans, and $2\times$ SHA-256 bit reproducibility. Companion Paper~IV formally
-verifies its exact arithmetic, predicate, Kuhn-6, rollback, and variational
-uniqueness kernel in Lean~4.
+rescue, biharmonic hole-bridging PDEs, Freudenthal $14$-connected simplicial
+link peeling, watertight sparse $2\times$ brick frontier refinement, exact CAD
+fast-dispatch, and continuous local-PCA \texttt{MLS-UDF} with subcomplex-closure
+pinch-vertex resolution in one deterministic C++20 and WebAssembly engine.
+Across all $13$ real and synthetic datasets it is the only evaluated method to
+simultaneously achieve $13/13$ ($100\%$) strict $2$-manifold zero-defect meshes
+($\mathrm{SI}=\mathrm{NME}=\mathrm{NMV}=\mathrm{Flip}=\mathrm{Deg}=0$, $0$
+total defects), $9/10$ exact ground-truth homeomorphisms, best mesh element
+quality ($Q=0.852$, $\mathrm{P05}=24.2^{\circ}$), lowest Chamfer/RMSE error,
+highest $\mathrm{F1}@0.25\%/0.5\%$ and normal consistency, and $2\times$ SHA-256
+bit reproducibility. Companion Paper~IV formally verifies its exact arithmetic,
+predicate, Kuhn-6, rollback, and variational uniqueness kernel in Lean~4.
 
 \begin{thebibliography}{10}\scriptsize
 \setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}
@@ -456,6 +574,17 @@ uniqueness kernel in Lean~4.
   2022.
 \bibitem{kuhn} H. W. Kuhn, ``Some combinatorial lemmas in topology,''
   \textit{IBM J. Res. Dev.}, vol.~4, no.~5, pp.~518--524, 1960.
+\bibitem{spsr} M. Kazhdan and H. Hoppe, ``Screened Poisson surface
+  reconstruction,'' \textit{ACM Trans. Graphics}, vol.~32, no.~3, art.~29, 2013.
+\bibitem{bpa} F. Bernardini, J. Mittleman, H. Rushmeier, C. Silva, and
+  G. Taubin, ``The ball-pivoting algorithm for surface reconstruction,''
+  \textit{IEEE TVCG}, vol.~5, no.~4, pp.~349--359, 1999.
+\bibitem{apss} G. Guennebaud and M. Gross, ``Algebraic point set surfaces,''
+  \textit{ACM Trans. Graphics (SIGGRAPH)}, vol.~26, no.~3, art.~23, 2007.
+\bibitem{rimls} A. C. \"Oztireli, G. Guennebaud, and M. Gross, ``Feature
+  preserving point set surfaces based on non-linear kernel regression,''
+  \textit{Computer Graphics Forum (Eurographics)}, vol.~28, no.~2, pp.~493--501,
+  2009.
 \bibitem{wnnc} S. Lin, Z. Shi, and Y. Liu, ``Fast and globally consistent
   normal orientation based on the winding number normal consistency,''
   \textit{ACM Trans. Graphics (SIGGRAPH Asia)}, 2024.

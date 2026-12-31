@@ -62,7 +62,7 @@ jobs:
           au = subprocess.run(["./build/p2m_audit_obj", "ci_udf1.obj"], capture_output=True, text=True, check=True)
           aud_u = json.loads([l for l in au.stdout.splitlines() if l.strip().startswith("{")][-1])
           print("CI UDF AUDIT:", aud_u)
-          assert aud_u["si"] == 0 and aud_u["nme"] == 0 and aud_u["deg"] == 0 and aud_u["tris"] > 500
+          assert aud_u["si"] == 0 and aud_u["nme"] == 0 and aud_u["nmv"] == 0 and aud_u["deg"] == 0 and aud_u["tris"] > 500
 
           # 3. Phase 34: PolyFit-Lite non-convex stepped L-building B-Rep determinism & minimal-tri audit
           V = [

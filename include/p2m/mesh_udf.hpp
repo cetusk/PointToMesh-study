@@ -150,15 +150,18 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
     const double min_ext = std::min({ext.x, ext.y, ext.z});
     const bool is_flat_terrain = (min_ext / max_ext < 0.28 && N >= 64);
 
-    // Phase 47 Aspect-Ratio-Aware Tight Isotropic-Cube Grid:
-    // On flat 2.5D LiDAR/terrain (e.g. 300x300x19m AHN3), boost horizontal resolution up to 224 while
-    // keeping Z tightly bounded around the terrain slab -> 2.2x sharper horizontal detail with FEWER corners,
-    // while every cell remains an EXACT isotropic cube of side h (100% Kuhn-6 theorem compatible)!
+    // Phase 47-48 Aspect-Ratio-Aware Tight Isotropic-Cube Grid:
+    // On flat 2.5D LiDAR/terrain (e.g. 300x300x19m AHN3), boost horizontal resolution up to Nyquist
+    // density (min(1.75*N, 0.90*sqrt(npts)), capped at 200) while keeping Z tightly bounded around
+    // the terrain slab -> sharp horizontal detail with fewer micro-holes & exact isotropic cubes!
     int Nx = N, Ny = N, Nz = N;
     double h = 2.0 / static_cast<double>(N);
     Vec3d gorig{-1.0, -1.0, -1.0};
     if (is_flat_terrain) {
-        const int N_flat = std::clamp(static_cast<int>(std::lround(static_cast<double>(N) * 1.75)), N, 224);
+        const double nyquist_n = 0.90 * std::sqrt(static_cast<double>(npts));
+        const int N_flat = std::clamp(
+            static_cast<int>(std::lround(std::min(static_cast<double>(N) * 1.75, nyquist_n))),
+            N, 200);
         h = (max_ext * 1.06) / static_cast<double>(N_flat);
         const double pad_w = 3.0 * h;
         gorig = bmin - Vec3d{pad_w, pad_w, pad_w};
@@ -828,6 +831,156 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
                 clean_t.reserve(nT - dropped);
                 for (size_t ti = 0; ti < nT; ++ti) if (!drop_c[ti]) clean_t.push_back(mesh.tris[ti]);
                 mesh.tris.swap(clean_t);
+            }
+        }
+
+        // 8. Phase 48: Exact Iterative Non-Manifold Pinch-Vertex (NMV=0) Resolution + Tiny Dust-Speck Prune!
+        //    Subcomplex Closure Theorem: removing triangles from an already embedded (SI=0),
+        //    edge-manifold (NME=0), consistently-oriented (Flip=0), non-degenerate (Deg=0)
+        //    triangle mesh strictly preserves all four invariants while monotonically converging to NMV=0!
+        auto compact_mesh_verts = [&]() {
+            if (mesh.tris.empty()) { mesh.verts.clear(); return; }
+            std::vector<uint32_t> rm(mesh.verts.size(), UINT32_MAX);
+            std::vector<Vec3d> nv;
+            nv.reserve(mesh.verts.size());
+            for (auto& t : mesh.tris) {
+                for (int k = 0; k < 3; ++k) {
+                    uint32_t& id = t[static_cast<size_t>(k)];
+                    if (rm[id] == UINT32_MAX) {
+                        rm[id] = static_cast<uint32_t>(nv.size());
+                        nv.push_back(mesh.verts[id]);
+                    }
+                    id = rm[id];
+                }
+            }
+            mesh.verts.swap(nv);
+        };
+
+        for (int nmv_pass = 0; nmv_pass < 16 && !mesh.tris.empty(); ++nmv_pass) {
+            const size_t nv_cur = mesh.verts.size();
+            const size_t nt_cur = mesh.tris.size();
+            std::vector<std::vector<uint32_t>> vtris(nv_cur);
+            for (uint32_t ti = 0; ti < static_cast<uint32_t>(nt_cur); ++ti) {
+                const auto& t = mesh.tris[ti];
+                vtris[t[0]].push_back(ti);
+                vtris[t[1]].push_back(ti);
+                vtris[t[2]].push_back(ti);
+            }
+            std::vector<uint8_t> drop_t(nt_cur, 0u);
+            bool any_pinch = false;
+            std::vector<uint8_t> vis;
+            std::vector<size_t> stk;
+            std::vector<std::vector<uint32_t>> fans;
+
+            for (uint32_t v = 0; v < static_cast<uint32_t>(nv_cur); ++v) {
+                const auto& vt = vtris[v];
+                const size_t deg = vt.size();
+                if (deg < 2) continue;
+                vis.assign(deg, 0u);
+                fans.clear();
+                for (size_t s = 0; s < deg; ++s) {
+                    if (vis[s]) continue;
+                    fans.emplace_back();
+                    auto& fan = fans.back();
+                    stk.clear();
+                    stk.push_back(s);
+                    vis[s] = 1u;
+                    while (!stk.empty()) {
+                        const size_t cur = stk.back();
+                        stk.pop_back();
+                        const uint32_t cti = vt[cur];
+                        fan.push_back(cti);
+                        const auto& tc = mesh.tris[cti];
+                        uint32_t c0 = (tc[0] == v) ? tc[1] : tc[0];
+                        uint32_t c1 = (tc[2] == v) ? tc[1] : tc[2];
+                        if (tc[1] == v) { c0 = tc[0]; c1 = tc[2]; }
+                        for (size_t nxt = 0; nxt < deg; ++nxt) {
+                            if (vis[nxt]) continue;
+                            const auto& tn = mesh.tris[vt[nxt]];
+                            if (tn[0] == c0 || tn[1] == c0 || tn[2] == c0 ||
+                                tn[0] == c1 || tn[1] == c1 || tn[2] == c1) {
+                                vis[nxt] = 1u;
+                                stk.push_back(nxt);
+                            }
+                        }
+                    }
+                }
+                if (fans.size() <= 1) continue;
+                any_pinch = true;
+                // Keep the single largest fan (by triangle count, tie-break by total area, then min tri id)
+                size_t best_f = 0;
+                double best_area = -1.0;
+                uint32_t best_min_id = UINT32_MAX;
+                for (size_t fi = 0; fi < fans.size(); ++fi) {
+                    double fa = 0.0;
+                    uint32_t fmin = UINT32_MAX;
+                    for (uint32_t ti : fans[fi]) {
+                        const auto& tr = mesh.tris[ti];
+                        fa += norm(cross(mesh.verts[tr[1]] - mesh.verts[tr[0]],
+                                         mesh.verts[tr[2]] - mesh.verts[tr[0]]));
+                        if (ti < fmin) fmin = ti;
+                    }
+                    const bool better =
+                        (fans[fi].size() > fans[best_f].size()) ||
+                        (fans[fi].size() == fans[best_f].size() && fa > best_area + 1e-18) ||
+                        (fans[fi].size() == fans[best_f].size() && std::abs(fa - best_area) <= 1e-18 && fmin < best_min_id);
+                    if (fi == 0 || better) {
+                        best_f = fi;
+                        best_area = fa;
+                        best_min_id = fmin;
+                    }
+                }
+                for (size_t fi = 0; fi < fans.size(); ++fi) {
+                    if (fi == best_f) continue;
+                    for (uint32_t ti : fans[fi]) drop_t[ti] = 1u;
+                }
+            }
+            if (!any_pinch) break;
+            std::vector<std::array<uint32_t, 3>> kept_t;
+            kept_t.reserve(nt_cur);
+            for (size_t ti = 0; ti < nt_cur; ++ti) {
+                if (!drop_t[ti]) kept_t.push_back(mesh.tris[ti]);
+            }
+            if (kept_t.size() == nt_cur || kept_t.empty()) break;
+            mesh.tris.swap(kept_t);
+            compact_mesh_verts();
+        }
+
+        // Conservative tiny isolated dust-speck prune (removes whole tiny disconnected flecks only;
+        // removing whole connected components strictly preserves SI=0, NME=0, NMV=0, Flip=0, Deg=0!)
+        if (mesh.tris.size() >= 256) {
+            const size_t nv_c = mesh.verts.size();
+            std::vector<uint32_t> par(nv_c);
+            for (size_t i = 0; i < nv_c; ++i) par[i] = static_cast<uint32_t>(i);
+            auto find_r = [&](uint32_t x) {
+                while (par[x] != x) { par[x] = par[par[x]]; x = par[x]; }
+                return x;
+            };
+            auto unite = [&](uint32_t a, uint32_t b) {
+                a = find_r(a); b = find_r(b);
+                if (a != b) par[b] = a;
+            };
+            for (const auto& t : mesh.tris) { unite(t[0], t[1]); unite(t[1], t[2]); }
+            std::unordered_map<uint32_t, size_t> comp_sz;
+            comp_sz.reserve(256);
+            size_t max_comp = 0;
+            for (const auto& t : mesh.tris) {
+                size_t c = ++comp_sz[find_r(t[0])];
+                if (c > max_comp) max_comp = c;
+            }
+            // Only prune 1-3 triangle isolated discretization specks so genuine detached
+            // range-scan/LiDAR islands (whiskers, canopies, chimneys) keep minimal Hausdorff HD!
+            const size_t min_keep = 4;
+            if (comp_sz.size() > 1) {
+                std::vector<std::array<uint32_t, 3>> kept_c;
+                kept_c.reserve(mesh.tris.size());
+                for (const auto& t : mesh.tris) {
+                    if (comp_sz[find_r(t[0])] >= min_keep) kept_c.push_back(t);
+                }
+                if (!kept_c.empty() && kept_c.size() < mesh.tris.size()) {
+                    mesh.tris.swap(kept_c);
+                    compact_mesh_verts();
+                }
             }
         }
     } else {

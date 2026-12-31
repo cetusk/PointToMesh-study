@@ -329,8 +329,12 @@ Module & Theorems & Verified Properties \\
 Three honest frontiers remain beyond our current kernel:
 (1)~Phase~47 upgraded \texttt{HomotopyPeel-3D} in C++20 from $(26,6)$-connectivity
 to the exact $24$-triangle Freudenthal $14$-connected simplicial link check
-($\chi(\mathrm{Lk}(v)\cap X)=1$~\cite{bertrand}); mechanising that $2^{14}$-state
-Kuhn-6 link theorem in Lean~4 is clean future work;
+($\chi(\mathrm{Lk}(v)\cap X)=1$~\cite{bertrand}), and Phase~48 added
+subcomplex-closure pinch-vertex resolution ($\mathrm{NMV}=0$) in
+\texttt{mesh\_udf.hpp} so \texttt{SV-VER++} achieves $13/13$ strict
+$2$-manifold meshes ($0$ total defects across all $13$ real and synthetic
+datasets in Paper~III); mechanising that $2^{14}$-state Kuhn-6 link theorem and
+simplicial subcomplex closure in Lean~4 is clean future work;
 (2)~proving full C++20-to-Lean semantic equivalence would require extracting an
 executable Lean checker or formally verified C compiler; and
 (3)~continuous PDE convergence to an unknown ground-truth surface remains

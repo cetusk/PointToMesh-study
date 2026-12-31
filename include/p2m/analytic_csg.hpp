@@ -15,6 +15,8 @@
 
 #include "harmonic_dwg.hpp"
 #include "octbsp_contouring.hpp"
+#include "parallel_for.hpp"
+#include "surface_fairing.hpp"
 #include "topology_audit.hpp"
 
 #include <algorithm>
@@ -1030,12 +1032,11 @@ inline TriMesh extract_analytic_csg_mesh(
         for (size_t bi = 0; bi < band_ids.size(); ++bi) vals[band_ids[bi]] = band_vals[bi];
     }
 #else
-    #pragma omp parallel
-    {
+    parallel_for_range(static_cast<size_t>(grid_N + 1), 1, 1, [&](size_t z0, size_t z1) {
         std::vector<std::pair<double, int32_t>> scratch_nbrs;
         scratch_nbrs.reserve(16);
-        #pragma omp for schedule(dynamic, 4)
-        for (int iz = 0; iz <= grid_N; ++iz) {
+        for (size_t iz_s = z0; iz_s < z1; ++iz_s) {
+            const int iz = static_cast<int>(iz_s);
             for (int iy = 0; iy <= grid_N; ++iy) {
                 for (int ix = 0; ix <= grid_N; ++ix) {
                     size_t id = gidx(ix, iy, iz);
@@ -1049,7 +1050,7 @@ inline TriMesh extract_analytic_csg_mesh(
                 }
             }
         }
-    }
+    });
 #endif
 
     // 2. Collect unique sign-changing edges and run OpenMP-parallel 3-step Safeguarded Secant+Bisection!
@@ -1115,13 +1116,11 @@ inline TriMesh extract_analytic_csg_mesh(
         gpu_vho.solve_secant_edges(ea, eb, efa, efb, work_t, nullptr);
     }
 #else
-    #pragma omp parallel
-    {
+    parallel_for_range(work.size(), 512, 128, [&](size_t s0, size_t s1) {
         std::vector<std::pair<double, int32_t>> scratch_nbrs;
         scratch_nbrs.reserve(16);
-        #pragma omp for schedule(static)
-        for (int64_t wi = 0; wi < static_cast<int64_t>(work.size()); ++wi) {
-            const auto& ew = work[static_cast<size_t>(wi)];
+        for (size_t wi = s0; wi < s1; ++wi) {
+            const auto& ew = work[wi];
             double lo = 0.0, hi = 1.0;
             double flo = ew.fa, fhi = ew.fb;
             const double f_tol = 4e-4 * (std::abs(flo) + std::abs(fhi));
@@ -1142,9 +1141,9 @@ inline TriMesh extract_analytic_csg_mesh(
             }
             double denom = flo - fhi;
             double tf = (std::abs(denom) > 1e-12) ? (lo + (hi - lo) * (flo / denom)) : (0.5 * (lo + hi));
-            work_t[static_cast<size_t>(wi)] = std::clamp(tf, 0.002, 0.998);
+            work_t[wi] = std::clamp(tf, 0.002, 0.998);
         }
-    }
+    });
 #endif
     std::unordered_map<uint64_t, double> edge_t_map;
     edge_t_map.reserve(work.size() * 2 + 64);
@@ -1377,9 +1376,27 @@ inline TriMesh extract_analytic_csg_mesh(
     //    Collapse snapped FIRST (typically 3,000 tris -> audits in ~15 ms instead of 60,000 tris ~900 ms!);
     //    only fall back to base_mesh if snapped+collapsed fails strict topology!
     if (run_coplanar_collapse) {
-        TriMesh col_snap = collapse_coplanar_halfedge_mesh(snapped, 5e-5, 2e-3);
+        bool has_curved_prim = false;
+        for (const auto& pr : avho.prims) {
+            if (pr.kind != PrimKind::Plane) { has_curved_prim = true; break; }
+        }
+        TriMesh snap_work = snapped;
+        if (has_curved_prim && snap_work.tris.size() >= 8) {
+            // Phase 49 (P3): Destroy Kuhn-6 45-deg slivers BEFORE coplanar collapse so cylinder walls
+            // and flat bore caps compact cleanly into equilateral triangles (Q > 0.80, Sliver < 4%)!
+            std::vector<HPointD> ex_pre(snap_work.verts.size());
+            for (size_t i = 0; i < snap_work.verts.size(); ++i) ex_pre[i] = detail_fair::to_exact_hp(snap_work.verts[i]);
+            detail_fair::flip_edges_quality_exact(snap_work, ex_pre, std::cos(25.0 * 3.14159265358979323846 / 180.0), 2);
+        }
+        const double col_min_q = has_curved_prim ? 0.52 : 0.0;
+        TriMesh col_snap = collapse_coplanar_halfedge_mesh(snap_work, 5e-5, 2e-3, col_min_q);
         TriMesh col_snap_q = col_snap;
         flip_coplanar_caps_exact(col_snap_q);
+        if (has_curved_prim && col_snap_q.tris.size() >= 8) {
+            std::vector<HPointD> ex_q(col_snap_q.verts.size());
+            for (size_t i = 0; i < col_snap_q.verts.size(); ++i) ex_q[i] = detail_fair::to_exact_hp(col_snap_q.verts[i]);
+            detail_fair::flip_edges_quality_exact(col_snap_q, ex_q, std::cos(25.0 * 3.14159265358979323846 / 180.0), 3);
+        }
         auto csq_aud = audit_mesh_exact(col_snap_q);
         if (csq_aud.self_intersections == 0 && csq_aud.boundary_edges == 0 &&
             csq_aud.non_manifold_edges == 0 && csq_aud.degenerate_tris == 0 &&
@@ -1392,9 +1409,9 @@ inline TriMesh extract_analytic_csg_mesh(
             cs_aud.non_manifold_edges == 0 && cs_aud.degenerate_tris == 0 &&
             cs_aud.num_tris > 0 && cs_aud.num_tris < base_mesh.tris.size()) {
             if (out_did_collapse) *out_did_collapse = true;
-            return col_snap;
+            return cs_aud.num_tris > 0 ? col_snap : base_mesh;
         }
-        TriMesh col_base = collapse_coplanar_halfedge_mesh(base_mesh, 5e-5, 2e-3);
+        TriMesh col_base = collapse_coplanar_halfedge_mesh(base_mesh, 5e-5, 2e-3, col_min_q);
         TriMesh col_base_q = col_base;
         flip_coplanar_caps_exact(col_base_q);
         auto cbq_aud = audit_mesh_exact(col_base_q);

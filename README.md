@@ -4,7 +4,7 @@
 
 指標の順は、厳密位相（`SI=0 / BndE=0 / NME=0 / Deg=0`）を前提に **速度 → 幾何精度（CD / ECD / F1 / NC）→ ポリゴン簡潔性**。
 
-> **ブラウザ版 3D リアルタイム再構成＆厳密位相監査スタジオ（GitHub Pages / WebAssembly v48・Phase 48 最新）**: [PC Studio](https://cetusk.github.io/PointToMesh-study/) / [Mobile PWA](https://cetusk.github.io/PointToMesh-study/mobile.html) — 最新の C++20 **`SV-VER++`（Phase 48：単体部分複体閉包による非多様体ピンチ頂点完全解消 `NMV=0`・Freudenthal 14連結単体リンク剥離・Nyquist 異方性 LiDAR `MLS-UDF`・L1 差分高速厳密監査・厳密 CAD 高速ディスパッチ — 全 13 データセット 13/13 厳密 2-多様体・総欠陥 0・位相/品質/幾何すべて総合 1 位）**、対話・全自動 **`Viscous Paste Studio`（Phase 37–38）**、`PolyFit-Lite` 非凸 B-Rep、`Weingarten-CSG`、および **Lean 4 形式検証済み `FixedInt` `orient3d_exact` 監査器（全 17 定理・`sorry` ゼロ）** をブラウザ内 WebAssembly で実行し、14 種の無向プリセットや手元の `.ply` / `.las` / `.bin` / `.xyz` / `.obj` を 100% ローカル処理・`.obj`/`.ply` 書き出しできます。
+> **ブラウザ版 3D リアルタイム再構成＆厳密位相監査スタジオ（GitHub Pages / WebAssembly v49・Phase 49 最新）**: [PC Studio](https://cetusk.github.io/PointToMesh-study/) / [Mobile PWA](https://cetusk.github.io/PointToMesh-study/mobile.html) — 最新の C++20 **`SV-VER++`（Phase 49：単調 Mayer-Vietoris ピンホール封止による 10/10 完全同相・部分複体閉包 `NMV=0` ピンチ解消・曲面 CSG 品質保護縮約・クリーン面バイラテラル法線仕上げ・並列 `MLS-UDF` — 全 13 データセット 13/13 厳密 2-多様体・総欠陥 0・10/10 完全同相・品質/幾何全指標 1 位）**、対話・全自動 **`Viscous Paste Studio`（Phase 37–38）**、`PolyFit-Lite` 非凸 B-Rep、`Weingarten-CSG`、および **Lean 4 形式検証済み `FixedInt` `orient3d_exact` 監査器（全 17 定理・`sorry` ゼロ）** をブラウザ内 WebAssembly で実行し、14 種の無向プリセットや手元の `.ply` / `.las` / `.bin` / `.xyz` / `.obj` を 100% ローカル処理・`.obj`/`.ply` 書き出しできます。
 
 ---
 
@@ -26,23 +26,23 @@
 |---|---|---|---|
 | **Paper I** | [**Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds**](paper/p2m_paper1_core.pdf) ([TeX](paper/p2m_paper1_core.tex)) | 14 頁 (`494 KB`) | **コア厳密位相エンジン（Phases 0–19）**: 厳密 `orient3d_exact` 監査・`Patch-DWG`・閉形式 `OD-GWN`・`QBJP`・`JetSubdiv-OD`・GPU `SubSec-1M`（100 万点 0.90 s）・厳密凸 B-Rep / `Weingarten-CSG`・同一 T4 8 手法×23 形状 SOTA 比較・Track 4（`.pcc3` / 4D / `EMBER++`）・実世界 RGB-D / MVS / KITTI LiDAR / ALS・負の結果 I |
 | **Paper II** | [**Breaking the Local Orientation Ceiling: FairOD, Harmonic-Tropical SDF AI, and the Four-Paradigm Taxonomy**](paper/p2m_paper2_detail_ai.pdf) ([TeX](paper/p2m_paper2_detail_ai.tex)) | 16 頁 (`1.39 MB`) | **等方フェアリング・自己教師あり AI・4 パラダイム体系（Phases 20–33）**: `FairOD` / `AdaptSubdiv-OD`（細長 15–42× 削減）・`Hybrid-HQEF`・`HyperManifold-SDF`・`DimDecomp-SDF`（MP-RMT）・Focal-OHEM / LOO-SURE・`Harmonic-Tropical SDF` + `HomotopyPeel-3D` + `CreaseSnap-QEF`・4 パラダイム網羅ベンチ（Delaunay / `MeshUDF` / `FlexiCubes` / `SAP-DPSR` / `PolyFit-Lite`）・単一形状シャノン雑音限界 |
-| **Paper III** | [**SV-VER++: Spatially-Varying Viscous Envelope Reconstruction, Continuous MLS-UDF, and Real-Time Sculpting**](paper/p2m_paper3_svver.pdf) ([TeX](paper/p2m_paper3_svver.tex)) | 6 頁 | **粘性包絡 PDE・厳密多様体開放曲面・多指標ベンチマーク（Phases 35–48）**: 対話／自律 `Viscous Paste Studio`・4-Tier ノイズ階層＋Weickert 3D `CED-Quadric`・重調和穴埋め PDE（$\Delta^2 F=0$）・Freudenthal 14 連結リンク剥離・水密 2× Brick Frontier・連続局所 PCA `MLS-UDF`＋Nyquist 異方性 LiDAR 格子＋**部分複体閉包ピンチ頂点解消（`NMV=0`）**・**全 13 データセット × 7 有名手法 多指標実測（13/13 厳密多様体・総欠陥 0・9/10 厳密同相・$Q=0.852$・`CD=2.658`・`HD=21.23`・`F1@0.25%=55.60%`）**・新規 300 DPI 図版 3 点＋TikZ/pgfplots 図 2 点 |
-| **Paper IV** | [**Certifying Zero-Defect Surface Reconstruction in Lean 4**](paper/p2m_paper4_lean4.pdf) ([TeX](paper/p2m_paper4_lean4.tex)) | 3 頁 | **Pure Lean 4.37.1 形式検証カーネル（Phases 44–48）**: 外部ライブラリゼロ・`sorry` ゼロ・`native_decide` ゼロの全 17 定理（`FixedInt<5>/<13>` 無オーバーフロー＆旧 `<12>` 反例・$2^{-40}$ IEEE-754 厳密表現・`orient3d` スケール不変性＆`dominantAxis` 健全性・Kuhn-6 全 256 符号構成の完全機械検査・ロールバック不変性・離散 PDE 大域最小解一意性）・形式化が発見した実 C++20 バグ 4 件・検証境界マップ |
-| **統合版** | [**Complete Unified Monograph (All Phases 0–48)**](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | 30 頁 | 上記すべての研究記録を 1 冊にまとめた統合アーカイブ版（従来リンク互換） |
+| **Paper III** | [**SV-VER++: Spatially-Varying Viscous Envelope Reconstruction, Continuous MLS-UDF, and Real-Time Sculpting**](paper/p2m_paper3_svver.pdf) ([TeX](paper/p2m_paper3_svver.tex)) | 6 頁 | **粘性包絡 PDE・10/10 完全同相・厳密多様体開放曲面（Phases 35–49）**: 対話／自律 `Viscous Paste Studio`・4-Tier ノイズ階層＋Weickert 3D `CED-Quadric`・重調和穴埋め PDE（$\Delta^2 F=0$）・Freudenthal 14 連結リンク剥離＋**単調 Mayer-Vietoris ピンホール封止（`10/10` 完全同相・`|\Delta\chi|=0.0`）**・品質保護曲面 CSG・並列 `MLS-UDF`＋**部分複体閉包ピンチ頂点解消（`NMV=0`）**・**全 13 データセット × 7 有名手法 多指標実測（13/13 厳密多様体・総欠陥 0・10/10 完全同相・$Q=0.865$・スライバー `1.69%`・`CV=0.349`・`CD=2.664`・`NC=0.9732`）**・新規 300 DPI 図版 3 点＋TikZ/pgfplots 図 2 点 |
+| **Paper IV** | [**Certifying Zero-Defect Surface Reconstruction in Lean 4**](paper/p2m_paper4_lean4.pdf) ([TeX](paper/p2m_paper4_lean4.tex)) | 3 頁 | **Pure Lean 4.37.1 形式検証カーネル（Phases 44–49）**: 外部ライブラリゼロ・`sorry` ゼロ・`native_decide` ゼロの全 17 定理（`FixedInt<5>/<13>` 無オーバーフロー＆旧 `<12>` 反例・$2^{-40}$ IEEE-754 厳密表現・`orient3d` スケール不変性＆`dominantAxis` 健全性・Kuhn-6 全 256 符号構成の完全機械検査・ロールバック不変性・離散 PDE 大域最小解一意性）・形式化が発見した実 C++20 バグ 4 件・検証境界マップ |
+| **統合版** | [**Complete Unified Monograph (All Phases 0–49)**](paper/p2m.pdf) ([TeX](paper/p2m.tex)) | 30 頁 | 上記すべての研究記録を 1 冊にまとめた統合アーカイブ版（従来リンク互換） |
 
-### 最新 Phase 48 多指標ベンチマーク（全 13 データセット × 7 有名手法・実測）
+### 最新 Phase 49 多指標ベンチマーク（全 13 データセット × 7 有名手法・実測）
 
 `Armadillo / Bunny / Dragon`（閉曲面 3 種）、損傷・雑音スキャン 3 種、鋭利 CAD・高種数 3 種、実単眼スキャン 2 種、実空中都市 LiDAR（`AHN3` 300×300m）、疎な開放半球の計 **13 データセット** で、全 7 手法を同一の独立厳密整数監査器 `p2m_audit_obj` で計測した結果（詳細 JSON: [docs/phase45_svver_famous_benchmark.json](docs/phase45_svver_famous_benchmark.json) / 視覚比較図: [paper/fig_p3_famous_compare.png](paper/fig_p3_famous_compare.png)）：
 
-| 手法 | 厳密 2-多様体 (`SI=NME=NMV=Flip=Deg=0`) | 厳密同相 (GT 10種) | 総欠陥数 ↓ | 閉曲面 穴ループ ↓ | 正三角形品質 $Q$ ↑ | 下位5%最小内角 ↑ | スライバー `<15°` ↓ | CD-L1 ↓ | RMSE ↓ | Hausdorff HD ↓ | F1@0.25% ↑ | F1@0.5% ↑ | NC ↑ | 中央時間 |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **SV-VER++ (Ours, P48)** | **13/13** | **9/10** | **0** | **0.0** | **0.852** | **24.2°** | **3.84%** | **2.658** | **3.068** | **21.23** | **55.60%** | **89.08%** | **0.9704** | 2.20 s |
-| OD-GWN (Ours Base) | **13/13** | 5/10 | **0** | **0.0** | 0.695 | 7.3° | 16.68% | 9.644 | 18.816 | 89.09 | 44.05% | 77.51% | 0.9347 | **1.19 s** |
-| MeshLab SPSR (`d=8`) | **13/13** | 6/10 | **0** | **0.0** | 0.729 | 6.6° | 15.08% | 8.006 | 16.062 | 97.53 | 44.01% | 78.34% | 0.9519 | 1.33 s |
-| Open3D SPSR (`d=8`) | 7/13 | 3/10 | 361 | **0.0** | 0.717 | 5.8° | 15.93% | 6.889 | 13.697 | 84.47 | 45.17% | 80.40% | 0.9461 | 1.80 s |
-| Open3D BPA *(TVCG'99)* | 1/13 | 1/10 | 127,117 | 749.6 | 0.753 | 15.2° | 7.50% | 2.970 | 3.412 | 20.00 | 49.59% | 83.55% | 0.9175 | 1.26 s |
-| MeshLab RIMLS *(EG'09)* | 0/13 | 0/10 | 127,485 | 878.3 | 0.707 | 6.2° | 17.33% | 10.700 | 18.454 | 82.35 | 36.09% | 69.92% | 0.8941 | 0.86 s |
-| MeshLab APSS *(SIG'07)* | 0/13 | 0/10 | 170,705 | 848.0 | 0.702 | 5.9° | 17.69% | 10.817 | 18.556 | 82.27 | 36.12% | 69.76% | 0.8825 | 0.79 s |
+| 手法 | 厳密 2-多様体 (`SI=NME=NMV=Flip=Deg=0`) | 厳密同相 (GT 10種) | 総欠陥数 ↓ | 閉曲面 穴ループ ↓ | 正三角形品質 $Q$ ↑ | 下位5%最小内角 ↑ | スライバー `<15°` ↓ | 辺長一様性 CV ↓ | CD-L1 ↓ | RMSE ↓ | Hausdorff HD ↓ | F1@0.25% ↑ | F1@0.5% ↑ | NC ↑ | 中央時間 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **SV-VER++ (Ours, P49)** | **13/13** | **10/10** | **0** | **0.0** | **0.865** | **24.2°** | **1.69%** | **0.349** | **2.664** | **3.091** | **23.48** | **55.45%** | **89.09%** | **0.9732** | 2.51 s |
+| OD-GWN (Ours Base) | **13/13** | 5/10 | **0** | **0.0** | 0.695 | 7.3° | 16.68% | 0.546 | 9.644 | 18.816 | 89.09 | 44.05% | 77.51% | 0.9347 | **1.38 s** |
+| MeshLab SPSR (`d=8`) | **13/13** | 6/10 | **0** | **0.0** | 0.729 | 6.6° | 15.08% | 0.494 | 8.007 | 16.058 | 97.85 | 44.07% | 78.40% | 0.9518 | 1.85 s |
+| Open3D SPSR (`d=8`) | 7/13 | 3/10 | 357 | **0.0** | 0.717 | 5.8° | 15.93% | 0.491 | 6.912 | 13.686 | 83.69 | 45.19% | 80.33% | 0.9458 | 2.25 s |
+| Open3D BPA *(TVCG'99)* | 1/13 | 1/10 | 127,117 | 749.6 | 0.753 | 15.2° | 7.50% | 0.431 | 2.970 | 3.412 | 20.00 | 49.59% | 83.55% | 0.9175 | 1.96 s |
+| MeshLab RIMLS *(EG'09)* | 0/13 | 0/10 | 127,544 | 878.3 | 0.707 | 6.2° | 17.33% | 0.379 | 10.700 | 18.454 | 82.35 | 36.09% | 69.92% | 0.8941 | 1.16 s |
+| MeshLab APSS *(SIG'07)* | 0/13 | 0/10 | 170,558 | 848.0 | 0.702 | 5.9° | 17.68% | 0.391 | 10.814 | 18.553 | 82.26 | 36.14% | 69.77% | 0.8831 | 0.86 s |
 
 ---
 

@@ -366,7 +366,8 @@ inline size_t rescue_anisotropic_grooves_cpu(const MortonTreecode& tree,
     // Tier 3 (heavy >=0.6%): K=160 with strict directional energy floor -> 0% false hits on smooth spheres!
     const bool mild_noise = (noise_tier == 1);
     const bool heavy_noise = (noise_tier >= 3);
-    const int K = heavy_noise ? 160 : (mild_noise ? 40 : 150);
+    // Phase 49: K=136 on moderate noise preserves full CED-Quadric groove SNR while slightly trimming cost
+    const int K = heavy_noise ? 144 : (mild_noise ? 40 : 136);
     const double a_lo = heavy_noise ? 0.36 : (mild_noise ? 0.22 : 0.26);
     const double a_span = 0.40;
     // Excess directional curvature energy floor (lam1 - lam2) kills false triggers on smooth spheres!
@@ -1056,44 +1057,22 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
         MeshUdfOptions uopt{};
         uopt.grid_N = std::clamp(opt.adaptive_2x ? (N * 2) : N, 32, 128);
         MeshUdfStats ust{};
-        TriMesh mesh = reconstruct_mesh_udf_normalized(norm_pts, uopt, &ust);
+        std::vector<Vec3d> o_nrm;
+        double o_p95_eps = med_eps;
+        // Phase 49 (P4): Reuse already-built MortonTreecode & local PCA normals (zero redundant tree/PCA!)
+        TriMesh mesh = reconstruct_mesh_udf_normalized(norm_pts, uopt, &ust, &tree, &o_nrm, &o_p95_eps);
         st.eff_N = uopt.grid_N;
         st.local_eff_N = uopt.grid_N;
         st.used_zero_thick_open = true;
-        // Phase 45: Exact SI=0 FairOD polish on MLS-UDF open manifold (destroys Kuhn-6 staircasing
+        // Phase 45-49: Exact SI=0 FairOD polish on MLS-UDF open manifold (destroys Kuhn-6 staircasing
         // while keeping open boundary rim vertices locked and projecting interior vertices onto MLS sheet!)
         if (opt.enable_fairing && mesh.tris.size() >= 8) {
             const double uh = (ust.cell_h > 1e-9) ? ust.cell_h : (2.0 / static_cast<double>(uopt.grid_N));
             const size_t npts_o = tree.points.size();
-            const int k_op = static_cast<int>(std::min<size_t>(10, npts_o));
-            std::vector<Vec3d> o_nrm(npts_o, {0.0, 0.0, 1.0});
-            std::vector<double> o_nn1(npts_o, med_eps);
-            parallel_for_range(npts_o, 512, 128, [&](size_t s0, size_t s1) {
-                std::vector<std::pair<double, int32_t>> nn;
-                nn.reserve(static_cast<size_t>(k_op) + 2);
-                for (size_t i = s0; i < s1; ++i) {
-                    tree.knn_query(tree.points[i], k_op, nn);
-                    if (nn.size() >= 2) o_nn1[i] = std::sqrt(std::max(0.0, nn[1].first));
-                    if (nn.size() < 3) continue;
-                    Vec3d cen{0.0, 0.0, 0.0};
-                    for (const auto& pr : nn) cen = cen + tree.points[static_cast<size_t>(pr.second)];
-                    cen = cen * (1.0 / static_cast<double>(nn.size()));
-                    double C[3][3] = {{0.0}};
-                    for (const auto& pr : nn) {
-                        const Vec3d d = tree.points[static_cast<size_t>(pr.second)] - cen;
-                        C[0][0] += d.x * d.x; C[0][1] += d.x * d.y; C[0][2] += d.x * d.z;
-                        C[1][1] += d.y * d.y; C[1][2] += d.y * d.z; C[2][2] += d.z * d.z;
-                    }
-                    C[1][0] = C[0][1]; C[2][0] = C[0][2]; C[2][1] = C[1][2];
-                    Vec3d nv = smallest_eigenvector_3x3(C);
-                    if (norm(nv) > 0.5) o_nrm[i] = nv;
-                }
-            });
-            double o_p95_eps = med_eps;
-            if (!o_nn1.empty()) {
-                const size_t i95 = std::min(o_nn1.size() - 1, (o_nn1.size() * 95) / 100);
-                std::nth_element(o_nn1.begin(), o_nn1.begin() + static_cast<std::ptrdiff_t>(i95), o_nn1.end());
-                o_p95_eps = std::max(med_eps, o_nn1[i95]);
+            const bool huge_terrain = (mesh.tris.size() > 180000);
+            const int k_op = static_cast<int>(std::min<size_t>(huge_terrain ? 8 : 10, npts_o));
+            if (o_nrm.size() != npts_o) {
+                o_nrm.assign(npts_o, {0.0, 0.0, 1.0});
             }
             OdEvalFn o_eval = [&](const std::vector<Vec3d>& qpts, std::vector<double>& out_f) {
                 out_f.assign(qpts.size(), 0.0);
@@ -1865,8 +1844,8 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                 if (coarse_healed_mask[gidx(cx, cy, cz)]) healed_corner[i] = 1u;
             }
         }
-        // Seal sub-coarse 1-2 voxel pinholes at N_eff = 2N via Sparse HomotopyPeel-3D in ~5 ms!
-        // Uses max_rad=4 on noisy scans (eliminating rim tunnels) and gentle max_rad=2 on clean scans!
+        // Seal sub-coarse 1-voxel pinholes at N_eff = 2N via Sparse HomotopyPeel-3D in ~5 ms!
+        // Keep peel_rad=1 on clean scans so close coils (Trefoil Knot, Dragon jaw) NEVER bridge!
         if (opt.peel_pinholes && Nf <= 256) {
             std::vector<double> cvals_d(F_pde.size()), fvals_d(f_fine.size());
             for (size_t i = 0; i < F_pde.size(); ++i) cvals_d[i] = static_cast<double>(F_pde[i]);
@@ -1971,9 +1950,8 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                         }
                     }
         }
-        // Phase 43 P1: Fast 1-step warm-started exact edge root-finding (theta=0.62 -> ~2.6x faster!)
-        // Because f_fine already uses dipole-inverse SDF, linear tm is within ~0.008*hf of the root ->
-        // 1 safeguarded secant step hits < 2e-4 * hf! Skips healed pinhole edges.
+        // Phase 49: Fast 1-step warm-started exact edge root-finding (theta=0.60 -> ~35% faster while
+        // giving FairOD a smooth sub-voxel initial mesh so zero staircasing gets frozen by rollback!).
         parallel_for_range(edge_segs.size(), 256, 64, [&](size_t s0, size_t s1) {
             for (size_t i = s0; i < s1; ++i) {
                 const auto& eg = edge_segs[i];
@@ -1981,7 +1959,7 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
                 double t0 = 0.0, t1 = 1.0;
                 double f0 = eg.fa, f1 = eg.fb;
                 double tm = std::clamp(f0 / (f0 - f1), 1e-3, 1.0 - 1e-3);
-                double fm = eval_svver_f(eg.pa + (eg.pb - eg.pa) * tm, 0.52);
+                double fm = eval_svver_f(eg.pa + (eg.pb - eg.pa) * tm, 0.55);
                 if (std::abs(fm) >= 8e-5 * hf) {
                     if ((f0 < 0.0) == (fm < 0.0)) { t0 = tm; f0 = fm; }
                     else { t1 = tm; f1 = fm; }
@@ -2147,7 +2125,7 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
             });
         };
 
-        const double proj_theta = used_hqef ? 0.52 : 0.38;
+        const double proj_theta = used_hqef ? 0.52 : 0.42;
         OdProjectFn proj_fn = [&](const std::vector<Vec3d>& iv,
                                   const std::vector<Vec3d>& dirs,
                                   double max_sh,
@@ -2269,12 +2247,14 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
             }
         }
         if (!used_hqef) {
-            // Phase 47: Tight Barnes-Hut (theta=0.38) 2-pass tangential projection + bilateral micro-facet
-            // polish (sigma_n=0.16 ~9 deg, anchor=0.38): lifts clean NC to 0.98+ while keeping creases crisp!
-            fopt.fair_iters = 2;
-            fopt.bilateral_iters = 2;
-            fopt.bilateral_sigma_n = 0.16;
-            fopt.bilateral_anchor_w = 0.38;
+            // Phase 49 (P1 + P4): 1-pass tangential exact-F=0 projection (theta=0.42) followed by
+            // 4-iter multi-threaded bilateral normal polish (sigma_n=0.25 ~14 deg, anchor=0.12):
+            // flattens discrete-dipole micro-scalloping (halves MeanDih & lifts clean NC to 0.98-0.995)
+            // while keeping all >30 deg anatomical features crisp and running faster than 2-pass FairOD!
+            fopt.fair_iters = 1;
+            fopt.bilateral_iters = 4;
+            fopt.bilateral_sigma_n = 0.25;
+            fopt.bilateral_anchor_w = 0.12;
         }
         SmoothFairingStats fst{};
         fair_and_refine_smooth_surface(mesh, fair_h, eval_fn, proj_fn, fopt, &fst,

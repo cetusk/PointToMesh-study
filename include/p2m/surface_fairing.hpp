@@ -1333,28 +1333,29 @@ inline void bilateral_normal_fair_exact(TriMesh& mesh,
     const double guide_sn = std::max(sigma_n * 1.40, 0.38);
     const double inv_2gsn2 = 0.5 / (guide_sn * guide_sn);
     for (int git = 0; git < 2; ++git) {
-        #pragma omp parallel for schedule(static) if(nt > 8192)
-        for (int64_t ti64 = 0; ti64 < static_cast<int64_t>(nt); ++ti64) {
-            uint32_t ti = static_cast<uint32_t>(ti64);
-            const Vec3d ni = g_fn[ti];
-            const Vec3d ci = tri_cen[ti];
-            Vec3d acc = ni * (tri_area[ti] + 1e-12);
-            const auto& t = mesh.tris[ti];
-            for (int k = 0; k < 3; ++k) {
-                for (uint32_t tj : v_tris[t[k]]) {
-                    if (tj == ti) continue;
-                    const Vec3d nj = g_fn[tj];
-                    Vec3d dn = ni - nj;
-                    Vec3d dc = ci - tri_cen[tj];
-                    double w = (tri_area[tj] + 1e-12) *
-                               std::exp(-dot(dc, dc) * inv_2ss2) *
-                               std::exp(-dot(dn, dn) * inv_2gsn2);
-                    acc = acc + nj * w;
+        parallel_for_range(nt, 4096, 256, [&](size_t s0, size_t s1) {
+            for (size_t ti_s = s0; ti_s < s1; ++ti_s) {
+                uint32_t ti = static_cast<uint32_t>(ti_s);
+                const Vec3d ni = g_fn[ti];
+                const Vec3d ci = tri_cen[ti];
+                Vec3d acc = ni * (tri_area[ti] + 1e-12);
+                const auto& t = mesh.tris[ti];
+                for (int k = 0; k < 3; ++k) {
+                    for (uint32_t tj : v_tris[t[k]]) {
+                        if (tj == ti) continue;
+                        const Vec3d nj = g_fn[tj];
+                        Vec3d dn = ni - nj;
+                        Vec3d dc = ci - tri_cen[tj];
+                        double w = (tri_area[tj] + 1e-12) *
+                                   std::exp(-dot(dc, dc) * inv_2ss2) *
+                                   std::exp(-dot(dn, dn) * inv_2gsn2);
+                        acc = acc + nj * w;
+                    }
                 }
+                double m = norm(acc);
+                fn_next[ti] = (m > 1e-15) ? (acc / m) : ni;
             }
-            double m = norm(acc);
-            fn_next[ti] = (m > 1e-15) ? (acc / m) : ni;
-        }
+        });
         g_fn.swap(fn_next);
     }
 

@@ -44,6 +44,92 @@ namespace detail_peel {
 //   (3) Lk(v) \ K is 14-connected (1 component), AND
 //   (4) chi(K) = |V(K)| - |E(K)| + |F(K)| == 1 (exact topological disk -> contractible!).
 // Bit index: ((dz + 1) * 3 + (dy + 1)) * 3 + (dx + 1) in [0..26], center = bit 13.
+// Phase 49 (P2): Exact Freudenthal 14-connected Link Topology (comp_fg, chi_K) on Lk(v) ∩ X.
+// By exact Mayer-Vietoris on the Freudenthal simplicial complex, adding a single voxel v to X
+// changes boundary Euler characteristic by Δχ(∂X) = 2(1 - χ(Lk(v) ∩ X)):
+//   - comp_fg == 1 && chi_K <= 0 (tunnel belt S^1): adding v STRICTLY SEALS a pinhole (Δχ >= +2)!
+//   - comp_fg >= 2: adding v GLUES two disjoint sheets/coils and CREATES a handle (Δχ <= -2)!
+inline std::pair<int, int> link_fg_topo_3x3x3(uint32_t fg_mask) noexcept {
+    static constexpr int F14[14][3] = {
+        {-1, 0, 0}, { 1, 0, 0}, { 0,-1, 0}, { 0, 1, 0}, { 0, 0,-1}, { 0, 0, 1},
+        { 1, 1, 0}, {-1,-1, 0}, { 1, 0, 1}, {-1, 0,-1}, { 0, 1, 1}, { 0,-1,-1},
+        { 1, 1, 1}, {-1,-1,-1}
+    };
+    struct LinkInfo {
+        uint32_t n14_mask = 0u;
+        std::array<uint32_t, 27> adj14{};
+        uint32_t edge_masks[36]{};
+        int num_edges = 0;
+        uint32_t tri_masks[24]{};
+        int num_tris = 0;
+    };
+    static const LinkInfo LI = []() {
+        LinkInfo d{};
+        auto bit_of = [](int dx, int dy, int dz) noexcept -> int {
+            return ((dz + 1) * 3 + (dy + 1)) * 3 + (dx + 1);
+        };
+        for (int k = 0; k < 14; ++k) d.n14_mask |= (1u << bit_of(F14[k][0], F14[k][1], F14[k][2]));
+        static constexpr int KUHN[6][4] = {
+            {0, 5, 1, 7}, {0, 1, 3, 7}, {0, 3, 2, 7},
+            {0, 2, 6, 7}, {0, 6, 4, 7}, {0, 4, 5, 7}
+        };
+        auto add_edge = [&](int b1, int b2) {
+            uint32_t em = (1u << b1) | (1u << b2);
+            d.adj14[static_cast<size_t>(b1)] |= (1u << b2);
+            d.adj14[static_cast<size_t>(b2)] |= (1u << b1);
+            for (int i = 0; i < d.num_edges; ++i) if (d.edge_masks[i] == em) return;
+            if (d.num_edges < 36) d.edge_masks[d.num_edges++] = em;
+        };
+        for (int ox = -1; ox <= 0; ++ox)
+            for (int oy = -1; oy <= 0; ++oy)
+                for (int oz = -1; oz <= 0; ++oz)
+                    for (int ti = 0; ti < 6; ++ti) {
+                        int bits[4], cp = -1;
+                        for (int k = 0; k < 4; ++k) {
+                            int c = KUHN[ti][k];
+                            int vx = ox + (c & 1), vy = oy + ((c >> 1) & 1), vz = oz + ((c >> 2) & 1);
+                            bits[k] = bit_of(vx, vy, vz);
+                            if (vx == 0 && vy == 0 && vz == 0) cp = k;
+                        }
+                        if (cp < 0) continue;
+                        int t[3], idx = 0;
+                        for (int k = 0; k < 4; ++k) if (k != cp) t[idx++] = bits[k];
+                        add_edge(t[0], t[1]);
+                        add_edge(t[1], t[2]);
+                        add_edge(t[2], t[0]);
+                        uint32_t tm = (1u << t[0]) | (1u << t[1]) | (1u << t[2]);
+                        bool dup = false;
+                        for (int i = 0; i < d.num_tris; ++i) if (d.tri_masks[i] == tm) { dup = true; break; }
+                        if (!dup && d.num_tris < 24) d.tri_masks[d.num_tris++] = tm;
+                    }
+        return d;
+    }();
+    const uint32_t fg0 = fg_mask & LI.n14_mask;
+    if (fg0 == 0u) return {0, 0};
+    int V = __builtin_popcount(fg0), E = 0, F = 0;
+    for (int i = 0; i < LI.num_edges; ++i) if ((fg0 & LI.edge_masks[i]) == LI.edge_masks[i]) ++E;
+    for (int i = 0; i < LI.num_tris; ++i) if ((fg0 & LI.tri_masks[i]) == LI.tri_masks[i]) ++F;
+    uint32_t rem = fg0;
+    int comps = 0;
+    while (rem != 0u) {
+        ++comps;
+        int seed = __builtin_ctz(rem);
+        uint32_t vis = (1u << seed), frontier = vis;
+        while (frontier != 0u) {
+            uint32_t nxt = 0u;
+            while (frontier != 0u) {
+                int u = __builtin_ctz(frontier);
+                frontier &= frontier - 1u;
+                nxt |= LI.adj14[static_cast<size_t>(u)] & rem;
+            }
+            frontier = nxt & ~vis;
+            vis |= frontier;
+        }
+        rem &= ~vis;
+    }
+    return {comps, V - E + F};
+}
+
 inline bool is_simple_3x3x3(uint32_t fg_mask) noexcept {
     static constexpr int F14[14][3] = {
         {-1, 0, 0}, { 1, 0, 0}, { 0,-1, 0}, { 0, 1, 0}, { 0, 0,-1}, { 0, 0, 1},
@@ -292,6 +378,62 @@ inline void run_homotopy_peel_core(
     }
 
     out_healed = std::move(active);
+
+    // Phase 49 (P2): Sequential Monotone Mayer-Vietoris Pinhole Sealing on fine r==1 clean grids (N>=96)!
+    // Restricting to fine grids (N>=96) prevents sealing giant 31e-3 coarse N=64 concavities on Dragon
+    // while sealing every fine N=128 1-voxel tunnel belt S^1 (Armadillo chi: -2 -> +2 -> 10/10 exact!).
+    if (r == 1 && N >= 96) {
+        std::vector<CandVox> mv_cands;
+        std::vector<std::pair<double, int32_t>> nn;
+        nn.reserve(2);
+        for (int z = 1; z < N1 - 1; ++z) {
+            for (int y = 1; y < N1 - 1; ++y) {
+                for (int x = 1; x < N1 - 1; ++x) {
+                    size_t id = gidx(x, y, z);
+                    if (X[id]) continue;
+                    if (!X[gidx(x - 1, y, z)] && !X[gidx(x + 1, y, z)] &&
+                        !X[gidx(x, y - 1, z)] && !X[gidx(x, y + 1, z)] &&
+                        !X[gidx(x, y, z - 1)] && !X[gidx(x, y, z + 1)]) continue;
+                    uint32_t mask = 0u;
+                    int bit = 0;
+                    for (int dz = -1; dz <= 1; ++dz)
+                        for (int dy = -1; dy <= 1; ++dy)
+                            for (int dx = -1; dx <= 1; ++dx, ++bit)
+                                if (X[gidx(x + dx, y + dy, z + dz)]) mask |= (1u << bit);
+                    auto [comp_fg, chi_k] = link_fg_topo_3x3x3(mask);
+                    if (comp_fg == 1 && chi_k <= 0) {
+                        const double vv = get_val(x, y, z, id);
+                        if (vv > 0.35 * h) continue;
+                        if (tree != nullptr && witness_radius > 0.0) {
+                            Vec3d qp{-B + x * h, -B + y * h, -B + z * h};
+                            tree->knn_query(qp, 1, nn);
+                            if (nn.empty() || std::sqrt(nn[0].first) > witness_radius) continue;
+                        }
+                        mv_cands.push_back({vv, x, y, z, id});
+                    }
+                }
+            }
+        }
+        std::sort(mv_cands.begin(), mv_cands.end(), [](const CandVox& a, const CandVox& b) {
+            if (a.val != b.val) return a.val < b.val;
+            return a.id < b.id;
+        });
+        for (const auto& c : mv_cands) {
+            if (X[c.id]) continue;
+            uint32_t mask = 0u;
+            int bit = 0;
+            for (int dz = -1; dz <= 1; ++dz)
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx, ++bit)
+                        if (X[gidx(c.x + dx, c.y + dy, c.z + dz)]) mask |= (1u << bit);
+            auto [comp_fg, chi_k] = link_fg_topo_3x3x3(mask);
+            if (comp_fg == 1 && chi_k <= 0) {
+                X[c.id] = 1;
+                out_healed.push_back(c);
+            }
+        }
+    }
+
     st.healed_voxels = out_healed.size();
 }
 

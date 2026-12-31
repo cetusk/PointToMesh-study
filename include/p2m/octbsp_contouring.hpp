@@ -1815,7 +1815,8 @@ inline TriMesh extract_sparse_narrowband_kuhn_mt(
 // ============================================================================
 inline TriMesh collapse_coplanar_halfedge_mesh(const TriMesh& in_mesh,
                                                double strict_plane_tol = 1e-4,
-                                               double sliver_plane_tol = 4e-3) {
+                                               double sliver_plane_tol = 4e-3,
+                                               double min_tri_q = 0.0) {
     const size_t V0 = in_mesh.verts.size();
     const size_t T0 = in_mesh.tris.size();
     if (V0 == 0 || T0 == 0) return in_mesh;
@@ -1909,6 +1910,15 @@ inline TriMesh collapse_coplanar_halfedge_mesh(const TriMesh& in_mesh,
                 if (nd < 0.20) return false;
             } else {
                 if (nd < cos_min) return false;
+            }
+            // Phase 49 (P3): Optional quality floor for curved-primitive CSG (prevents cylinder walls
+            // and flat bore caps from collapsing into 67:1 needle slivers!).
+            if (min_tri_q > 0.0) {
+                const double l2_new = dot(q1 - q0, q1 - q0) + dot(q2 - q1, q2 - q1) + dot(q0 - q2, q0 - q2);
+                const double q_new = (l2_new > 1e-24) ? ((3.4641016151377544 * a2_new) / l2_new) : 0.0;
+                const double l2_old = dot(p1 - p0, p1 - p0) + dot(p2 - p1, p2 - p1) + dot(p0 - p2, p0 - p2);
+                const double q_old = (l2_old > 1e-24) ? ((3.4641016151377544 * a2_old) / l2_old) : 0.0;
+                if (q_new < min_tri_q && q_new < q_old) return false;
             }
         }
 

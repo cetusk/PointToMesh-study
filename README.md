@@ -8,13 +8,24 @@
 
 ---
 
-## アルゴリズム解説動画（100% 実中間状態トレース・1:51）
+## SV-VER++ 3D パイプライン解説（インタラクティブ 3D ＋ 解説動画）
+
+[![SV-VER++ 3D パイプライン（クリックでブラウザ上インタラクティブ 3D 起動）](docs/svver_3d_preview.gif)](https://cetusk.github.io/PointToMesh-study/svver_3d.html)
+
+- **ブラウザで自由に回転・操作（インタラクティブ 3D・7 段階＋開放曲面 3 段階）**: [https://cetusk.github.io/PointToMesh-study/svver_3d.html](https://cetusk.github.io/PointToMesh-study/svver_3d.html)
+- **フル HD 解説動画 MP4（63 秒・閉曲面 7 段階 45 秒＋開放曲面 / LiDAR 3 段階 18 秒）**: [docs/svver_3d_pipeline.mp4](docs/svver_3d_pipeline.mp4)（1280×720 / 24 fps / 9.37 MB） / ブラウザ版直リンク: [media/svver_3d_pipeline.mp4](https://cetusk.github.io/PointToMesh-study/media/svver_3d_pipeline.mp4)
+- **収録ステップ**: **01 無向点群（面ゼロ）& 法線配向**（Morton 木・PCA・`Patch-DWG`）→ **02 内外判定と面の誕生**（`OD-GWN` 巻き数断面 $W(x)=0.5$ から初期サーフェス生成＋空間変動粘度 $\nu(x)$）→ **03 異方性粘性ペースト PDE**（重調和 $C^1$ 穴埋め・外側バリア・90° エッジ保護 $V(x)$）→ **04 適応 2× スパースブリック細分化**（表面近傍 ~5% のみ）→ **05 Kuhn-6 厳密メッシュ化 & 単調 Mayer–Vietoris ピンホール閉鎖**（実計算 $\chi = -2 \to 0 \to +2$）→ **06 厳密 $F=0$ 緩和・スライバー解消・法線研磨**（`FairOD`＋並列バイラテラル研磨）→ **07 完了（13/13 厳密 2-多様体・10/10 完全同相・Lean 4 形式検証）**。
+
+<details>
+<summary>基盤 C++20 コア実トレース解説動画（Phase 32 収録・1:51・1280×720 MP4）</summary>
 
 [![PointToMesh-study アルゴリズム解説動画（クリックでブラウザ再生）](docs/p2m_algorithm_walkthrough_poster.jpg)](https://cetusk.github.io/PointToMesh-study/walkthrough.html)
 
 - **ブラウザで今すぐ再生（チャプター付）**: [https://cetusk.github.io/PointToMesh-study/walkthrough.html](https://cetusk.github.io/PointToMesh-study/walkthrough.html)
 - **リポジトリ内 MP4 直接ファイル**: [docs/p2m_algorithm_walkthrough.mp4](docs/p2m_algorithm_walkthrough.mp4)（1280×720 / 30 fps / 110.9 s / 11.8 MB）
 - 無向生点群（25,000 点）→ 粗密 RG 超点（`41 → 187`）→ `Patch-DWG` 反復＆単一パッチ多数決スナップ（`93.50% → 99.83%`）→ 150 枚の実 `OD-GWN` 巻き数断面＆3 層 Brick 閉包（`529 + 1,052 + 21`）→ 実 1 セルの `Kuhn-6` 6 四面体分割 → `FairOD`（細長三角形 `20.37% → 1.81%`）→ `AdaptSubdiv-OD + CreaseSnap` → `Decimate-SI0` 4 パス縮約（`85,444` 面・全段 `SI=0 / BndE=0 / NME=0 / Deg=0`）までを、すべて C++20 本番ヘッダの実出力データのみから描画しています。
+
+</details>
 
 ---
 
@@ -356,7 +367,7 @@ include/p2m/   C++20 ヘッダオンリー本体（外部依存ゼロ）
                  topology_audit.hpp                 厳密 FixedInt orient3d_exact 位相・自己交差監査器（適応スケール量子化）
 src/           CLI・CUDA カーネル（p2m_sota_runner.cpp・p2m_audit_obj.cpp・harmonic_dwg_cuda.cu）
 wasm/          WebAssembly ビルド（p2m_wasm.cpp・build_wasm.sh・deploy_gh_pages.sh）
-web/           GitHub Pages ブラウザ版 WASM v45 Studio（index.html・mobile.html・worker.js・walkthrough.html）
+web/           GitHub Pages ブラウザ版 WASM v49 Studio（index.html・mobile.html・worker.js・svver_3d.html・walkthrough.html・papers.html）
 demo/          ローカルネイティブ WebGL2 デモサーバー（server.py・index.html・generate_presets.py）
 paper/         論文一式（p2m.pdf・p2m.tex・300 DPI 比較図 PNG・Makefile）
 docs/          詳細実験レポート（Phase 1–45・ベンチマーク表・生データ JSON）

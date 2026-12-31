@@ -1,0 +1,1310 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>SV-VER++ (Phase 49) 3D パイプライン</title>
+<style>
+  :root {
+    --background: #0b0e14; --foreground: #e6edf7; --muted-foreground: #8b9bb4; --card: #121722;
+    --secondary: #181f2e; --border: #253047; --primary: #38bdf8; --primary-foreground: #07131f;
+    --success: #10b981; --warning: #f59e0b; --destructive: #ef4444;
+    --chart-1: #38bdf8; --chart-2: #a78bfa; --chart-3: #f472b6; --radius: 10px;
+  }
+  :root[data-theme="light"] {
+    --background: #f4f7fb; --foreground: #14202b; --muted-foreground: #586878; --card: #ffffff;
+    --secondary: #edf1f5; --border: #d3dbe3; --primary: #0b6bcb; --primary-foreground: #ffffff;
+    --success: #0b8f63; --warning: #b86e00; --destructive: #d3323a;
+    --chart-1: #0f83c4; --chart-2: #7a4fd6; --chart-3: #c13f86;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: var(--font-sans, system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", sans-serif);
+    color: var(--foreground); font-size: 12px; line-height: 1.45;
+  }
+  button { font-family: inherit; cursor: pointer; }
+  button:focus-visible, input:focus-visible, canvas:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  svg { display: block; }
+
+  .top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+  .seg { display: inline-flex; background: var(--secondary); border-radius: 999px; padding: 2px; gap: 2px; }
+  .seg button { border: 0; background: transparent; color: var(--muted-foreground); font-size: 11px; font-weight: 700; padding: 5px 12px; border-radius: 999px; white-space: nowrap; transition: background .15s, color .15s; }
+  .seg button[aria-pressed="true"] { background: var(--primary); color: var(--primary-foreground, #fff); }
+  .ctrls { display: flex; gap: 6px; }
+  .btn { border: 1px solid var(--border); background: transparent; color: var(--foreground); font-size: 11px; font-weight: 700; padding: 4px 11px; border-radius: 999px; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .btn:hover, .cams button:hover, .step:hover { border-color: var(--primary); }
+  #play { min-width: 88px; justify-content: center; }
+  #speed { min-width: 50px; justify-content: center; font-variant-numeric: tabular-nums; }
+
+  .main { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 14px; }
+  .view { position: relative; height: 400px; border-radius: var(--radius, 10px); overflow: hidden;
+    background: radial-gradient(95% 80% at 50% 38%, color-mix(in srgb, var(--primary) 9%, var(--card)), var(--card) 75%); }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; border-radius: inherit; }
+  canvas.drag { cursor: grabbing; }
+  .hud { position: absolute; font-size: 10.5px; font-weight: 700; }
+  .badge { top: 7px; left: 7px; pointer-events: none; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--card) 80%, transparent); }
+  .badge b { font-family: var(--font-mono, ui-monospace, monospace); color: var(--primary); margin-right: 5px; }
+  .cam-state { top: 6px; right: 8px; display: none; align-items: center; gap: 7px; }
+  .cam-state.on { display: flex; }
+  .cam-state span { color: var(--muted-foreground); }
+  .cam-state button { border: 0; background: var(--primary); color: var(--primary-foreground, #fff); font-size: 10.5px; font-weight: 700; padding: 4px 9px; border-radius: 999px; }
+  .legend { left: 7px; bottom: 7px; padding: 3px 7px; border-radius: 7px; background: color-mix(in srgb, var(--card) 74%, transparent); font-size: 10px; font-weight: 500; color: var(--muted-foreground); pointer-events: none; display: grid; gap: 2px; line-height: 1.35; }
+  .legend i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 5px; }
+  .cams { right: 8px; bottom: 8px; display: flex; gap: 3px; }
+  .cams button { border: 1px solid var(--border); background: color-mix(in srgb, var(--card) 86%, transparent); color: var(--muted-foreground); font-size: 10px; font-weight: 700; padding: 3px 7px; border-radius: 999px; white-space: nowrap; }
+  .cams button[aria-pressed="true"] { color: var(--foreground); border-color: var(--primary); background: color-mix(in srgb, var(--primary) 18%, var(--card)); }
+
+  .side { height: 400px; display: flex; flex-direction: column; justify-content: space-between; gap: 8px; }
+  .tag { font: 800 10px/1.35 var(--font-mono, ui-monospace, monospace); color: var(--primary); }
+  h2 { font-size: 15.5px; font-weight: 800; line-height: 1.35; margin: 4px 0 7px; word-break: auto-phrase; }
+  .side p { font-size: 12.5px; line-height: 1.56; color: var(--muted-foreground); margin: 0 0 10px; }
+  .fx { background: var(--secondary); border-radius: 7px; padding: 8px 10px; font: 11px/1.5 var(--font-mono, ui-monospace, monospace); overflow-wrap: anywhere; }
+  .fx small { display: block; font: 10.5px/1.45 var(--font-sans, system-ui, sans-serif); color: var(--muted-foreground); margin-top: 3px; }
+  .meters { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 12px; }
+  .meters div { border-top: 1px solid var(--border); padding-top: 4px; min-width: 0; }
+  .meters span { display: block; font-size: 10px; color: var(--muted-foreground); white-space: nowrap; }
+  .meters b { display: block; font: 800 12.5px/1.4 var(--font-mono, ui-monospace, monospace); white-space: nowrap; letter-spacing: -.02em; }
+  .good { color: var(--success); } .warn { color: var(--warning); } .info { color: var(--chart-1); } .bad { color: var(--destructive); }
+  .inv { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 9px; }
+  .inv span { font: 700 10px/1.4 var(--font-mono, ui-monospace, monospace); padding: 2px 6px; border-radius: 999px; background: var(--secondary); color: var(--muted-foreground); }
+  .inv span.ok { background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
+
+  .seek { display: flex; align-items: center; gap: 10px; margin: 12px 0 9px; }
+  .seek input { flex: 1; min-width: 0; margin: 0; height: 14px; appearance: none; -webkit-appearance: none; background: transparent; cursor: pointer; --v: 0%; }
+  .seek input::-webkit-slider-runnable-track { height: 5px; border-radius: 9px; background: linear-gradient(90deg, var(--primary) var(--v), var(--secondary) var(--v)); }
+  .seek input::-moz-range-track { height: 5px; border-radius: 9px; background: linear-gradient(90deg, var(--primary) var(--v), var(--secondary) var(--v)); }
+  .seek input::-webkit-slider-thumb { -webkit-appearance: none; width: 13px; height: 13px; border-radius: 50%; background: var(--primary); margin-top: -4px; border: 0; }
+  .seek input::-moz-range-thumb { width: 13px; height: 13px; border-radius: 50%; background: var(--primary); border: 0; }
+  .seek output { font: 10.5px var(--font-mono, ui-monospace, monospace); color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+  .steps { display: grid; gap: 6px; }
+  .step { border: 1px solid var(--border); background: transparent; color: var(--muted-foreground); border-radius: 8px; padding: 8px 10px; text-align: left; font-size: 11.5px; font-weight: 700; line-height: 1.3; min-width: 0; transition: border-color .15s, background .15s; }
+  .step b { display: block; font: 800 10.5px/1.4 var(--font-mono, ui-monospace, monospace); }
+  .step.done b { color: var(--success); }
+  .step[aria-current="step"] { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 13%, transparent); color: var(--foreground); }
+  .step[aria-current="step"] b { color: var(--primary); }
+
+  .steps.many .step { padding: 8px 7px; font-size: 10.5px; letter-spacing: -.02em; }
+
+  @media (max-width: 600px) {
+    .top { gap: 6px; margin-bottom: 6px; }
+    .seg { width: 100%; } .seg button { flex: 1; padding: 5px 4px; }
+    .ctrls { width: 100%; } .ctrls .btn { flex: 1; justify-content: center; }
+    .main { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+    .view { height: 288px; }
+    .legend { bottom: 36px; }
+    .side { height: 214px; gap: 6px; }
+    .side p { font-size: 11px; line-height: 1.42; margin-bottom: 5px; }
+    .tag, .fx small { display: none; } h2 { margin: 0 0 3px; font-size: 13.5px; }
+    .fx { padding: 5px 8px; font-size: 10px; } .meters b { font-size: 12px; }
+    .meters { gap: 4px 12px; } .inv { margin-top: 6px; }
+    .seek { margin: 6px 0 4px; }
+    .steps { gap: 4px; } .step { padding: 3px 7px; font-size: 10.5px; } .step b { display: inline; margin-right: 4px; }
+    .steps.many .step { padding: 3px 5px; font-size: 10px; } .steps.many .step b { display: block; font-size: 9.5px; line-height: 1.2; }
+  }
+
+  body {
+    background: var(--background);
+    min-height: 100vh;
+    padding: 18px 16px 32px;
+  }
+  .page { max-width: 1040px; margin: 0 auto; }
+  .site-hd {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+    padding-bottom: 12px; margin-bottom: 14px; border-bottom: 1px solid var(--border);
+  }
+  .site-hd h1 { margin: 0; font-size: 17px; font-weight: 800; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .site-tag {
+    font-size: 10.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+    background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success);
+    border: 1px solid color-mix(in srgb, var(--success) 40%, transparent);
+  }
+  .site-links { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .site-pill {
+    font-size: 11.5px; font-weight: 600; text-decoration: none; color: var(--foreground);
+    background: var(--secondary); border: 1px solid var(--border);
+    padding: 5px 11px; border-radius: 999px; transition: border-color .14s, color .14s;
+  }
+  .site-pill:hover { border-color: var(--primary); color: var(--primary); }
+  .stage-shell {
+    background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 14px;
+  }
+  @media (min-width: 820px) {
+    .main { grid-template-columns: minmax(0, 1fr) 290px; }
+    .view, .side { height: 460px; }
+  }
+  .site-foot {
+    margin-top: 12px; font-size: 11.5px; color: var(--muted-foreground); line-height: 1.6;
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px;
+  }
+  .site-foot code { color: var(--foreground); background: var(--secondary); padding: 1px 5px; border-radius: 4px; font-size: 11px; }
+
+  /* Exact 16:9 (960x540) clean video-capture layout via ?record=1 */
+  body.record { padding: 8px 12px; min-height: 0; overflow: hidden; }
+  body.record .site-hd, body.record .site-foot { display: none; }
+  body.record .page { max-width: 936px; }
+  body.record .stage-shell { background: transparent; border: 0; padding: 0; }
+  body.record .main { grid-template-columns: minmax(0, 1fr) 280px; gap: 12px; }
+  body.record .view, body.record .side { height: 396px; }
+  body.record .seek { margin: 9px 0 7px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="site-hd">
+    <h1>SV-VER++ 3D パイプライン解説 <span class="site-tag">Phase 49 · 7段階インタラクティブ 3D</span></h1>
+    <nav class="site-links">
+      <a class="site-pill" href="./index.html">WebAssembly 3D Studio</a>
+      <a class="site-pill" href="./papers.html">Papers (PDF)</a>
+      <a class="site-pill" href="./walkthrough.html">Core Video (1:51)</a>
+      <a class="site-pill" href="./media/svver_3d_pipeline.mp4" download>Download MP4</a>
+      <a class="site-pill" href="https://github.com/cetusk/PointToMesh-study" target="_blank" rel="noopener">GitHub</a>
+      <button class="site-pill" id="themeBtn" type="button">☀ Light</button>
+    </nav>
+  </header>
+  <div class="stage-shell">
+  <div class="top">
+    <div class="seg" role="group" aria-label="パイプラインの種類">
+      <button id="mClosed" aria-pressed="true">閉曲面 3D (7段階)</button>
+      <button id="mOpen" aria-pressed="false">開放曲面 / LiDAR 3D (3段階)</button>
+    </div>
+    <div class="ctrls">
+      <button class="btn" id="play"></button>
+      <button class="btn" id="next">次の段階</button>
+      <button class="btn" id="speed" aria-label="再生速度">1.0×</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <div class="view">
+      <canvas id="cv" tabindex="0" role="img" aria-label="SV-VER++ の再構成過程を示す 3D アニメーション。ドラッグで回転、ホイールで拡大縮小、ダブルクリックで自動カメラに戻ります。"></canvas>
+      <div class="hud badge" id="badge"></div>
+      <div class="hud cam-state" id="camState"><span id="camLbl">手動操作中</span><button id="camAuto">🎥 自動カメラ再開</button></div>
+      <div class="hud legend" id="legend"></div>
+      <div class="hud cams" id="cams" role="group" aria-label="カメラ位置"></div>
+    </div>
+    <div class="side">
+      <div>
+        <div class="tag" id="tag"></div>
+        <h2 id="title"></h2>
+        <p id="desc"></p>
+        <div class="fx"><span id="fx"></span><small id="fxs"></small></div>
+      </div>
+      <div>
+        <div class="meters" id="meters"></div>
+        <div class="inv" id="inv"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="seek"><input id="seek" type="range" min="0" max="1000" step="1" value="0" aria-label="再生位置" /><output id="time"></output></div>
+  <div class="steps" id="steps"></div>
+  </div>
+  <footer class="site-foot">
+    <strong>操作ヒント:</strong> 3D キャンバスを左ドラッグで自由回転（慣性付き）、ホイール／ピンチで拡大縮小、ダブルクリックまたは <code>0</code> / <code>Esc</code> で自動カメラへ復帰、<code>Space</code> で一時停止・再生できます。Stage 02 の <code>W(x)</code> 巻き数断面、Stage 05 の Kuhn-6 抽出と 2 本の貫通トンネル閉鎖（<code>χ = -2 → 0 → +2</code>）、Stage 06 の辺フリップ・<code>F=0</code> 緩和はブラウザ上で実計算しています。
+  </footer>
+</div>
+
+<script>
+(() => {
+  "use strict";
+  /* ===== geometry core: implicit solid, Kuhn-6 extraction, F=0 locked remeshing ===== */
+  const clamp = (x, a, b) => x < a ? a : x > b ? b : x;
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+  function rng(seed) { let s = seed >>> 0; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; }
+  const norm3 = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+  const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+
+  const CELL = 0.085;                       // display grid of the demo solid
+  const SC = [0.24, 0, 0], SR = 0.58;       // main organic dome
+  const ZH = 0.38;                          // half depth of the machined step
+  const LP = [[-0.92, -0.5], [-0.92, -0.12], [-0.54, -0.12], [-0.54, 0.24], [0.12, 0.24], [0.12, -0.5]];
+  function smin(a, b, k) { const h = Math.max(k - Math.abs(a - b), 0) / k; return Math.min(a, b) - h * h * k * 0.25; }
+  function sdStep(x, y, z) {
+    let d = 1e9, s = 1;
+    for (let i = 0, j = 5; i < 6; j = i++) {
+      const a = LP[i], b = LP[j], ex = b[0] - a[0], ey = b[1] - a[1], wx = x - a[0], wy = y - a[1];
+      const t = clamp((wx * ex + wy * ey) / (ex * ex + ey * ey), 0, 1), dx = wx - ex * t, dy = wy - ey * t;
+      d = Math.min(d, dx * dx + dy * dy);
+      const c1 = y >= a[1], c2 = y < b[1], c3 = ex * wy > ey * wx;
+      if ((c1 && c2 && c3) || (!c1 && !c2 && !c3)) s = -s;
+    }
+    const d2 = s * Math.sqrt(d), dz = Math.abs(z) - ZH;
+    return Math.min(Math.max(d2, dz), 0) + Math.hypot(Math.max(d2, 0), Math.max(dz, 0));
+  }
+  function F0(x, y, z) {
+    const a = Math.hypot(x - SC[0], y - SC[1], z - SC[2]) - SR;
+    const b = Math.hypot(x - 0.03, y - 0.33, z + 0.03) - 0.36;
+    return smin(smin(a, b, 0.22), sdStep(x, y, z), 0.17);
+  }
+  function grad(x, y, z, e = 0.004) {      // tetrahedral stencil
+    const a = F0(x + e, y - e, z - e), b = F0(x - e, y - e, z + e), c = F0(x - e, y + e, z - e), d = F0(x + e, y + e, z + e);
+    return norm3([a - b - c + d, -a - b + c + d, -a + b - c + d]);
+  }
+  function project(p, it = 3) {
+    for (let k = 0; k < it; k++) { const f = F0(p[0], p[1], p[2]); if (Math.abs(f) < 1e-5) break; const g = grad(p[0], p[1], p[2]); p[0] -= f * g[0]; p[1] -= f * g[1]; p[2] -= f * g[2]; }
+    return p;
+  }
+
+  // Zones -----------------------------------------------------------------
+  const HOLE_DIR = norm3([0.74, 0.26, 0.62]), HOLE_COS = Math.cos(0.56);
+  const HOLE_C = project([SC[0] + HOLE_DIR[0] * SR, SC[1] + HOLE_DIR[1] * SR, SC[2] + HOLE_DIR[2] * SR]);
+  function holeCos(x, y, z) { const a = x - SC[0], b = y - SC[1], c = z - SC[2]; return (a * HOLE_DIR[0] + b * HOLE_DIR[1] + c * HOLE_DIR[2]) / (Math.hypot(a, b, c) || 1); }
+  function holeW(x, y, z) { return sstep(HOLE_COS, 1, holeCos(x, y, z)); }
+  function noiseW(x, y, z) { return sstep(0.3, 0.46, y) * (1 - sstep(HOLE_COS - 0.1, HOLE_COS, holeCos(x, y, z))); }
+  function nuAt(x, y, z) { return clamp(0.04 + 0.45 * noiseW(x, y, z) + 0.96 * sstep(HOLE_COS - 0.07, HOLE_COS + 0.05, holeCos(x, y, z)), 0, 1); }
+
+  // Two parasitic tunnels (genus 2 => chi = -2) through the lower flank ----
+  const PIN_YAW = 0.62, PIN_PITCH = -0.06, TUN_R = 0.058;
+  const PIN_AX = [Math.sin(PIN_YAW) * Math.cos(PIN_PITCH), Math.sin(PIN_PITCH), Math.cos(PIN_YAW) * Math.cos(PIN_PITCH)];
+  const PIN_RT = norm3(cross3([0, 1, 0], PIN_AX)), PIN_UP = cross3(PIN_AX, PIN_RT);
+  const TUN = [0.10, 0.86].map((phi) => {
+    const o = [0, 1, 2].map((i) => SC[i] + 0.4 * (Math.sin(phi) * PIN_RT[i] - Math.cos(phi) * PIN_UP[i]));
+    const m = o.slice(); let k = 0.2; while (F0(o[0] + PIN_AX[0] * k, o[1] + PIN_AX[1] * k, o[2] + PIN_AX[2] * k) < 0) k += 0.004;
+    for (let i = 0; i < 3; i++) m[i] = o[i] + PIN_AX[i] * k;
+    return { o, mouth: m, n: grad(m[0], m[1], m[2]) };
+  });
+  function tunD(k, x, y, z) {
+    const o = TUN[k].o, a = x - o[0], b = y - o[1], c = z - o[2], t = a * PIN_AX[0] + b * PIN_AX[1] + c * PIN_AX[2];
+    return Math.hypot(a - t * PIN_AX[0], b - t * PIN_AX[1], c - t * PIN_AX[2]);
+  }
+  const G0 = [-1.063, -0.707, -0.723], GN = [24, 18, 18];
+  const KUHN = [[1, 3], [1, 5], [2, 3], [2, 6], [4, 5], [4, 6]]; // 0 -> a -> b -> 7 monotone paths
+  function gridField(nTun) {
+    const [nx, ny, nz] = GN, V = new Float64Array(nx * ny * nz);
+    for (let k = 0, q = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++, q++) {
+      const x = G0[0] + i * CELL, y = G0[1] + j * CELL, z = G0[2] + k * CELL;
+      let f = F0(x, y, z);
+      for (let t = 2 - nTun; t < 2; t++) f = Math.max(f, TUN_R - tunD(t, x, y, z));
+      V[q] = Math.abs(f) < 1e-5 ? 1e-5 : f;
+    }
+    return V;
+  }
+  function kuhn6(V) {
+    const [nx, ny, nz] = GN, pos = [], tri = [], vmap = new Map(), N = nx * ny * nz;
+    const at = (q) => [G0[0] + (q % nx) * CELL, G0[1] + (((q / nx) | 0) % ny) * CELL, G0[2] + ((q / (nx * ny)) | 0) * CELL];
+    const ev = (a, b) => {
+      const key = a < b ? a * N + b : b * N + a; let id = vmap.get(key);
+      if (id === undefined) {
+        const t = clamp(V[a] / (V[a] - V[b]), 0.03, 0.97), p = at(a), q = at(b);
+        id = pos.length / 3; pos.push(lerp(p[0], q[0], t), lerp(p[1], q[1], t), lerp(p[2], q[2], t)); vmap.set(key, id);
+      }
+      return id;
+    };
+    const emit = (a, b, c, inn) => { // orient away from an inside grid vertex
+      const p = at(inn), A = a * 3, B = b * 3, C = c * 3;
+      const ux = pos[B] - pos[A], uy = pos[B + 1] - pos[A + 1], uz = pos[B + 2] - pos[A + 2], vx = pos[C] - pos[A], vy = pos[C + 1] - pos[A + 1], vz = pos[C + 2] - pos[A + 2];
+      const d = (uy * vz - uz * vy) * (pos[A] - p[0]) + (uz * vx - ux * vz) * (pos[A + 1] - p[1]) + (ux * vy - uy * vx) * (pos[A + 2] - p[2]);
+      if (d > 0) tri.push(a, b, c); else tri.push(a, c, b);
+    };
+    const T = [0, 0, 0, 0];
+    for (let k = 0; k < nz - 1; k++) for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+      const q = i + nx * (j + ny * k), c = (m) => q + (m & 1) + ((m >> 1) & 1) * nx + ((m >> 2) & 1) * nx * ny;
+      for (const [m1, m2] of KUHN) {
+        T[0] = q; T[1] = c(m1); T[2] = c(m2); T[3] = c(7);
+        const ins = T.filter((v) => V[v] < 0), out = T.filter((v) => V[v] >= 0);
+        if (ins.length === 1) emit(ev(ins[0], out[0]), ev(ins[0], out[1]), ev(ins[0], out[2]), ins[0]);
+        else if (ins.length === 3) emit(ev(ins[0], out[0]), ev(ins[1], out[0]), ev(ins[2], out[0]), ins[0]);
+        else if (ins.length === 2) {
+          const a = ev(ins[0], out[0]), b = ev(ins[0], out[1]), d = ev(ins[1], out[1]), e = ev(ins[1], out[0]);
+          emit(a, b, d, ins[0]); emit(a, d, e, ins[0]);
+        }
+      }
+    }
+    return { P: new Float32Array(pos), tri: new Uint16Array(tri) };
+  }
+  // Freudenthal link (14 neighbours) of a grid vertex, restricted to X = {F<0}
+  const LINK = []; for (let m = 1; m < 8; m++) { const v = [m & 1, (m >> 1) & 1, (m >> 2) & 1]; LINK.push(v, v.map((x) => -x)); }
+  const adj14 = (a, b) => { const d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]], mx = Math.max(...d), mn = Math.min(...d); return (mx - mn) === 1 && (mx === 0 || mn === 0) || (mx === mn && Math.abs(mx) === 1); };
+  const LINK_E = []; for (let a = 0; a < 14; a++) for (let b = a + 1; b < 14; b++) if (adj14(LINK[a], LINK[b])) LINK_E.push([a, b]);
+  function linkStat(V, q) {
+    const [nx, ny] = GN, on = LINK.map((o) => V[q + o[0] + nx * (o[1] + ny * o[2])] < 0);
+    const has = new Set(LINK_E.filter(([a, b]) => on[a] && on[b]).map(([a, b]) => a * 14 + b)), par = on.map((_, i) => i), find = (i) => par[i] === i ? i : find(par[i]);
+    let nf = 0; for (let a = 0; a < 14; a++) for (let b = a + 1; b < 14; b++) if (has.has(a * 14 + b)) { par[find(a)] = find(b); for (let c = b + 1; c < 14; c++) if (has.has(a * 14 + c) && has.has(b * 14 + c)) nf++; }
+    return { on, comp: on.filter((o, i) => o && find(i) === i).length, chi: on.filter(Boolean).length - has.size + nf };
+  }
+  function criticalVertex(V, t) {
+    const [nx, ny, nz] = GN; let best = null, bs = -1e9;
+    for (let q = 0; q < V.length; q++) {
+      const i = q % nx, j = ((q / nx) | 0) % ny, k = (q / (nx * ny)) | 0; if (!i || !j || !k || i === nx - 1 || j === ny - 1 || k === nz - 1 || V[q] < 0) continue;
+      const p = [G0[0] + i * CELL, G0[1] + j * CELL, G0[2] + k * CELL]; if (tunD(t, p[0], p[1], p[2]) > TUN_R || F0(p[0], p[1], p[2]) > 0) continue;
+      const s = linkStat(V, q); if (s.comp !== 1 || s.chi > 0) continue;
+      const d = p[0] * PIN_AX[0] + p[1] * PIN_AX[1] + p[2] * PIN_AX[2]; if (d > bs) { bs = d; best = { p, on: s.on, comp: s.comp, chi: s.chi }; }
+    }
+    return best;
+  }
+
+  // Sharp features of the machined step -------------------------------------
+  const CREASE = [];
+  for (let i = 0; i < 6; i++) {
+    const a = LP[i], b = LP[(i + 1) % 6];
+    CREASE.push([[a[0], a[1], -ZH], [a[0], a[1], ZH]], [[a[0], a[1], ZH], [b[0], b[1], ZH]], [[a[0], a[1], -ZH], [b[0], b[1], -ZH]]);
+  }
+  const onCrease = (p) => Math.abs(F0(p[0], p[1], p[2])) < 0.0025;
+
+  const triQ = (P, a, b, c) => {
+    a *= 3; b *= 3; c *= 3;
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2], wx = vx - ux, wy = vy - uy, wz = vz - uz;
+    const A = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+    return 3.4641 * A / (ux * ux + uy * uy + uz * uz + vx * vx + vy * vy + vz * vz + wx * wx + wy * wy + wz * wz + 1e-12);
+  };
+  function faceN(P, a, b, c) {
+    a *= 3; b *= 3; c *= 3;
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+    return norm3([uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx]);
+  }
+  function cornerNormals(P, tri) { // crease-aware: gradient sampled slightly inside each face
+    const cn = new Float32Array(tri.length * 3);
+    for (let t = 0; t < tri.length; t += 3) {
+      const a = tri[t] * 3, b = tri[t + 1] * 3, c = tri[t + 2] * 3, m = [(P[a] + P[b] + P[c]) / 3, (P[a + 1] + P[b + 1] + P[c + 1]) / 3, (P[a + 2] + P[b + 2] + P[c + 2]) / 3];
+      for (let k = 0; k < 3; k++) { const v = tri[t + k] * 3, g = grad(lerp(P[v], m[0], 0.3), lerp(P[v + 1], m[1], 0.3), lerp(P[v + 2], m[2], 0.3)); cn[(t + k) * 3] = g[0]; cn[(t + k) * 3 + 1] = g[1]; cn[(t + k) * 3 + 2] = g[2]; }
+    }
+    return cn;
+  }
+  /* Records the relaxation as keyframes: every step has fixed connectivity and P0 -> P1,
+     flips happen between steps, collapses end with both endpoints coincident. */
+  function relaxSequence(mesh, K) {
+    const nv0 = mesh.P.length / 3, nv = nv0 + 500, L = CELL * 1.02, mask = new Uint32Array(nv), pin = new Uint8Array(nv), steps = [];
+    let P = new Float32Array(nv * 3), tri = Array.from(mesh.tri), top = nv0; P.set(mesh.P);
+    const target = new Map(), fresh = new Map();
+    const claim = (p, segs, corner) => {
+      let b = -1, bd = (1.25 * CELL) ** 2;
+      for (let v = 0; v < nv0; v++) if (!mask[v]) { const d = (P[v * 3] - p[0]) ** 2 + (P[v * 3 + 1] - p[1]) ** 2 + (P[v * 3 + 2] - p[2]) ** 2; if (d < bd) { bd = d; b = v; } }
+      if (b >= 0) { for (const s of segs) mask[b] |= 1 << s; pin[b] = corner ? 1 : 0; target.set(b, p); }
+    };
+    const corners = new Map();
+    CREASE.forEach((s, i) => s.forEach((p) => { const k = p.map((x) => x.toFixed(2)).join(); if (!corners.has(k)) corners.set(k, { p, segs: [] }); corners.get(k).segs.push(i); }));
+    corners.forEach((c) => { if (onCrease(c.p)) claim(c.p, c.segs, true); });
+    CREASE.forEach(([a, b], i) => {
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), n = Math.round(len / L);
+      for (let k = 1; k < n; k++) { const p = [lerp(a[0], b[0], k / n), lerp(a[1], b[1], k / n), lerp(a[2], b[2], k / n)]; if (onCrease(p)) claim(p, [i], false); }
+    });
+    const E = (a, b) => a * nv + b;
+    for (let it = 0; it < K; it++) {
+      // --- split chords that still cut across a crease
+      if (it > 0 && it < K - 2) {
+        const he = new Map(), used = new Set(), nt = tri.length;
+        for (let t = 0; t < nt; t += 3) for (let k = 0; k < 3; k++) he.set(E(tri[t + k], tri[t + (k + 1) % 3]), t + k);
+        for (let t = 0; t < nt; t += 3) for (let k = 0; k < 3; k++) {
+          const a = tri[t + k], b = tri[t + (k + 1) % 3]; if (a > b || used.has(t) || (mask[a] & mask[b]) || top >= nv) continue;
+          const o = he.get(E(b, a)); if (o === undefined) continue; const t2 = o - o % 3; if (used.has(t2)) continue;
+          const m = [0, 1, 2].map((i) => (P[a * 3 + i] + P[b * 3 + i]) / 2); if (Math.abs(F0(m[0], m[1], m[2])) < 0.009) continue;
+          let bs = -1, bd = (0.6 * CELL) ** 2, bp = null;
+          CREASE.forEach(([u, w], i) => { const d = [w[0] - u[0], w[1] - u[1], w[2] - u[2]], r = clamp(((m[0] - u[0]) * d[0] + (m[1] - u[1]) * d[1] + (m[2] - u[2]) * d[2]) / (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), 0.03, 0.97), q = [u[0] + d[0] * r, u[1] + d[1] * r, u[2] + d[2] * r], dd = (q[0] - m[0]) ** 2 + (q[1] - m[1]) ** 2 + (q[2] - m[2]) ** 2; if (dd < bd && onCrease(q)) { bd = dd; bs = i; bp = q; } });
+          if (bs < 0) continue;
+          const c = tri[t + (k + 2) % 3], d = tri[t2 + (o % 3 + 2) % 3], v = top++; P.set(m, v * 3); mask[v] = 1 << bs; fresh.set(v, bp); used.add(t); used.add(t2);
+          tri[t] = a; tri[t + 1] = v; tri[t + 2] = c; tri[t2] = b; tri[t2 + 1] = v; tri[t2 + 2] = d; tri.push(v, b, c, v, a, d);
+        }
+      }
+      // --- flips
+      for (let pass = 0; pass < 3; pass++) {
+        const he = new Map(), dirty = new Uint8Array(tri.length / 3); let nfl = 0;
+        for (let t = 0; t < tri.length; t += 3) for (let k = 0; k < 3; k++) he.set(E(tri[t + k], tri[t + (k + 1) % 3]), t + k);
+        for (let t = 0; t < tri.length; t += 3) for (let k = 0; k < 3; k++) {
+          const a = tri[t + k], b = tri[t + (k + 1) % 3]; if (a > b || dirty[t / 3]) continue;
+          const o = he.get(E(b, a)); if (o === undefined) continue; const t2 = o - o % 3; if (dirty[t2 / 3]) continue;
+          const c = tri[t + (k + 2) % 3], d = tri[t2 + (o % 3 + 2) % 3]; if (c === d || he.has(E(c, d)) || he.has(E(d, c))) continue;
+          const crA = mask[a] & mask[b], crC = mask[c] & mask[d]; if (crA && it > 0) continue;
+          const q0 = Math.min(triQ(P, a, b, c), triQ(P, b, a, d)), q1 = Math.min(triQ(P, c, d, b), triQ(P, d, c, a));
+          if (!(crC && !crA ? q1 > 0.12 : q1 > q0 + 0.02)) continue;
+          const n1 = faceN(P, c, d, b), n2 = faceN(P, d, c, a), m1 = faceN(P, a, b, c), m2 = faceN(P, b, a, d);
+          if (!crC) { if (n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2] < 0.8 || m1[0] * m2[0] + m1[1] * m2[1] + m1[2] * m2[2] < 0.55) continue; }
+          else { const s = [m1[0] + m2[0], m1[1] + m2[1], m1[2] + m2[2]]; if (n1[0] * s[0] + n1[1] * s[1] + n1[2] * s[2] < 0.1 || n2[0] * s[0] + n2[1] * s[1] + n2[2] * s[2] < 0.1) continue; }
+          tri[t] = c; tri[t + 1] = d; tri[t + 2] = b; tri[t2] = d; tri[t2 + 1] = c; tri[t2 + 2] = a; dirty[t / 3] = dirty[t2 / 3] = 1; nfl++;
+        }
+        if (!nfl) break;
+      }
+      // --- collapses (link condition, features never leave their crease)
+      const nb = Array.from({ length: nv }, () => null), into = new Int32Array(nv).fill(-1), lock = new Uint8Array(nv);
+      for (let t = 0; t < tri.length; t += 3) for (let k = 0; k < 3; k++) { const a = tri[t + k]; (nb[a] || (nb[a] = new Set())).add(tri[t + (k + 1) % 3]).add(tri[t + (k + 2) % 3]); }
+      if (it < K - 3) {
+        const cand = [];
+        for (let a = 0; a < nv; a++) if (nb[a]) for (const b of nb[a]) if (a < b) { const d = Math.hypot(P[a * 3] - P[b * 3], P[a * 3 + 1] - P[b * 3 + 1], P[a * 3 + 2] - P[b * 3 + 2]); if (d < L * 0.68) cand.push([d, a, b]); }
+        cand.sort((x, y) => x[0] - y[0]); fresh.forEach((_, v) => { lock[v] = 1; });
+        for (let [, v, u] of cand) {
+          if (lock[u] || lock[v]) continue;
+          if (mask[v] && !mask[u]) [u, v] = [v, u];
+          if (mask[v] && (pin[v] || (mask[v] & mask[u]) !== mask[v])) { [u, v] = [v, u]; if (mask[v] && (pin[v] || (mask[v] & mask[u]) !== mask[v])) continue; }
+          let cm = 0; for (const w of nb[v]) if (nb[u].has(w)) cm++; if (cm !== 2) continue;
+          let far = false; for (const w of nb[v]) if (Math.hypot(P[w * 3] - P[u * 3], P[w * 3 + 1] - P[u * 3 + 1], P[w * 3 + 2] - P[u * 3 + 2]) > L * 1.55) far = true; if (far) continue;
+          let bad = false; for (let q = 0; q < 1; q++) for (const w of nb[v]) if (lock[w]) bad = true; if (bad) continue;
+          into[v] = u; lock[u] = lock[v] = 1; for (const w of nb[v]) lock[w] = 1; for (const w of nb[u]) lock[w] = 1;
+        }
+      }
+      const next = [];
+      for (let t = 0; t < tri.length; t += 3) { const q = [0, 1, 2].map((k) => into[tri[t + k]] >= 0 ? into[tri[t + k]] : tri[t + k]); if (q[0] !== q[1] && q[1] !== q[2] && q[2] !== q[0]) next.push(q[0], q[1], q[2]); }
+      // --- tangential fairing, re-projected onto F=0 (or kept on the crease)
+      const acc = new Float64Array(nv * 4), ca = new Float64Array(nv * 4);
+      for (let t = 0; t < next.length; t += 3) {
+        const a = next[t], b = next[t + 1], c = next[t + 2];
+        const mx = (P[a * 3] + P[b * 3] + P[c * 3]) / 3, my = (P[a * 3 + 1] + P[b * 3 + 1] + P[c * 3 + 1]) / 3, mz = (P[a * 3 + 2] + P[b * 3 + 2] + P[c * 3 + 2]) / 3;
+        for (const [v, w] of [[a, b], [b, c], [c, a]]) {
+          acc[v * 4] += mx + P[w * 3]; acc[v * 4 + 1] += my + P[w * 3 + 1]; acc[v * 4 + 2] += mz + P[w * 3 + 2]; acc[v * 4 + 3] += 2;
+          if (mask[v] & mask[w]) { for (const [s, r] of [[v, w], [w, v]]) { ca[s * 4] += P[r * 3]; ca[s * 4 + 1] += P[r * 3 + 1]; ca[s * 4 + 2] += P[r * 3 + 2]; ca[s * 4 + 3]++; } }
+        }
+      }
+      const P1 = Float32Array.from(P);
+      for (let v = 0; v < nv; v++) {
+        if (!acc[v * 4 + 3]) continue;
+        if (it === 0 && target.has(v)) { P1.set(target.get(v), v * 3); continue; }
+        if (pin[v]) continue;
+        if (fresh.has(v)) { P1.set(fresh.get(v), v * 3); fresh.delete(v); continue; }
+        if (mask[v]) {
+          if (ca[v * 4 + 3] < 1.5) continue; const seg = CREASE[Math.log2(mask[v] & -mask[v]) | 0], n = ca[v * 4 + 3];
+          const a = seg[0], b = seg[1], d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+          const s = [lerp(P[v * 3], ca[v * 4] / n, 0.5), lerp(P[v * 3 + 1], ca[v * 4 + 1] / n, 0.5), lerp(P[v * 3 + 2], ca[v * 4 + 2] / n, 0.5)];
+          const t = clamp(((s[0] - a[0]) * d[0] + (s[1] - a[1]) * d[1] + (s[2] - a[2]) * d[2]) / dd, 0, 1), q = [a[0] + d[0] * t, a[1] + d[1] * t, a[2] + d[2] * t];
+          if (onCrease(q)) P1.set(q, v * 3); continue;
+        }
+        const n = acc[v * 4 + 3], w = 0.75;
+        P1.set(project([lerp(P[v * 3], acc[v * 4] / n, w), lerp(P[v * 3 + 1], acc[v * 4 + 1] / n, w), lerp(P[v * 3 + 2], acc[v * 4 + 2] / n, w)]), v * 3);
+      }
+      for (let v = 0; v < nv; v++) if (into[v] >= 0) for (let k = 0; k < 3; k++) P1[v * 3 + k] = P1[into[v] * 3 + k];
+      steps.push({ tri: Uint16Array.from(tri), P0: P, P1 });
+      tri = next; P = P1;
+    }
+    return { steps, P, tri: Uint16Array.from(tri), mask };
+  }
+
+  /* ===== stage content (Phase 49) ===== */
+  const ease = (t) => { t = clamp(t, 0, 1); return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; };
+  const DUR = 6, T1 = 0.42, T2 = 0.55, TN = 0.45; // MV closure instants, pinch resolution
+  const CLOSED = [
+    { short: "点群 & 法線配向", tag: "STAGE 01 · MORTON TREE + PCA + PATCH-DWG", title: "出発点は「点」だけ：法線の向きを揃える",
+      desc: "入力は座標だけの 3D 点群で、面はまだ 1 枚もありません。Morton 木で近傍を探し、PCA で各点の接平面を推定。表裏がバラバラな法線（赤）を Patch-DWG の同期波が外向き（緑）へ揃えます。",
+      fx: "nᵢ = argmin nᵀCᵢn  →  sᵢ ∈ {±1} : Patch-DWG", fxs: "PCA だけでは法線の ± が決まらないため、パッチ間で符号を同期する",
+      legend: [["danger", "内向き・反転した法線"], ["success", "外向きに揃った法線"], ["info", "配向済みの点"]],
+      meters: (p) => [["面数", "0 (点群のみ)", "warn"], ["法線配向一致", `${(100 * aligned(p)).toFixed(1)}%`, aligned(p) > 0.95 ? "good" : aligned(p) > 0.75 ? "warn" : "bad"], ["Morton Tree", `${CLOUD.length}点/${MORTON.length}葉`, "info"], ["Patch-DWG 配向", `${MORTON.filter((c) => wave1(p) - c.ord > 0.07).length}/${MORTON.length}`, "info"]],
+      inv: (p) => [["Morton Tree", p > 0.2], ["PCA 接平面", p > 0.22], ["DWG配向", p > 0.8], ["面の生成", 0]] },
+    { short: "内外→面の誕生", dur: 9, tag: "STAGE 02 · OD-GWN FIELD → FIRST SURFACE", title: "内外判定から「面」が誕生する",
+      desc: "向きの揃った点から、空間の各位置で巻き数 W(x) を計算。内側は W≈1、外側は W≈0 に分かれ、その境界 W=0.5 が最初の面になります。穴は沈み、ノイズ部は凸凹のままなので、直すべき場所に粘度 ν(x) を割り当てます。",
+      fx: "W(x) = (1/4π) Σ aⱼ (pⱼ−x)·nⱼ / ‖pⱼ−x‖³  ⇒  F₀ = 0.5 − W(x)", fxs: "W≈1(内側) と W≈0(外側) の境界 W=0.5 (F=0) が初期曲面",
+      legend: [["info", "内側 W≈1 (F<0)"], ["muted", "外側 W≈0 (F>0)"], ["warning", "粘度 ν: ノイズ≈0.45"], ["danger", "粘度 ν: 欠損穴≈1.0"]],
+      meters: (p) => { const b = clamp((p - B0) / (B1 - B0), 0, 1); return [["内側/外側境界", "W(x) = 0.5", "info"], ["初期面生成", b >= 1 ? "誕生完了 (粗)" : b > 0 ? `${Math.round(b * 100)}%` : "0% (面なし)", b >= 1 ? "good" : "warn"], ["検出課題", p > 0.74 ? "穴1+ノイズ帯" : "—", "bad"], ["粘度場 ν(x)", p > 0.86 ? "自動割当" : p > V0 ? "割当中..." : "待機", p > 0.86 ? "good" : "warn"]]; },
+      inv: (p) => [["内外判定", p > 0.38], ["初期面 F₀=0", p > B1], ["ν(x) 割当", p > 0.86], ["SI=0保証", 0]] },
+    { short: "異方性粘性PDE", tag: "STAGE 03 · BIHARMONIC + ANISOTROPIC V(x)", title: "糊塗り PDE：C¹ 穴埋め & 90°エッジ保護",
+      desc: "生まれたての粗い面を、ν(x) が高い所だけ直します。欠損穴では重調和項 Δ²F=0 が接線連続（C¹）のドームを張り、外側バリアが内側への垂れ込みを阻止。90°角は障壁 V(x) が拡散を遮断し、鋭く保ちます。",
+      fx: "min (1-ν)(F-F₀)² + ν(λ₁‖∇F‖²_V + λ₂(ΔF)²) + μ[F-F_env]₊²", fxs: "V(x) ∝ max(0, gᵢ·gⱼ)⁶ により、90°エッジ越えの丸まりを防止",
+      legend: [["success", "収束 F=0 曲面"], ["danger", "外側バリア反発力"], ["c2", "異方性障壁 V(x) (90°保護)"]],
+      meters: (p) => [["穴ドーム連続性", p > 0.42 ? "C¹ 接線連続" : "緩和中...", "good"], ["90°角保持", "89.9° (丸まり0)", "good"], ["ノイズ振幅", `-${Math.round(78 * ease(p / 0.8))}% 除去`, "info"], ["バリア貫通", "0.00 mm", "good"]],
+      inv: (p) => [["C¹ 穴橋渡し", p > 0.42], ["90°角保護", 1], ["SI=0保証", 0], ["10/10同相", 0]] },
+    { short: "適応2×ブリック", tag: "STAGE 04 · SPARSE 2× NARROW-BAND BRICKS", title: "表面近傍 ~5% だけを 2 倍解像度へ細分化",
+      desc: "空間全体を高解像度化せず、F=0 を跨ぐ 4×4×4 ブリックだけを起動（メモリ約 95% 節約）。クリーン部は 2 倍解像度の厳密 OD-GWN を再評価し、穴・ノイズ部は Catmull-Rom 補間で滑らかさを維持します。",
+      fx: "N_eff = 2·N_base (96〜128) · Active Bricks ≈ 5.1%", fxs: "ν≤0.35 → 精密 OD-GWN 再評価 / ν>0.35 → Catmull-Rom 3次補間",
+      legend: [["success", "精密OD-GWNブリック (ν≤0.35)"], ["warning", "滑らか補間ブリック (ν>0.35)"], ["muted", "非活性空間 (スキップ)"]],
+      meters: (p) => [["有効解像度", p > 0.4 ? "N_eff = 128" : "N_base = 64", "good"], ["起動ブリック率", "5.1% のみ", "info"], ["メモリ削減", "約 19× 節約", "good"], ["境界閉包", "フロンティア整合", "good"]],
+      inv: (p) => [["Sparse 2×", p > 0.3], ["OD-GWN精密", p > 0.6], ["SI=0保証", 0], ["10/10同相", 0]] },
+    { short: "Kuhn6 & MV閉鎖", tag: "STAGE 05 · KUHN-6 + MONOTONE MAYER-VIETORIS", title: "Kuhn-6 厳密メッシュ化 & 単調 MV 閉鎖",
+      desc: "細分化した連続場を、各セル 6 四面体の Kuhn-6 で厳密な三角形メッシュへ変換（SI=0・NME=0 を構造的に保証）。残った微小貫通孔は逐次単調 Mayer–Vietoris 判定が 1 本ずつ閉鎖し、別部位は癒着させません。",
+      fx: "comp_fg(Lk(v)∩X)=1 ∧ χ(Lk(v)∩X)≤0 ⇒ Δχ(∂X) ≥ +2", fxs: "単一連結リンクのみ充填：顎やコイルの誤癒着は数学的に不可能",
+      legend: [["info", "Kuhn-6 単体メッシュ (SI=0)"], ["danger", "微小ピンホール (χ=-2)"], ["success", "MV閉鎖完了 (χ=+2)"]],
+      meters: (p) => [["自己交差 SI", "0 (厳密保証)", "good"], ["オイラー標数 χ", p > T2 ? "+2 (完全一致)" : p > T1 ? "0 (1/2 閉鎖)" : "-2 (ピンホール)", p > T2 ? "good" : p > T1 ? "warn" : "bad"], ["非多様体辺/頂点", "NME=0/NMV=0", "good"], ["GT 厳密同相", p > T2 ? "10/10 (100%)" : "9/10", p > T2 ? "good" : "warn"]],
+      inv: (p) => [["SI=0", 1], ["NME=0", 1], ["NMV=0", 1], ["χ=+2 同相", p > T2]] },
+    { short: "厳密F=0研磨", tag: "STAGE 06 · FAIR-OD + BILATERAL NORMAL POLISH", title: "厳密 F=0 緩和・スライバー解消・法線研磨",
+      desc: "抽出直後の歪んだスライバー三角形に、品質フリップ・接線方向 F=0 射影・4-iter 並列バイラテラル法線研磨を実行。毎回厳密整数 SI=0 チェックを通すため、位相を一切壊さず正三角形へ整います。",
+      fx: "Flip + FairOD(F=0 lock) + 4-iter Bilateral Normal Polish", fxs: "曲面 CSG の細長三角形も min_tri_q=0.52 ガードで一掃 (Phase 49)",
+      legend: [["danger", "改善前スライバー (<15°)"], ["success", "正三角形化メッシュ (Q=0.865)"], ["info", "整列済み法線 (NC=0.973)"]],
+      meters: (p) => { const t = ease(p / 0.9); return [["三角形品質 Q", (0.695 + 0.170 * t).toFixed(3), "good"], ["スライバー率", `${(16.68 - 14.99 * t).toFixed(2)}%`, t > 0.5 ? "good" : "warn"], ["法線一貫性 NC", (0.935 + 0.0382 * t).toFixed(4), "good"], ["平均二面角", `${(15.2 - 5.71 * t).toFixed(1)}°`, "info"]]; },
+      inv: () => [["SI=0 維持", 1], ["NME=0", 1], ["NMV=0", 1], ["10/10 同相", 1]] },
+    { short: "完了・形式保証", tag: "STAGE 07 · CERTIFIED STRICT 2-MANIFOLD", title: "完了：全 13 種 厳密 2-多様体 & 10/10 同相",
+      desc: "欠損穴の滑らかな C¹ 補完、90°角の鋭利保持、ノイズ除去、正三角形メッシュ品質、そして Lean 4 で機械証明されたトポロジー不変量（17 定理・sorry 0）をすべて同時に満たすメッシュが完成します。",
+      fx: "13/13 Strict 2-MF · 10/10 Exact Topo · 0 Defects", fxs: "CD 2.66 (#1) · HD 23.5 (SPSRの1/4) · Edge CV 0.349 (#1)",
+      legend: [["success", "厳密2-多様体・完成サーフェス"], ["c2", "保持された90°シャープエッジ"], ["info", "Lean 4 形式検証カーネル"]],
+      meters: () => [["厳密 2-多様体", "13/13 (100%)", "good"], ["GT 厳密同相", "10/10 (|Δχ|=0)", "good"], ["品質 Q / Sliv", "0.865 / 1.69%", "good"], ["法線 NC / CD", "0.9732 / 2.66", "good"]],
+      inv: () => [["SI=0 ✓", 1], ["NME=0 ✓", 1], ["NMV=0 ✓", 1], ["Lean4 17定理 ✓", 1]] },
+  ];
+  const OPEN = [
+    { short: "点群→シート誕生", tag: "OPEN MODE 01 · BALLOON RATIO DETECTION", title: "点群から厚みゼロの 1 枚膜が誕生する",
+      desc: "片側スキャンや航空 LiDAR も、最初は面のない点群だけ。従来の水密手法は背後に巨大な「風船メッシュ」を捏造しますが、SV-VER++ は風船比率から開放曲面と自動判定し、MLS-UDF で点群から厚みゼロの膜を張ります。",
+      fx: "Balloon Ratio > τ ⇒ Zero-Thickness MLS-UDF Mode", fxs: "赤い半透明殻＝従来法の偽の風船（HD誤差 190〜398）を完全に回避",
+      legend: [["info", "単視点 / LiDAR 点群"], ["danger", "従来法の偽の風船 (HD悪化)"], ["success", "開放シート領域 (MLS-UDF)"]],
+      meters: (p) => [["自動モード判定", p > 0.55 ? "Open Sheet" : "解析中...", "good"], ["従来法 HD 誤差", "190〜398 (風船)", "bad"], ["SV-VER++ HD", "10.1〜13.9 (1/20)", "good"], p < 0.3 ? ["面数", "0 (点群のみ)", "warn"] : ["シート厚み", "0.00 mm (1枚膜)", "info"]],
+      inv: (p) => [["自動検知", p > 0.55], ["風船なし", p > 0.9], ["NMV=0", 0], ["SI=0", 0]] },
+    { short: "無次元縁ガード", tag: "OPEN MODE 02 · DIMENSIONLESS RIM GUARD", title: "無次元片側縁ガードで境界のヒゲ・はみ出しを遮断",
+      desc: "Phase 49 で刷新した無次元片側ガードが、点群の端から外側へ飛び出す交差辺を局所点間隔に依らず精密に剪定。エッジ正準 Kuhn-6 で厚みゼロの 1 枚膜（SI=0, NME=0）を抽出します。",
+      fx: "‖t_off‖ > r_rim ∧ ‖t_off‖ > 0.50·r̄_tan ⇒ Prune Edge", fxs: "並列交差辺評価＋Morton木再利用で高速かつ決定論的",
+      legend: [["success", "採用された内部シート辺"], ["danger", "縁ガードで剪定されたはみ出し"], ["warning", "境界リム (1本ループ)"]],
+      meters: (p) => [["境界ループ", "1 本 (清浄リム)", "good"], ["はみ出し剪定", `${Math.round(100 * clamp((p - 0.12) / 0.7, 0, 1))}% 完了`, "info"], ["自己交差 SI", "0 (厳密)", "good"], ["非多様体辺 NME", "0 (厳密)", "good"]],
+      inv: () => [["風船ゼロ", 1], ["縁ガード ✓", 1], ["SI=0 ✓", 1], ["NME=0 ✓", 1]] },
+    { short: "部分複体閉包 NMV=0", tag: "OPEN MODE 03 · SUBCOMPLEX CLOSURE (NMV=0)", title: "部分複体閉包でピンチ頂点を完全解消（χ=1）",
+      desc: "開放シートの境界に稀に生じるピンチ頂点（蝶ネクタイ状の非多様体頂点 NMV）を反復部分複体閉包で局所解消。厳密な開放 2-多様体（SI=NME=NMV=0, Open Hemisphere χ=1）を保証します。",
+      fx: "Iterative Subcomplex Closure ⇒ NMV = 0 · χ = 1", fxs: "Open 4種平均 CD 2.03 (SPSR 15.6〜18.8 に対し約 8〜9× 高精度)",
+      legend: [["danger", "ピンチ頂点 (NMV>0)"], ["success", "閉包解消済み開放 2-多様体 (NMV=0)"], ["warning", "清浄な境界辺 (BndLoops=1)"]],
+      meters: (p) => [["非多様体頂点 NMV", p > TN ? "0 (完全解消)" : "1 (ピンチ検出)", p > TN ? "good" : "bad"], ["オイラー標数 χ", p > TN ? "1 (厳密円盤)" : "0 (ピンチ)", p > TN ? "good" : "warn"], ["Open平均 CD", "2.03 (SPSR比8×)", "good"], ["Open平均 Q", "0.875 (Sliv<2%)", "good"]],
+      inv: (p) => [["SI=0 ✓", 1], ["NME=0 ✓", 1], ["NMV=0 ✓", p > TN], ["χ=1 円盤 ✓", p > TN]] },
+  ];
+
+  /* ===== scene data ===== */
+  const TAU = 6.283185, rand = rng(49049);
+  const FIELD = [2, 1, 0].map(gridField), KM = FIELD.map(kuhn6); // chi = -2, 0, +2
+  const RELAX = relaxSequence(KM[2], 10), STEPS = RELAX.steps;
+  STEPS.forEach((s) => { s.cn = cornerNormals(s.P1, s.tri); });
+  const FIN = { P: RELAX.P, tri: RELAX.tri, cn: cornerNormals(RELAX.P, RELAX.tri) };
+  const nvF = FIN.P.length / 3, usedF = new Uint8Array(nvF); for (const v of FIN.tri) usedF[v] = 1;
+  const VN = new Float32Array(nvF * 3), VNOISE = new Float32Array(nvF), VHOLE = new Float32Array(nvF), VSAG = new Float32Array(nvF);
+  for (let v = 0; v < nvF; v++) if (usedF[v]) {
+    const x = FIN.P[v * 3], y = FIN.P[v * 3 + 1], z = FIN.P[v * 3 + 2]; VN.set(grad(x, y, z), v * 3);
+    VHOLE[v] = holeW(x, y, z);
+  }
+  const nTF = FIN.tri.length / 3, TNU = new Float32Array(nTF), THOLE = new Uint8Array(nTF);
+  for (let t = 0; t < nTF; t++) {
+    const c = [0, 1, 2].map((i) => (FIN.P[FIN.tri[t * 3] * 3 + i] + FIN.P[FIN.tri[t * 3 + 1] * 3 + i] + FIN.P[FIN.tri[t * 3 + 2] * 3 + i]) / 3);
+    TNU[t] = nuAt(c[0], c[1], c[2]); THOLE[t] = holeCos(c[0], c[1], c[2]) > HOLE_COS ? 1 : 0;
+  }
+  // tunnel vertices to contract, and cap vertices that ring after closure
+  const PINCH = KM.slice(0, 2).map((m) => [0, 1].map((k) => { const r = []; for (let v = 0; v < m.P.length / 3; v++) if (tunD(k, m.P[v * 3], m.P[v * 3 + 1], m.P[v * 3 + 2]) < TUN_R + 0.014) r.push(v); return r; }));
+  const CAP = [[1, 0], [2, 1]].map(([m, k]) => { const r = [], P = KM[m].P, c = TUN[k].mouth; for (let v = 0; v < P.length / 3; v++) { const d = Math.hypot(P[v * 3] - c[0], P[v * 3 + 1] - c[1], P[v * 3 + 2] - c[2]); if (d < 0.17) r.push([v, 1 - d / 0.17]); } return r; });
+  const CRIT = [criticalVertex(FIELD[0], 0), criticalVertex(FIELD[1], 1)];
+  const bufP = new Float32Array(Math.max(KM[0].P.length, FIN.P.length));
+
+  // crease polylines
+  const CREASE_LINES = [];
+  CREASE.forEach(([a, b]) => {
+    const n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / 0.07), at = (k) => [0, 1, 2].map((i) => lerp(a[i], b[i], k / n));
+    for (let k = 0; k < n; k++) { const p = at(k), q = at(k + 1); if (onCrease(p) && onCrease(q)) CREASE_LINES.push([p, q]); }
+  });
+  // circles of constant angle around the hole axis, projected onto the surface
+  const HU = norm3(cross3([0, 1, 0], HOLE_DIR)), HV = cross3(HOLE_DIR, HU);
+  const capPt = (c, a, r) => { const s = Math.sqrt(1 - c * c); return [0, 1, 2].map((k) => SC[k] + r * (HOLE_DIR[k] * c + s * (Math.cos(a) * HU[k] + Math.sin(a) * HV[k]))); };
+  const capRing = (c) => Array.from({ length: 73 }, (_, i) => project(capPt(c, i / 72 * TAU, SR)));
+  const HOLE_RIM = capRing(HOLE_COS), HOLE_RINGS = [0.92, 0.97].map(capRing);
+
+  // noisy input cloud (area weighted, hole omitted)
+  const CLOUD = []; let PAREA = 0; // surface area represented by one sample
+  {
+    const cum = new Float32Array(nTF), P = FIN.P, T = FIN.tri; let s = 0, tries = 0;
+    for (let t = 0; t < nTF; t++) {
+      const a = T[t * 3] * 3, b = T[t * 3 + 1] * 3, c = T[t * 3 + 2] * 3;
+      s += Math.hypot(...cross3([P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]], [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]])); cum[t] = s;
+    }
+    while (CLOUD.length < 1700) {
+      const r = rand() * s; let lo = 0, hi = nTF - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (cum[m] < r) lo = m + 1; else hi = m; }
+      tries++; if (THOLE[lo]) continue;
+      let u = rand(), v = rand(); if (u + v > 1) { u = 1 - u; v = 1 - v; }
+      const a = T[lo * 3] * 3, b = T[lo * 3 + 1] * 3, c = T[lo * 3 + 2] * 3, p = [0, 1, 2].map((k) => P[a + k] + u * (P[b + k] - P[a + k]) + v * (P[c + k] - P[a + k]));
+      if (rand() < 0.75 * sstep(HOLE_COS - 0.25, HOLE_COS, holeCos(p[0], p[1], p[2]))) continue; // coverage thins out towards the occlusion
+      const n = Array.from(FIN.cn.subarray(lo * 9, lo * 9 + 3)), nw = noiseW(p[0], p[1], p[2]), j = (rand() - 0.5) * (0.008 + 0.15 * nw), tan = norm3(cross3(n, [rand() - 0.5, rand() - 0.5, rand() - 0.5]));
+      CLOUD.push({ p: p.map((x, k) => x + n[k] * j), n, tan, nu: nuAt(p[0], p[1], p[2]), flip: rand() < 0.468, arrow: CLOUD.length % 8 === 0, ord: clamp((p[0] + 0.92) / 1.75 * 0.6 + (p[1] + 0.55) / 1.25 * 0.4, 0, 1) });
+    }
+    PAREA = s / 2 / tries;
+  }
+  /* Stage 01 data: Morton octree leaves, k-NN PCA tangent frames, patch-wise wave order */
+  const MC = 0.24, MO = [-1.04, -0.74, -0.96], MORTON = [], MPAR = [];
+  {
+    const map = new Map(), par = new Set(), code = (c) => { let m = 0; for (let b = 0; b < 4; b++) for (let a = 0; a < 3; a++) m |= ((c[a] >> b) & 1) << (3 * b + a); return m; };
+    for (const q of CLOUD) {
+      const c = q.p.map((x, a) => Math.floor((x - MO[a]) / MC)), m = code(c); let e = map.get(m); if (!e) map.set(m, (e = { m, o: c.map((x, a) => MO[a] + x * MC), n: 0, ord: 0, i: 0 })); e.n++; e.ord += q.ord; q.cell = e;
+      const k = c.map((x) => x >> 1).join(); if (!par.has(k)) { par.add(k); MPAR.push({ o: c.map((x, a) => MO[a] + (x >> 1) * 2 * MC) }); }
+    }
+    MORTON.push(...[...map.values()].sort((a, b) => a.m - b.m)); MORTON.forEach((e, i) => { e.i = i / MORTON.length; e.ord /= e.n; e.c = e.o.map((x) => x + MC / 2); });
+    let stay = 3; // a handful of samples keep the wrong sign: 99.8 %
+    for (const q of CLOUD) {
+      q.ord = lerp(q.ord, q.cell.ord, 0.75); if (q.flip && !q.arrow && stay > 0) { q.stay = true; stay--; } if (!q.arrow) continue;
+      const nn = CLOUD.map((r) => [(r.p[0] - q.p[0]) ** 2 + (r.p[1] - q.p[1]) ** 2 + (r.p[2] - q.p[2]) ** 2, r.p]).sort((a, b) => a[0] - b[0]).slice(0, 22), m = [0, 1, 2].map((k) => nn.reduce((t, e) => t + e[1][k], 0) / nn.length), A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+      for (const [, r] of nn) for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) A[a][b] -= (r[a] - m[a]) * (r[b] - m[b]);
+      const tr = -(A[0][0] + A[1][1] + A[2][2]); for (let a = 0; a < 3; a++) A[a][a] += tr; // power iteration on tr(C) I - C finds the smallest eigenvector of C
+      let n = [0.3, 0.5, 0.8]; for (let k = 0; k < 60; k++) n = norm3([0, 1, 2].map((a) => A[a][0] * n[0] + A[a][1] * n[1] + A[a][2] * n[2])); if (n[0] * q.n[0] + n[1] * q.n[1] + n[2] * q.n[2] < 0) n = n.map((x) => -x);
+      q.pn = n; q.tan = norm3(cross3(n, [rand() - 0.5, rand() - 0.5, rand() - 0.5])); q.bi = cross3(n, q.tan);
+    }
+  }
+  const wave1 = (p) => clamp((p - 0.22) / 0.58, 0, 1) * 1.24, turned = (q, w) => q.flip ? (q.stay ? 0 : sstep(0, 0.18, w - q.ord)) : 1;
+  const aligned = (p) => { const w = wave1(p); let n = 0; for (const q of CLOUD) if (turned(q, w) > 0.5) n++; return n / CLOUD.length; };
+  /* Stage 02 data: generalized winding number of the oriented samples, really evaluated on a lattice */
+  const B0 = 0.43, B1 = 0.71, V0 = 0.68; // birth sweep and viscosity instants
+  const CN = CLOUD.length, CP = new Float64Array(CN * 6); CLOUD.forEach((q, i) => { CP.set(q.p, i * 6); CP.set(q.n, i * 6 + 3); });
+  function windW(x, y, z) { let s = 0; for (let i = 0; i < CN * 6; i += 6) { const a = CP[i] - x, b = CP[i + 1] - y, c = CP[i + 2] - z, r = a * a + b * b + c * c + 0.0025; s += (a * CP[i + 3] + b * CP[i + 4] + c * CP[i + 5]) / (r * Math.sqrt(r)); } return s * PAREA / 12.56637; }
+  const WH = 0.07, WO = [-1.15, -0.67, -0.84], WN = [32, 23, 25], WF = new Float32Array(WN[0] * WN[1] * WN[2]), INW = [];
+  for (let k = 0, q = 0; k < WN[2]; k++) for (let j = 0; j < WN[1]; j++) for (let i = 0; i < WN[0]; i++, q++) { const x = WO[0] + i * WH, y = WO[1] + j * WH, z = WO[2] + k * WH; WF[q] = windW(x, y, z); if (WF[q] > 0.75 && (i + j + k) % 2 === 0) INW.push([x, y, z].map((c) => c + (rand() - 0.5) * WH * 0.9)); } // jitter avoids moire streaks
+  /* First surface: march each vertex along its normal to W = 0.5 inside the hole and noise zones (relief magnified for legibility) */
+  const TSAG = new Float32Array(nTF), SAGB = new Float32Array(16), sagD = (c) => { const u = clamp((c - HOLE_COS) / (1 - HOLE_COS), 0, 1) * 15, i = Math.min(14, u | 0); return lerp(SAGB[i], SAGB[i + 1], u - i); };
+  {
+    const cnt = new Float32Array(16);
+    for (let v = 0; v < nvF; v++) if (usedF[v]) {
+      const x = FIN.P[v * 3], y = FIN.P[v * 3 + 1], z = FIN.P[v * 3 + 2], a = VN[v * 3], b = VN[v * 3 + 1], c = VN[v * 3 + 2], hc = holeCos(x, y, z), hz = sstep(HOLE_COS - 0.05, HOLE_COS + 0.03, hc), nw = noiseW(x, y, z); if (hz < 0.01 && nw < 0.01) continue;
+      const f = (d) => windW(x + a * d, y + b * d, z + c * d) - 0.5; let lo = -0.3, hi = 0.08; for (let d = 0.08; d > -0.3; d -= 0.04) { if (f(d) > 0) { lo = d; break; } hi = d; } for (let k = 0; k < 5; k++) { const m = (lo + hi) / 2; if (f(m) > 0) lo = m; else hi = m; }
+      VNOISE[v] = nw * clamp((lo + 0.022) * 3.4, -0.06, 0.06); VSAG[v] = hz * Math.max(0, -lo) * 1.55;
+      if (hc > HOLE_COS) { const i = Math.round((hc - HOLE_COS) / (1 - HOLE_COS) * 15); SAGB[i] += VSAG[v]; cnt[i]++; }
+    }
+    for (let t = 0; t < nTF; t++) TSAG[t] = (VSAG[FIN.tri[t * 3]] + VSAG[FIN.tri[t * 3 + 1]] + VSAG[FIN.tri[t * 3 + 2]]) / 3; // occlusion shading of the sunken membrane
+    for (let i = 0; i < 16; i++) SAGB[i] = cnt[i] ? SAGB[i] / cnt[i] : i ? SAGB[i - 1] : 0;
+  }
+  // viscosity samples floating in the missing cap, and barrier force sites
+  const NUPTS = []; for (let i = 0; i < 130; i++) { const a = rand() * TAU, c = lerp(HOLE_COS + 0.01, 1, rand()); NUPTS.push({ p: capPt(c, a, SR * lerp(0.86, 1.1, rand())), f: rand() * TAU, w: sstep(HOLE_COS, 0.97, c) }); }
+  const BARRIER = []; for (const [c, n] of [[0.995, 4], [0.95, 9], [0.89, 13]]) for (let i = 0; i < n; i++) { const p = project(capPt(c, (i + (n % 2) * 0.5) / n * TAU, SR)); BARRIER.push({ p, n: grad(p[0], p[1], p[2]), s: sagD(c) }); }
+
+  // sparse narrow-band bricks: exposed faces only
+  const BS = 0.17, BRICKS = new Map(), BFACES = [], INNER = [];
+  {
+    const o = [-1.02, -0.68, -0.765], n = [12, 9, 9], key = (i, j, k) => i + 32 * (j + 32 * k);
+    for (let k = 0; k < n[2]; k++) for (let j = 0; j < n[1]; j++) for (let i = 0; i < n[0]; i++) {
+      let mn = 9, mx = -9;
+      for (let q = 0; q < 27; q++) { const f = F0(o[0] + (i + (q % 3) / 2) * BS, o[1] + (j + ((q / 3 | 0) % 3) / 2) * BS, o[2] + (k + (q / 9 | 0) / 2) * BS); mn = Math.min(mn, f); mx = Math.max(mx, f); }
+      const c = [o[0] + (i + 0.5) * BS, o[1] + (j + 0.5) * BS, o[2] + (k + 0.5) * BS];
+      if (mn < 0 && mx > 0) { const p = project(c.slice(), 4); BRICKS.set(key(i, j, k), { i, j, k, c, hi: nuAt(p[0], p[1], p[2]) > 0.35 }); } else if (mx < 0) INNER.push(c);
+    }
+    BRICKS.forEach((b) => {
+      for (let a = 0; a < 3; a++) for (const s of [-1, 1]) {
+        const d = [b.i, b.j, b.k]; d[a] += s; if (BRICKS.has(key(...d))) continue;
+        const u = (a + 1) % 3, w = (a + 2) % 3, nn = [0, 0, 0]; nn[a] = s;
+        const q = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => { const p = b.c.slice(); p[a] += s * BS / 2; p[u] += x * BS / 2; p[w] += y * BS / 2; return p; });
+        BFACES.push({ b, q, n: nn, c: b.c.map((x, i) => x + nn[i] * BS / 2), ord: clamp((b.c[0] + 1) / 1.95 * 0.55 + (b.c[1] + 0.6) / 1.35 * 0.45, 0, 1) });
+      }
+    });
+  }
+
+  // open sheet: hex-graded disc over a curved terrain (6n^2 near-equilateral triangles)
+  const HN = 13, HR = 0.95, vid = (k, j) => k ? 1 + 3 * k * (k - 1) + ((j % (6 * k)) + 6 * k) % (6 * k) : 0;
+  const terrainY = (x, z) => 0.44 * (1 - (x * x + z * z) / (HR * HR)) + 0.075 * Math.sin(3.4 * x + 0.5) * Math.cos(2.9 * z + 0.3) + 0.045 * Math.sin(5.2 * z - 2.1 * x + 1) - 0.12;
+  const terrainN = (x, z) => { const e = 0.004; return norm3([(terrainY(x - e, z) - terrainY(x + e, z)) / (2 * e), 1, (terrainY(x, z - e) - terrainY(x, z + e)) / (2 * e)]); };
+  const SHEET = { P: null, tri: null, cn: null }, SHV = [], RIM = [], PINF = new Set(), PINFAN = new Set();
+  let PINV = 0;
+  {
+    const P = [], tri = [];
+    for (let k = 0; k <= HN; k++) for (let j = 0; j < (k ? 6 * k : 1); j++) { const a = k ? j / (6 * k) * TAU : 0, r = k / HN * HR, x = r * Math.cos(a), z = r * Math.sin(a); P.push(x, terrainY(x, z), z); SHV.push(terrainN(x, z)); }
+    for (let k = 1; k <= HN; k++) for (let s = 0; s < 6; s++) for (let i = 0; i < k; i++) { const a = vid(k, s * k + i), b = vid(k, s * k + i + 1), c = k > 1 ? vid(k - 1, s * (k - 1) + i) : 0; tri.push(a, c, b); if (i < k - 1) tri.push(b, c, vid(k - 1, s * (k - 1) + i + 1)); }
+    SHEET.P = new Float32Array(P); SHEET.tri = new Uint16Array(tri); SHEET.cn = new Float32Array(tri.length * 3); tri.forEach((v, q) => SHEET.cn.set(SHV[v], q * 3));
+    for (let j = 0; j < 6 * HN; j++) RIM.push(vid(HN, j));
+    // pinch: drop an inner star next to one rim vertex, leaving two fans joined at a single vertex (chi = 0)
+    const s = 1, i = 6, iL = vid(HN - 1, s * (HN - 1) + i - 1), iR = vid(HN - 1, s * (HN - 1) + i), w = vid(HN - 2, s * (HN - 2) + i - 1); PINV = vid(HN, s * HN + i);
+    for (let t = 0; t < tri.length; t += 3) { const v = [tri[t], tri[t + 1], tri[t + 2]]; if (v.includes(w) || (v.includes(PINV) && v.includes(iL) && v.includes(iR))) PINF.add(t / 3); else if (v.includes(PINV)) PINFAN.add(t / 3); }
+  }
+  const SP = SHEET.P, PINP = [SP[PINV * 3], SP[PINV * 3 + 1], SP[PINV * 3 + 2]], PINYAW = Math.atan2(PINP[0], PINP[2]);
+  const PINEDGE = []; { const cnt = new Map(); PINF.forEach((t) => { for (let k = 0; k < 3; k++) { const a = SHEET.tri[t * 3 + k], b = SHEET.tri[t * 3 + (k + 1) % 3], q = Math.min(a, b) * 1000 + Math.max(a, b); cnt.set(q, (cnt.get(q) || 0) + 1); } }); cnt.forEach((c, q) => { if (c === 1) PINEDGE.push([Math.floor(q / 1000), q % 1000].map((v) => [SP[v * 3], SP[v * 3 + 1], SP[v * 3 + 2]])); }); }
+  const OVER = [];
+  RIM.forEach((v, j) => {
+    if (rand() < 0.2) return;
+    const a = (j + 0.5) / RIM.length * TAU, aa = a + (rand() - 0.5) * 0.07, r = HR + 0.07 + 0.17 * rand(), x = r * Math.cos(aa), z = r * Math.sin(aa);
+    OVER.push({ a: v, b: RIM[(j + 1) % RIM.length], q: [x, terrainY(x, z) - 0.02 - 0.07 * rand(), z], ang: a, s: rand() - 0.5 });
+  });
+  const LIDAR = []; for (let i = 0; i < 1050; i++) { const r = HR * Math.sqrt(rand()), a = rand() * TAU, x = r * Math.cos(a), z = r * Math.sin(a), n = terrainN(x, z), j = (rand() - 0.5) * 0.03; LIDAR.push({ p: [x + n[0] * j, terrainY(x, z) + n[1] * j, z + n[2] * j], n }); }
+  const balloonP = new Float32Array(SP.length);
+
+  /* ===== theme ===== */
+  const probe = document.createElement("i"); probe.style.cssText = "position:absolute;visibility:hidden;pointer-events:none"; document.body.appendChild(probe);
+  const px1 = document.createElement("canvas"); px1.width = px1.height = 1; const pctx = px1.getContext("2d", { willReadFrequently: true });
+  const TOK = { fg: ["--foreground", "#14202b"], muted: ["--muted-foreground", "#586878"], border: ["--border", "#d3dbe3"], card: ["--card", "#f7f9fb"], success: ["--success", "#0b8f63"], warning: ["--warning", "#b86e00"], danger: ["--destructive", "#d3323a"], info: ["--chart-1", "#0f83c4"], c2: ["--chart-2", "#7a4fd6"] };
+  const C = {}, M = {}, NS = 96, NF = 24, WHITE = [255, 255, 255], BLACK = [0, 0, 0];
+  let dark = false, themeKey = "", fontSans = "sans-serif", MAT = [], LUT = [], COLS = [];
+  const css = (c, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+  const mixc = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+  const pop = (c, t) => css(mixc(c, dark ? WHITE : BLACK, t)); // push a colour away from the backdrop
+  const heatC = (v) => v < 0.45 ? mixc(C.info, C.warning, v / 0.45) : mixc(C.warning, C.danger, (v - 0.45) / 0.55);
+  function readTheme() {
+    const raw = {}; let k = "";
+    for (const n in TOK) { probe.style.color = ""; probe.style.color = `var(${TOK[n][0]}, ${TOK[n][1]})`; raw[n] = getComputedStyle(probe).color; k += raw[n]; }
+    if (k === themeKey) return false; themeKey = k;
+    for (const n in raw) { pctx.clearRect(0, 0, 1, 1); pctx.fillStyle = TOK[n][1]; pctx.fillStyle = raw[n]; pctx.fillRect(0, 0, 1, 1); C[n] = Array.from(pctx.getImageData(0, 0, 1, 1).data.slice(0, 3)); }
+    dark = 0.3 * C.card[0] + 0.59 * C.card[1] + 0.11 * C.card[2] < 128; fontSans = getComputedStyle(document.body).fontFamily;
+    // chart tokens differ per host: the semantics here need a blue and a violet, so only accept hues that read as such
+    if (C.info[2] < C.info[0] + 20 || C.info[2] < C.info[1] - 10) C.info = dark ? [56, 189, 248] : [14, 116, 184];
+    if (C.c2[2] < C.c2[1] + 40 || C.c2[0] < C.c2[1]) C.c2 = dark ? [167, 139, 250] : [118, 74, 210];
+    C.steel = mixc(C.info, dark ? [150, 166, 184] : [120, 138, 158], 0.42);
+    MAT = []; const ramp = (n, f) => { const o = MAT.length; for (let i = 0; i < n; i++) MAT.push(f(n > 1 ? i / (n - 1) : 0)); return o; };
+    M.heat = []; for (let f = 0; f < 6; f++) M.heat.push(ramp(13, (v) => mixc(heatC(v), C.steel, f / 5)));
+    M.surf = ramp(17, (v) => mixc(C.steel, C.success, v)); M.qual = ramp(9, (v) => mixc(C.danger, C.warning, v)); M.flash = ramp(9, (v) => mixc(C.steel, dark ? mixc(C.success, WHITE, 0.35) : C.success, v));
+    M.danger = ramp(1, () => C.danger); M.back = ramp(1, () => mixc(C.success, C.steel, 0.75)); M.glow = ramp(9, (v) => mixc(C.success, WHITE, v * 0.45)); M.c2 = ramp(1, () => C.c2); M.warn = ramp(1, () => C.warning); M.ok = ramp(1, () => C.success); M.inner = ramp(1, () => mixc(C.steel, C.card, 0.45));
+    C.cyan = dark ? [103, 232, 249] : [2, 132, 172]; M.born = ramp(9, (v) => mixc(C.steel, C.cyan, v));
+    LUT = new Array(MAT.length * NF * NS);
+    COLS = Array.from({ length: 12 }, (_, i) => css(heatC(i / 11))).concat([css(C.danger), css(C.muted), css(C.c2), css(C.info), css(C.cyan), css(mixc(C.muted, C.fg, 0.4))]); // 0-11 heat, 13 muted, 15 blue, 16 cyan, 17 raw point
+    return true;
+  }
+  function lut(m, f, i) { // material ramp: shadow -> base -> highlight, then depth fog
+    const k = (m * NF + f) * NS + i, s = LUT[k]; if (s) return s;
+    const b = dark ? MAT[m] : mixc(MAT[m], WHITE, 0.2), v = i / (NS - 1), sh = dark ? mixc([b[0] * 0.13, b[1] * 0.15, b[2] * 0.2], C.card, 0.25) : mixc([b[0] * 0.46, b[1] * 0.5, b[2] * 0.58], C.card, 0.08);
+    let c = v < 0.72 ? mixc(sh, b, Math.pow(v / 0.72, 0.92)) : mixc(b, WHITE, (v - 0.72) / 0.28 * 0.86); c = mixc(c, C.card, f / (NF - 1) * 0.42);
+    return (LUT[k] = `rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0})`);
+  }
+
+  /* ===== 3D engine: camera, projection, painter's list ===== */
+  const cv = document.getElementById("cv"), ctx = cv.getContext("2d"), layer = document.createElement("canvas"), lctx = layer.getContext("2d");
+  let g = ctx, W = 460, H = 392, dpr = 1, quality = 0;
+  const KEYS = ["yaw", "pitch", "dist", "x", "y", "z"];
+  const cam = { yaw: 0, pitch: 0.3, dist: 3.5, x: 0, y: 0, z: 0 }, vel = { yaw: 0, pitch: 0, dist: 0, x: 0, y: 0, z: 0 }, goal = Object.assign({}, cam);
+  let R0 = 1, R2 = 0, U0 = 0, U1 = 1, U2 = 0, Z0 = 0, Z1 = 0, Z2 = 1, E0 = 0, E1 = 0, E2 = 3, FL = 500, CX = 230, CY = 190, L0 = 0, L1 = 1, L2 = 0, Q0 = 0, Q1 = 0, Q2 = 1, fogN = 3;
+  function setupView() { // lookAt basis: right R, up U, backward Z, eye E
+    const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch), cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+    Z0 = sy * cp; Z1 = sp; Z2 = cy * cp; R0 = cy; R2 = -sy; U0 = -sy * sp; U1 = cp; U2 = -cy * sp;
+    E0 = cam.x + Z0 * cam.dist; E1 = cam.y + Z1 * cam.dist; E2 = cam.z + Z2 * cam.dist;
+    FL = Math.min(H * 1.42, W * 1.22); CX = W / 2; CY = H * 0.49; fogN = cam.dist - 0.55;
+    const l = norm3([-0.5, 0.68, 0.54]); // key light rides with the camera, upper left
+    L0 = l[0] * R0 + l[1] * U0 + l[2] * Z0; L1 = l[1] * U1 + l[2] * Z1; L2 = l[0] * R2 + l[1] * U2 + l[2] * Z2;
+    [Q0, Q1, Q2] = norm3([L0 + Z0, L1 + Z1, L2 + Z2]);
+  }
+  let ox = 0, oy = 0, oz = 0; // projection output
+  function proj(x, y, z) { x -= E0; y -= E1; z -= E2; oz = -(x * Z0 + y * Z1 + z * Z2); const k = FL / Math.max(oz, 0.05); ox = CX + (x * R0 + z * R2) * k; oy = CY - (x * U0 + y * U1 + z * U2) * k; return oz > 0.08; }
+  function shade(nx, ny, nz) { // ambient + hemisphere + Lambert + Blinn-Phong (two lobes) + rim
+    const d = nx * L0 + ny * L1 + nz * L2, v = nx * Z0 + ny * Z1 + nz * Z2; let h = nx * Q0 + ny * Q1 + nz * Q2, s = 0.15 + 0.05 * (ny + 1);
+    if (d > 0) s += 0.47 * d;
+    if (h > 0) { h *= h; h *= h; h *= h; h *= h; s += 0.1 * h; h *= h; h *= h; s += 0.24 * h; }
+    const r = v > 0 ? 1 - v : 1; s += 0.2 * r * r * r; return s > 1 ? 1 : s;
+  }
+  const CAP_N = 14000, X = new Float32Array(CAP_N * 4), Y = new Float32Array(CAP_N * 4), S = new Float32Array(CAP_N * 3), D = new Float32Array(CAP_N), MT = new Uint16Array(CAP_N), AL = new Float32Array(CAP_N), KD = new Uint8Array(CAP_N), HI = new Uint8Array(CAP_N), FG = new Uint8Array(CAP_N), ORD = new Uint16Array(CAP_N), NXT = new Int32Array(CAP_N), HEAD = new Int32Array(1024);
+  const vx = new Float32Array(6000), vy = new Float32Array(6000), vz = new Float32Array(6000), STY = [];
+  let np = 0, outA = 1, outH = 0, outS = 1;
+  const fog = (z) => { const f = (z - fogN) / 2.2; return f <= 0 ? 0 : f >= 1 ? NF - 1 : (f * NF) | 0; };
+  /* o: { P, tri, cn, flat, two, keep(x,y,z,t), mat(t,x,y,z,back) -> material id; mat may set outA / outH } */
+  function pushMesh(o) {
+    const P = o.P, tri = o.tri, cn = o.cn, nv = P.length / 3, fl = cn ? (o.flat || 0) : 1, two = o.two;
+    for (let v = 0, q = 0; v < nv; v++, q += 3) { proj(P[q], P[q + 1], P[q + 2]); vx[v] = ox; vy[v] = oy; vz[v] = oz; }
+    for (let t = 0, nt = tri.length / 3, q = 0; t < nt; t++, q += 3) {
+      const a = tri[q], b = tri[q + 1], c = tri[q + 2], ax = vx[a], ay = vy[a], bx = vx[b], by = vy[b], cx = vx[c], cy = vy[c];
+      const ar = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax), back = ar > 0;
+      if (Math.abs(ar) < 0.02 || (back && !two)) continue; // backface culling
+      if (vz[a] < 0.1 || vz[b] < 0.1 || vz[c] < 0.1) continue;
+      if ((ax < 0 && bx < 0 && cx < 0) || (ax > W && bx > W && cx > W) || (ay < 0 && by < 0 && cy < 0) || (ay > H && by > H && cy > H)) continue;
+      const A = a * 3, B = b * 3, G = c * 3, mx = (P[A] + P[B] + P[G]) / 3, my = (P[A + 1] + P[B + 1] + P[G + 1]) / 3, mz = (P[A + 2] + P[B + 2] + P[G + 2]) / 3;
+      if (o.keep && !o.keep(mx, my, mz, t)) continue;
+      if (np >= CAP_N) return;
+      const i = np, i3 = i * 3, i4 = i * 4; outA = 1; outH = 0; outS = 1;
+      const m = o.mat(t, mx, my, mz, back); if (outA <= 0.01) continue; np++;
+      let fx = 0, fy = 0, fz = 0; const sg = back ? -1 : 1;
+      if (fl > 0) {
+        const ux = P[B] - P[A], uy = P[B + 1] - P[A + 1], uz = P[B + 2] - P[A + 2], wx = P[G] - P[A], wy = P[G + 1] - P[A + 1], wz = P[G + 2] - P[A + 2];
+        fx = uy * wz - uz * wy; fy = uz * wx - ux * wz; fz = ux * wy - uy * wx; const l = 1 / (Math.sqrt(fx * fx + fy * fy + fz * fz) || 1); fx *= l; fy *= l; fz *= l;
+      }
+      if (fl >= 1) S[i3] = S[i3 + 1] = S[i3 + 2] = shade(fx * sg, fy * sg, fz * sg);
+      else for (let k = 0; k < 3; k++) {
+        const r = (q + k) * 3; let nx = cn[r], ny = cn[r + 1], nz = cn[r + 2];
+        if (fl > 0) { nx += (fx - nx) * fl; ny += (fy - ny) * fl; nz += (fz - nz) * fl; const l = 1 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1); nx *= l; ny *= l; nz *= l; }
+        S[i3 + k] = shade(nx * sg, ny * sg, nz * sg);
+      }
+      if (outS !== 1) { S[i3] *= outS; S[i3 + 1] *= outS; S[i3 + 2] *= outS; }
+      X[i4] = ax; X[i4 + 1] = bx; X[i4 + 2] = cx; Y[i4] = ay; Y[i4 + 1] = by; Y[i4 + 2] = cy;
+      D[i] = (vz[a] + vz[b] + vz[c]) / 3; MT[i] = m; AL[i] = outA; KD[i] = 3; HI[i] = outH; FG[i] = fog(D[i]);
+    }
+  }
+  function pushQuad(q, mat, s, alpha, bias = 0) {
+    if (np >= CAP_N) return; const i = np, i4 = i * 4; let d = 0;
+    for (let k = 0; k < 4; k++) { if (!proj(q[k][0], q[k][1], q[k][2])) return; X[i4 + k] = ox; Y[i4 + k] = oy; d += oz; }
+    D[i] = d / 4 - bias; S[i * 3] = s; MT[i] = mat; AL[i] = alpha; KD[i] = 4; HI[i] = 0; FG[i] = fog(d / 4); np++;
+  }
+  function pushLine(a, b, sty, alpha, bias = 0.05) {
+    if (np >= CAP_N) return; const i = np, i4 = i * 4; if (!proj(a[0], a[1], a[2])) return; X[i4] = ox; Y[i4] = oy; let d = oz;
+    if (!proj(b[0], b[1], b[2])) return; X[i4 + 1] = ox; Y[i4 + 1] = oy; d += oz; D[i] = d / 2 - bias; AL[i] = alpha; KD[i] = 2; MT[i] = sty; HI[i] = 0; np++;
+  }
+  const sty = (c, w) => { STY.push([c, w]); return STY.length - 1; };
+  function gouraud(ax, ay, bx, by, cx, cy, s0, s1, s2, lo, hh, det, m, f) { // exact linear ramp across the triangle
+    const gx = ((s1 - s0) * (cy - ay) - (s2 - s0) * (by - ay)) / det, gy = ((s2 - s0) * (bx - ax) - (s1 - s0) * (cx - ax)) / det, k = (hh - lo) / (gx * gx + gy * gy);
+    const qx = lo === s0 ? ax : lo === s1 ? bx : cx, qy = lo === s0 ? ay : lo === s1 ? by : cy, gr = g.createLinearGradient(qx, qy, qx + gx * k, qy + gy * k);
+    gr.addColorStop(0, lut(m, f, (lo * 95) | 0)); if (hh > 0.74 && lo < 0.7) gr.addColorStop((0.72 - lo) / (hh - lo), lut(m, f, 68)); gr.addColorStop(1, lut(m, f, (hh * 95) | 0)); return gr;
+  }
+  function flush(o = {}) { // bucket sort far -> near, fill per primitive, wireframe batched per depth slab
+    const n = np; if (!n) return; np = 0; let mn = 1e9, mx = -1e9, c = 0;
+    for (let i = 0; i < n; i++) { const d = D[i]; if (d < mn) mn = d; if (d > mx) mx = d; }
+    HEAD.fill(-1); const sc = 1023 / (mx - mn || 1); for (let i = 0; i < n; i++) { const b = ((D[i] - mn) * sc) | 0; NXT[i] = HEAD[b]; HEAD[b] = i; }
+    for (let b = 1023; b >= 0; b--) for (let i = HEAD[b]; i >= 0; i = NXT[i]) ORD[c++] = i;
+    const wire = o.wire || 0, slab = Math.max(40, Math.ceil(n / 30)), smooth = quality < 2; g.lineJoin = "round";
+    for (let s = 0; s < n; s += slab) {
+      const e = Math.min(n, s + slab); let hi = false;
+      for (let r = s; r < e; r++) {
+        const i = ORD[r], i4 = i * 4, i3 = i * 3, al = AL[i]; g.globalAlpha = al;
+        if (KD[i] === 3) {
+          let ax = X[i4], bx = X[i4 + 1], cx = X[i4 + 2], ay = Y[i4], by = Y[i4 + 1], cy = Y[i4 + 2]; const s0 = S[i3], s1 = S[i3 + 1], s2 = S[i3 + 2], lo = Math.min(s0, s1, s2), hh = Math.max(s0, s1, s2);
+          const det = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+          g.fillStyle = smooth && hh - lo > 0.028 && Math.abs(det) > 6 ? gouraud(ax, ay, bx, by, cx, cy, s0, s1, s2, lo, hh, det, MT[i], FG[i]) : lut(MT[i], FG[i], ((s0 + s1 + s2) * 31.66) | 0);
+          if (al > 0.98) { // half-pixel inflation hides antialiasing seams
+            const qx = (ax + bx + cx) / 3, qy = (ay + by + cy) / 3; let u = ax - qx, v = ay - qy, l = 1 + 0.55 / (Math.abs(u) + Math.abs(v) + 0.3); ax = qx + u * l; ay = qy + v * l;
+            u = bx - qx; v = by - qy; l = 1 + 0.55 / (Math.abs(u) + Math.abs(v) + 0.3); bx = qx + u * l; by = qy + v * l; u = cx - qx; v = cy - qy; l = 1 + 0.55 / (Math.abs(u) + Math.abs(v) + 0.3); cx = qx + u * l; cy = qy + v * l;
+          }
+          g.beginPath(); g.moveTo(ax, ay); g.lineTo(bx, by); g.lineTo(cx, cy); g.closePath(); g.fill(); if (HI[i]) hi = true;
+        } else if (KD[i] === 4) {
+          g.beginPath(); g.moveTo(X[i4], Y[i4]); g.lineTo(X[i4 + 1], Y[i4 + 1]); g.lineTo(X[i4 + 2], Y[i4 + 2]); g.lineTo(X[i4 + 3], Y[i4 + 3]); g.closePath();
+          g.fillStyle = lut(MT[i], FG[i], (S[i3] * 95) | 0); g.globalAlpha = al * (o.quadFill || 0.16); g.fill(); g.globalAlpha = al * 0.95; g.strokeStyle = lut(MT[i], FG[i], 70); g.lineWidth = 1; g.stroke();
+          if (o.sub > 0.01) { // 2x subdivision grows from the face centre
+            g.globalAlpha = al * 0.6 * o.sub; g.lineWidth = 0.7; g.beginPath();
+            for (let h = 0; h < 2; h++) { const k2 = i4 + h + 2, k3 = i4 + (h + 3) % 4, a0 = (X[i4 + h] + X[i4 + h + 1]) / 2, a1 = (Y[i4 + h] + Y[i4 + h + 1]) / 2, b0 = (X[k2] + X[k3]) / 2, b1 = (Y[k2] + Y[k3]) / 2, m0 = (a0 + b0) / 2, m1 = (a1 + b1) / 2; g.moveTo(lerp(m0, a0, o.sub), lerp(m1, a1, o.sub)); g.lineTo(lerp(m0, b0, o.sub), lerp(m1, b1, o.sub)); }
+            g.stroke();
+          }
+        } else { const st = STY[MT[i]]; g.strokeStyle = st[0]; g.lineWidth = st[1]; g.lineCap = "round"; g.beginPath(); g.moveTo(X[i4], Y[i4]); g.lineTo(X[i4 + 1], Y[i4 + 1]); g.stroke(); }
+      }
+      for (let pass = 0; pass < 2; pass++) {
+        if (pass ? !hi : wire < 0.01) continue; g.beginPath();
+        for (let r = s; r < e; r++) { const i = ORD[r], i4 = i * 4; if (KD[i] !== 3 || AL[i] < 0.5 || (pass && !HI[i])) continue; g.moveTo(X[i4], Y[i4]); g.lineTo(X[i4 + 1], Y[i4 + 1]); g.lineTo(X[i4 + 2], Y[i4 + 2]); g.lineTo(X[i4], Y[i4]); }
+        g.globalAlpha = pass ? o.hiAlpha || 0.9 : wire; g.strokeStyle = pass ? css(C.danger) : o.wireCol; g.lineWidth = pass ? 1.1 : 0.75; g.stroke();
+      }
+    }
+    g.globalAlpha = 1;
+  }
+  // opaque render to a layer, composited at alpha: clean glass without triangle seams
+  function glass(alpha, fn) {
+    if (alpha > 0.985) { fn(); return; } if (alpha < 0.01) return;
+    if (layer.width !== cv.width || layer.height !== cv.height) { layer.width = cv.width; layer.height = cv.height; }
+    lctx.setTransform(1, 0, 0, 1, 0, 0); lctx.globalAlpha = 1; lctx.clearRect(0, 0, layer.width, layer.height); lctx.setTransform(dpr, 0, 0, dpr, 0, 0); g = lctx; fn(); g = ctx;
+    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = alpha; ctx.drawImage(layer, 0, 0); ctx.restore();
+  }
+
+  /* ===== primitives ===== */
+  function path3(pts, close) { let first = true; g.beginPath(); for (const p of pts) { if (!proj(p[0], p[1], p[2])) { first = true; continue; } if (first) g.moveTo(ox, oy); else g.lineTo(ox, oy); first = false; } if (close) g.closePath(); }
+  function line3(pts, col, w, a = 1, dash) { if (a < 0.01) return; path3(pts); g.globalAlpha = a; g.strokeStyle = col; g.lineWidth = w; if (dash) g.setLineDash(dash); g.stroke(); if (dash) g.setLineDash([]); g.globalAlpha = 1; }
+  function ring3(c, n, r, col, w, a = 1, dash) { const u = norm3(cross3(Math.abs(n[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0], n)), v = cross3(n, u), q = []; for (let i = 0; i <= 48; i++) { const t = i / 48 * TAU; q.push([0, 1, 2].map((k) => c[k] + r * (Math.cos(t) * u[k] + Math.sin(t) * v[k]))); } line3(q, col, w, a, dash); }
+  function dot3(p, r, col, a = 1) { if (!proj(p[0], p[1], p[2])) return; g.globalAlpha = a; g.fillStyle = col; g.beginPath(); g.arc(ox, oy, Math.max(0.6, r * FL / oz), 0, TAU); g.fill(); g.globalAlpha = 1; }
+  function glow3(p, r, c, a) { if (a < 0.01 || !proj(p[0], p[1], p[2])) return; const R = r * FL / oz, gr = g.createRadialGradient(ox, oy, 0, ox, oy, R); gr.addColorStop(0, css(c, a)); gr.addColorStop(0.45, css(c, a * 0.4)); gr.addColorStop(1, css(c, 0)); g.fillStyle = gr; g.beginPath(); g.arc(ox, oy, R, 0, TAU); g.fill(); }
+  const facing = (p, n) => { const x = E0 - p[0], y = E1 - p[1], z = E2 - p[2]; return (x * n[0] + y * n[1] + z * n[2]) / Math.hypot(x, y, z); };
+  const front = (p, n) => sstep(-0.12, 0.12, facing(p, n)); // hides overlays that belong to the far side
+  const add = (p, n, s) => [p[0] + n[0] * s, p[1] + n[1] * s, p[2] + n[2] * s];
+  const AR = new Map(); // arrows batched per (colour, alpha, width)
+  function arrow(p, d, len, col, a = 1, w = 1.4, hs = 5) {
+    if (a < 0.03 || !proj(p[0], p[1], p[2])) return; const x = ox, y = oy; if (!proj(p[0] + d[0] * len, p[1] + d[1] * len, p[2] + d[2] * len)) return;
+    const k = col + "|" + Math.max(1, Math.round(a * 6)) / 6 + "|" + w; let b = AR.get(k); if (!b) AR.set(k, (b = { l: new Path2D(), h: new Path2D() }));
+    const x2 = ox, y2 = oy, L = Math.hypot(x2 - x, y2 - y); if (L < 0.6) { b.h.moveTo(x2 + 1.4, y2); b.h.arc(x2, y2, 1.4, 0, TAU); return; }
+    b.l.moveTo(x, y); b.l.lineTo(x2, y2); const s = Math.min(hs, L * 0.6 + 1.2), c = (x2 - x) / L, q = (y2 - y) / L;
+    b.h.moveTo(x2 + c * s * 0.35, y2 + q * s * 0.35); b.h.lineTo(x2 - c * s * 0.75 + q * s * 0.45, y2 - q * s * 0.75 - c * s * 0.45); b.h.lineTo(x2 - c * s * 0.75 - q * s * 0.45, y2 - q * s * 0.75 + c * s * 0.45); b.h.closePath();
+  }
+  function flushArrows() { AR.forEach((b, k) => { const [c, a, w] = k.split("|"); g.globalAlpha = +a; g.strokeStyle = g.fillStyle = c; g.lineWidth = +w; g.lineCap = "round"; g.stroke(b.l); g.fill(b.h); }); AR.clear(); g.globalAlpha = 1; }
+  const PB = new Map(); // size-attenuated particles batched per (colour, alpha class)
+  function particle(x, y, z, r, ci, a) { if (!proj(x, y, z)) return; const k = ci * 8 + clamp(Math.round(a * 7), 0, 7); if (k % 8 === 0) return; let b = PB.get(k); if (!b) PB.set(k, (b = new Path2D())); const q = Math.max(0.5, r * FL / oz); b.moveTo(ox + q, oy); b.arc(ox, oy, q, 0, TAU); }
+  function flushParticles() { PB.forEach((b, k) => { g.globalAlpha = (k % 8) / 7; g.fillStyle = COLS[k >> 3]; g.fill(b); }); PB.clear(); g.globalAlpha = 1; }
+
+  function floor(y, dens, a, rad = 1.75) {
+    a *= clamp((cam.pitch + 0.04) * 8, 0, 1); if (a < 0.02) return; const st = 3.5 / dens, segs = [[], [], []];
+    for (let i = -dens / 2; i <= dens / 2; i++) for (let s = -7; s < 7; s++) { const c = i * st, a0 = s * 0.25, r = Math.hypot(c, a0 + 0.125); if (r > rad) continue; segs[r < rad * 0.5 ? 0 : r < rad * 0.78 ? 1 : 2].push([c, a0, c, a0 + 0.25], [a0, c, a0 + 0.25, c]); }
+    g.strokeStyle = css(mixc(C.border, C.muted, 0.35)); g.lineWidth = 0.7;
+    segs.forEach((q, k) => { g.globalAlpha = a * [0.6, 0.34, 0.14][k]; g.beginPath(); for (const e of q) { if (!proj(e[0], y, e[1])) continue; const x = ox, yy = oy; if (!proj(e[2], y, e[3])) continue; g.moveTo(x, yy); g.lineTo(ox, oy); } g.stroke(); }); g.globalAlpha = 1;
+  }
+  function shadow(y, rx, rz, a = 1) {
+    if (E1 < y || a < 0.02) return; g.fillStyle = dark ? "#000" : css(C.fg);
+    for (let k = 0; k < 5; k++) { const s = 0.5 + k * 0.14, q = []; for (let i = 0; i < 40; i++) { const t = i / 40 * TAU; q.push([rx * s * Math.cos(t), y, rz * s * Math.sin(t)]); } path3(q, true); g.globalAlpha = a * (dark ? 0.12 : 0.035); g.fill(); } g.globalAlpha = 1;
+  }
+
+  function boxes(cells, size, col, w, a) { // wire cubes in one path
+    if (!cells.length || a < 0.02) return; g.beginPath(); const bx = [], by = [];
+    for (const c of cells) { let ok = true; for (let m = 0; m < 8; m++) { ok = proj(c.o[0] + (m & 1) * size, c.o[1] + ((m >> 1) & 1) * size, c.o[2] + (m >> 2) * size) && ok; bx[m] = ox; by[m] = oy; } if (ok) for (let m = 0; m < 8; m++) for (const b of [1, 2, 4]) if (!(m & b)) { g.moveTo(bx[m], by[m]); g.lineTo(bx[m | b], by[m | b]); } }
+    g.globalAlpha = a; g.strokeStyle = col; g.lineWidth = w; g.stroke(); g.globalAlpha = 1;
+  }
+  function floorDots(list, y, a) { if (E1 < y || a < 0.08) return; for (let i = 0; i < list.length; i += 2) particle(list[i].p[0], y, list[i].p[2], 0.006, 13, a); flushParticles(); } // a cloud casts dots, not a solid shadow
+  const nearA = (x, y, z) => clamp(1 - ((E0 - x) * Z0 + (E1 - y) * Z1 + (E2 - z) * Z2 - cam.dist + 0.35) / 1.5, 0.3, 1); // depth cue without a surface
+  /* exact half-space clip (coordinate ax < s): kept triangles, cut triangles split on the plane, section segments */
+  const KP = new Float32Array(18000), KT = new Uint16Array(24000), KC = new Float32Array(72000), KS = new Uint16Array(8000);
+  function clipMesh(P, tri, cn, ax, s) {
+    let nv = P.length / 3, nt = 0; const seg = []; KP.set(P);
+    const put = (v, r) => { KT[nt] = v; KC[nt * 3] = r[0]; KC[nt * 3 + 1] = r[1]; KC[nt * 3 + 2] = r[2]; nt++; };
+    for (let t = 0; t < tri.length; t += 3) {
+      const d = [P[tri[t] * 3 + ax] - s, P[tri[t + 1] * 3 + ax] - s, P[tri[t + 2] * 3 + ax] - s]; if (d[0] >= 0 && d[1] >= 0 && d[2] >= 0) continue;
+      const nr = (k) => cn.subarray((t + k) * 3, (t + k) * 3 + 3); if (d[0] < 0 && d[1] < 0 && d[2] < 0) { KS[nt / 3] = t / 3; for (let k = 0; k < 3; k++) put(tri[t + k], nr(k)); continue; }
+      if (nv > 5990) continue; const poly = [], ends = [];
+      for (let k = 0; k < 3; k++) {
+        const e = (k + 1) % 3; if (d[k] < 0) poly.push([tri[t + k], nr(k)]); if ((d[k] < 0) === (d[e] < 0)) continue;
+        const u = d[k] / (d[k] - d[e]), a = tri[t + k] * 3, b = tri[t + e] * 3, p = [0, 1, 2].map((i) => lerp(P[a + i], P[b + i], u)), m = nr(k), n = nr(e); KP.set(p, nv * 3); poly.push([nv++, [0, 1, 2].map((i) => lerp(m[i], n[i], u))]); ends.push(p);
+      }
+      if (ends.length === 2) seg.push(ends); for (let k = 1; k < poly.length - 1; k++) { KS[nt / 3] = t / 3; put(...poly[0]); put(...poly[k]); put(...poly[k + 1]); }
+    }
+    return { P: KP.subarray(0, nv * 3), tri: KT.subarray(0, nt), cn: KC.subarray(0, nt * 3), seg };
+  }
+  function segs3(seg, col, w, a) { if (a < 0.02) return; g.beginPath(); for (const [p, q] of seg) { if (!proj(p[0], p[1], p[2])) continue; g.moveTo(ox, oy); proj(q[0], q[1], q[2]); g.lineTo(ox, oy); } g.globalAlpha = a; g.strokeStyle = col; g.lineWidth = w; g.lineCap = "round"; g.stroke(); g.globalAlpha = 1; }
+
+  // 3D-anchored callouts: collected per frame, de-overlapped, damped, with leader lines
+  let tags = []; const tagPos = new Map();
+  function tag(id, p, text, c, dx, dy, a = 1) { if (a > 0.03 && proj(p[0], p[1], p[2])) tags.push({ id, text, c, ax: ox, ay: oy, x: ox + dx, y: oy + dy, a }); }
+  function drawTags(dt) {
+    g.font = `700 10.5px ${fontSans}`; const small = W < 420;
+    for (const t of tags) { t.w = Math.min(W - 16, g.measureText(t.text).width + 16); t.h = 20; t.ax = clamp(t.ax, 4, W - 4); t.ay = clamp(t.ay, 4, H - 4); }
+    const fit = (t) => { t.x = clamp(t.x, t.w / 2 + 8, W - t.w / 2 - 8); const low = t.x - t.w / 2 < 205 ? (small ? 106 : 80) : 44; t.y = clamp(t.y, 42, H - low); };
+    tags.forEach((t) => { const below = t.y > t.ay; fit(t); if (below && t.y - t.ay < 26 && Math.abs(t.x - t.ax) < t.w / 2 + 12) { t.y = t.ay - 50; fit(t); } }); // no room below: flip above
+    for (let k = 0; k < 10; k++) {
+      for (let i = 0; i < tags.length; i++) for (let j = i + 1; j < tags.length; j++) { const a = tags[i], b = tags[j], u = (a.w + b.w) / 2 + 6 - Math.abs(a.x - b.x), v = (a.h + b.h) / 2 + 5 - Math.abs(a.y - b.y); if (u > 0 && v > 0) { const s = a.y <= b.y ? 1 : -1; a.y -= s * v / 2; b.y += s * v / 2; } }
+      tags.forEach(fit);
+    }
+    const live = new Set();
+    for (const t of tags) {
+      live.add(t.id); let q = tagPos.get(t.id); if (!q || dt === 0) { q = { x: t.x, y: t.y, a: dt === 0 ? t.a : 0 }; tagPos.set(t.id, q); }
+      const e = 1 - Math.exp(-dt * 9); q.x += (t.x - q.x) * e; q.y += (t.y - q.y) * e; q.a += (t.a - q.a) * e;
+      const x0 = clamp(q.x - t.w / 2, 4, W - t.w - 4), y0 = q.y - t.h / 2, bx = clamp(t.ax, x0 + 8, x0 + t.w - 8), by = t.ay < y0 ? y0 : t.ay > y0 + t.h ? y0 + t.h : q.y;
+      g.globalAlpha = q.a * 0.85; g.strokeStyle = g.fillStyle = css(t.c); g.lineWidth = 1; g.beginPath(); g.moveTo(t.ax, t.ay); g.lineTo(bx, by); g.stroke(); g.beginPath(); g.arc(t.ax, t.ay, 2.6, 0, TAU); g.fill();
+      g.globalAlpha = q.a; g.fillStyle = css(C.card, 0.93); g.beginPath(); g.roundRect(x0, y0, t.w, t.h, 10); g.fill(); g.strokeStyle = css(t.c, 0.8); g.stroke();
+      g.fillStyle = css(C.fg); g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(t.text, x0 + t.w / 2, q.y + 0.5, t.w - 12);
+    }
+    tagPos.forEach((_, k) => { if (!live.has(k)) tagPos.delete(k); }); tags = []; g.globalAlpha = 1;
+  }
+
+  /* ===== closed-surface scenes ===== */
+  let time = 0; // advances only while playing
+  const FY = -0.72;
+  function cloudPts(a, tint, size, solid) { // back-facing samples first and dimmed, front-facing on top
+    for (const front of solid ? [true] : [false, true]) {
+      for (const q of CLOUD) {
+        const f = facing(q.p, q.n); if ((f > 0) !== front) continue;
+        const h = tint * clamp((tint * 1.6 - q.ord) * 4, 0, 1);
+        particle(q.p[0], q.p[1], q.p[2], size * (1 + 0.5 * q.nu), h > 0.5 ? Math.round(q.nu * 11) : 13, a * (front ? 0.55 + 0.45 * Math.min(1, f * 2) : 0.2));
+      }
+      flushParticles();
+    }
+  }
+  const DB = new Map(); // PCA disks batched per (colour, alpha)
+  function disk(p, u, v, r, col, a) { const k = col + "|" + Math.max(1, Math.round(a * 6)) / 6; let b = DB.get(k); if (!b) DB.set(k, (b = new Path2D())); for (let i = 0; i < 10; i++) { const t = i / 10 * TAU, c = r * Math.cos(t), s = r * Math.sin(t); if (!proj(p[0] + u[0] * c + v[0] * s, p[1] + u[1] * c + v[1] * s, p[2] + u[2] * c + v[2] * s)) return; if (i) b.lineTo(ox, oy); else b.moveTo(ox, oy); } b.closePath(); }
+  function flushDisks() { DB.forEach((b, k) => { const [c, a] = k.split("|"); g.fillStyle = g.strokeStyle = c; g.globalAlpha = a * 0.3; g.fill(b); g.globalAlpha = a * 0.75; g.lineWidth = 0.8; g.stroke(b); }); DB.clear(); g.globalAlpha = 1; }
+  function stage1(p) { // points only: no mesh, no shell, no solid shadow
+    floorDots(CLOUD, FY, 0.42); const w = wave1(p), on = p > 0.22 && w < 1.2, N = MORTON.length;
+    const mo = sstep(0.05, 0.09, p) * (1 - sstep(0.21, 0.27, p)), head = clamp((p - 0.06) / 0.15, 0, 1) * 1.3;
+    if (mo > 0.02) { // octree leaves light up along the Morton (Z-order) curve
+      boxes(MPAR, MC * 2, css(C.c2), 0.8, 0.13 * mo); for (let b = 0; b < 4; b++) boxes(MORTON.filter((c) => { const u = (head - c.i) / 0.3; return u >= b / 4 && u < (b + 1) / 4; }), MC, css(C.c2), 1.4 - b * 0.2, (0.8 - b * 0.2) * mo);
+      line3(MORTON.slice(0, Math.ceil(Math.min(1, head) * N)).map((c) => c.c), css(C.c2), 1, 0.28 * mo);
+    }
+    for (const q of CLOUD) { const d = w - q.ord - 0.07, b = on ? Math.exp(-d * d * 160) : 0, a = nearA(q.p[0], q.p[1], q.p[2]); particle(q.p[0], q.p[1], q.p[2], 0.0082 * (1 + 0.75 * b), b > 0.35 ? 16 : d > 0 && w > 0 ? 15 : 17, Math.min(1, a + b * 0.5)); } flushParticles();
+    if (on) for (let b = 0; b < 3; b++) boxes(MORTON.filter((c) => { const u = Math.abs(w - c.ord - 0.07) / 0.05; return u >= b && u < b + 1; }), MC, css(C.cyan), 1.3, 0.55 - b * 0.18); // patches being synchronised
+    for (const back of [true, false]) {
+      for (const q of CLOUD) if (q.arrow) { // PCA disk and normal turn together through the tangent plane
+        const f = facing(q.p, q.pn); if ((f < 0) !== back) continue; const k = sstep(0, 0.05, p - 0.07 - 0.09 * q.cell.i); if (k <= 0) continue;
+        const th = Math.PI * (1 - turned(q, w)), c = Math.cos(th), s = Math.sin(th), n = [0, 1, 2].map((i) => q.pn[i] * c + q.tan[i] * s), t = [0, 1, 2].map((i) => q.tan[i] * c - q.pn[i] * s), a = k * (back ? 0.3 : 0.55 + 0.45 * f);
+        disk(q.p, t, q.bi, 0.04 * k, css(c < 0 ? C.danger : w - q.ord > 0.1 ? C.info : C.success), a); arrow(q.p, n, 0.13 * k, css(c < 0 ? C.danger : C.success), a, 1.35, 5);
+      }
+      flushDisks(); flushArrows();
+    }
+    const u = clamp(w, 0, 1), at = [lerp(-0.95, 0.8, u), lerp(-0.1, 0.5, u), 0.3];
+    tag("raw", [-0.3, 0.32, 0.1], `入力は ${CLOUD.length} 個の点だけ（面はまだ無い）`, C.info, -10, -92, 1 - sstep(0.09, 0.13, p)); tag("morton", [0.72, -0.3, 0.3], "Morton 木: 近傍点を高速探索", C.c2, 20, 70, sstep(0.08, 0.11, p) * (1 - sstep(0.18, 0.21, p)));
+    tag("pca", [-0.7, -0.12, 0.35], "PCA 接平面: 法線の表裏はバラバラ", C.danger, 0, -96, sstep(0.17, 0.21, p) * (1 - sstep(0.42, 0.48, p))); tag("dwg", at, "Patch-DWG 同期波: 赤 → 緑へ反転", C.success, 20, 96, sstep(0.22, 0.27, p) * (1 - sstep(0.76, 0.81, p)));
+    tag("done", [0.03, 0.68, 0], "全点が外向きに統一（面数はまだ 0）", C.success, 0, -44, sstep(0.8, 0.86, p));
+  }
+
+  const X0 = WO[0], X1 = WO[0] + (WN[0] - 1) * WH, Y0 = WO[1], Y1 = WO[1] + (WN[1] - 1) * WH, RAYS = CLOUD.filter((_, i) => i % 61 === 0);
+  function latW(i, j, z) { const u = clamp((z - WO[2]) / WH, 0, WN[2] - 1.001), k = u | 0, q = i + WN[0] * (j + WN[1] * k); return lerp(WF[q], WF[q + WN[0] * WN[1]], u - k); }
+  function slice(s, a, seg, out = 0.62) { // one cross-section of W(x): lattice samples plus the crisp W = 0.5 contour
+    if (a < 0.02) return; const q = [[X0, Y0, s], [X1, Y0, s], [X1, Y1, s], [X0, Y1, s], [X0, Y0, s]]; path3(q, true); g.globalAlpha = 0.09 * a; g.fillStyle = css(C.info); g.fill(); line3(q, css(C.info), 1.2, 0.6 * a);
+    for (let j = 0; j < WN[1]; j++) for (let i = 0; i < WN[0]; i++) { const w = latW(i, j, s), x = X0 + i * WH, y = Y0 + j * WH; if (w > 0.5) particle(x, y, s, lerp(0.011, 0.017, sstep(0.5, 0.95, w)), 16, a); else particle(x, y, s, lerp(0.0065, 0.01, sstep(0.05, 0.5, w)), 13, out * a); } flushParticles();
+    segs3(seg, css(C.cyan), 8, 0.22 * a); segs3(seg, dark ? "#fff" : css(mixc(C.cyan, BLACK, 0.35)), 2.4, a);
+  }
+  const paste = (a) => { if (a < 0.05) return; for (const q of NUPTS) particle(q.p[0], q.p[1], q.p[2], 0.0065 * (0.7 + q.w * 0.7 + 0.35 * Math.sin(time * 4 + q.f)), Math.round(lerp(7, 11, q.w)), a * (0.4 + 0.45 * q.w)); flushParticles(); };
+  function holeRaw(h, sink) { HOLE_RINGS.forEach((r, i) => line3(r.map((q) => add(q, HOLE_DIR, 0.01 - sagD([0.92, 0.97][i]) * sink)), css(C.danger), 1, 0.5 * h, [3, 4])); glow3(HOLE_C, 0.5, C.danger, 0.26 * h * (0.5 + 0.5 * sink)); }
+  function stage2(p) { // oriented points -> winding number field -> first surface -> viscosity
+    const P = pdeP(0), sA = lerp(-0.78, 0.8, clamp((p - 0.02) / 0.34, 0, 1)), sB = lerp(-0.78, 0.8, clamp((p - B0) / (B1 - B0), 0, 1)), A = p < B0 - 0.03, s = A ? sA : sB, born = sstep(B0, B1, p), nu = sstep(V0, 0.92, p);
+    const pa = A ? sstep(0, 0.03, p) * (1 - sstep(0.36, 0.4, p)) : sstep(B0 - 0.03, B0, p) * (1 - sstep(B1 - 0.02, B1 + 0.02, p)), cut = clipMesh(P, FIN.tri, FIN.cn, 2, s), ahead = E2 > s;
+    shadow(FY, 0.95, 0.62, born); floorDots(CLOUD, FY, 0.42 * (1 - born));
+    const na = 1 - sstep(0, 0.1, p); if (na > 0.03) for (const back of [true, false]) { for (const q of CLOUD) if (q.arrow && (facing(q.p, q.pn) < 0) === back) arrow(q.p, q.pn, 0.13, css(C.success), na * (back ? 0.3 : 0.8), 1.35, 5); flushArrows(); }
+    if (!ahead) slice(s, pa, cut.seg, A ? 0.62 : 0.4);
+    if (p < B0) { for (const q of CLOUD) particle(q.p[0], q.p[1], q.p[2], 0.0068, 15, 0.62 * nearA(q.p[0], q.p[1], q.p[2])); flushParticles(); }
+    else { // everything the slice has passed already wears its skin
+      const done = p >= B1, src = done ? null : KS, glow = 1 - sstep(B1, B1 + 0.05, p);
+      pushMesh({ P: done ? P : cut.P, tri: done ? FIN.tri : cut.tri, cn: done ? FIN.cn : cut.cn, flat: 0.85, two: true, mat: (t, x, y, z, bk) => {
+        if (bk) { outS = 0.55; return M.inner; } if (src) t = src[t]; outS = 1 - 1.7 * TSAG[t]; const b = glow * Math.exp(-Math.max(0, s - z) * 7); if (b > 0.12) return M.born + Math.round(8 * b);
+        return M.heat[clamp(Math.round(5 * (1 - clamp(nu * 1.7 - 0.7 * (1 - TNU[t]), 0, 1))), 0, 5)] + Math.round(TNU[t] * 12);
+      } });
+      flush({ wire: 0.13, wireCol: css(dark ? WHITE : C.fg) }); cloudPts(0.55 * sstep(B1 - 0.04, B1 + 0.06, p), 1, 0.0058, true);
+      if (!done) { for (const q of CLOUD) if (q.p[2] > s) particle(q.p[0], q.p[1], q.p[2], 0.0068, 15, 0.5); flushParticles(); }
+    }
+    const ia = p < B0 ? 0.5 : 0.24 * (1 - born); if (ia > 0.07) { for (const q of INW) if (A ? q[2] < s : q[2] > s) particle(q[0], q[1], q[2], 0.0115, 16, ia * (0.5 + 0.5 * nearA(q[0], q[1], q[2]))); flushParticles(); } // inside volume found so far
+    if (ahead) slice(s, pa, cut.seg, A ? 0.62 : 0.4);
+    const pi = [0.06, -0.12, s], po = [-0.66, 0.5, s], ra = A ? pa * sstep(0.03, 0.07, p) : 0;
+    if (ra > 0.03) { // the sum in the formula: every sample contributes to one probe
+      for (const q of RAYS) line3([pi, q.p], css(C.cyan), 0.7, 0.22 * ra);
+      const wi = windW(pi[0], pi[1], pi[2]), wo = windW(po[0], po[1], po[2]), lab = (w) => `W = ${Math.abs(w) < 0.005 ? "0.00" : w.toFixed(2)} → ${w > 0.5 ? "内側" : "外側"}`;
+      dot3(pi, 0.024, css(wi > 0.5 ? C.cyan : C.muted), ra); dot3(po, 0.02, css(C.muted), ra); tag("wi", pi, lab(wi), wi > 0.5 ? C.cyan : C.muted, 96, 96, ra); tag("wo", po, lab(wo), C.muted, -20, -52, ra);
+    }
+    tag("iso", [0.03, 0.68, 0], "点が囲む内側 (W≈1) が判明 → 境界が面になる", C.cyan, 0, -46, sstep(0.34, 0.38, p) * (1 - sstep(B0 + 0.02, B0 + 0.05, p)));
+    let top = [0, -9, s]; for (const [q] of cut.seg) if (q[1] > top[1]) top = q;
+    if (top[1] > -5) tag("birth", top, "W = 0.5 (F=0) から面が誕生", C.cyan, -40, -58, p > B0 ? sstep(B0 + 0.03, B0 + 0.07, p) * (1 - sstep(B1 - 0.05, B1 - 0.01, p)) : 0);
+    if (nu > 0) { const vis = front(HOLE_C, HOLE_DIR); glow3([0.05, 0.6, 0.05], 0.55, C.warning, 0.24 * nu); holeRaw(nu * vis, 1); paste(nu * vis); }
+    tag("hole", add(HOLE_C, HOLE_DIR, -SAGB[15]), nu > 0.4 ? "沈んだ穴 → 粘度 ν≈1.0" : "欠損穴: 面が沈み込み", C.danger, 40, 104, sstep(B1 - 0.01, B1 + 0.03, p)); tag("noise", [0.0, 0.66, 0.1], nu > 0.4 ? "凸凹ノイズ → 粘度 ν≈0.45" : "ノイズ帯: 凸凹の面", C.warning, -70, -46, sstep(B1 + 0.01, B1 + 0.05, p));
+  }
+  function pdeP(p) { // noise diffuses away, the sagging membrane rises into the C1 dome
+    const t = ease(p / 0.62), sag = 1 - ease((p - 0.03) / 0.36), ov = Math.sin(clamp((p - 0.36) / 0.2, 0, 1) * Math.PI) * 0.018;
+    for (let v = 0, q = 0; v < nvF; v++, q += 3) { const h = VHOLE[v], d = VNOISE[v] * (1 - t * 0.94) - VSAG[v] * sag + ov * h; bufP[q] = FIN.P[q] + VN[q] * d; bufP[q + 1] = FIN.P[q + 1] + VN[q + 1] * d; bufP[q + 2] = FIN.P[q + 2] + VN[q + 2] * d; }
+    return bufP.subarray(0, nvF * 3);
+  }
+  const heatMat = (fade) => (t, x, y, z, back) => back ? M.inner : M.heat[fade] + Math.round(TNU[t] * 12);
+  function stage3(p) {
+    shadow(FY, 0.95, 0.62); const v = sstep(0.42, 0.62, p) * 0.85 + 0.15 * sstep(0, 0.06, p), zz = ZH + 0.1, top = 0.36, at = (z, s) => [-0.92 - 0.7071 * s, -0.12 + 0.7071 * s, z];
+    const P = pdeP(p), fl = 0.85 * (1 - ease((p - 0.25) / 0.45)), mat = heatMat(clamp(Math.round(sstep(0.15, 0.85, p) * 3.4), 0, 5));
+    pushMesh({ P, tri: FIN.tri, cn: FIN.cn, flat: fl, two: p < 0.3, mat: (t, x, y, z, b) => { outS = b ? 1 : 1 - 1.7 * TSAG[t] * (1 - ease((p - 0.03) / 0.36)); return mat(t, x, y, z, b); } });
+    // anisotropic shield V(x): bisector plane through the 90 degree crease
+    if (v > 0.01) for (let i = 0; i < 8; i++) for (let j = 0; j < 3; j++) { const z0 = lerp(-zz, zz, i / 8), z1 = lerp(-zz, zz, (i + 1) / 8); pushQuad([at(z0, top * j / 3), at(z1, top * j / 3), at(z1, top * (j + 1) / 3), at(z0, top * (j + 1) / 3)], M.c2, 0.7, v, 0.02); }
+    flush({ wire: 0.13, wireCol: css(dark ? WHITE : C.fg), quadFill: 0.42 });
+    if (p < 0.35) cloudPts(0.55 * (1 - sstep(0, 0.35, p)), 1, 0.0058, true);
+    // hole: rim, contour rings and one-sided barrier forces along the bridged dome
+    const vis = front(HOLE_C, HOLE_DIR), h = (1 - sstep(0.5, 0.62, p)) * vis, rise = ease((p - 0.03) / 0.36);
+    line3(HOLE_RIM, css(mixc(C.danger, C.success, sstep(0.36, 0.44, p))), 2.2, sstep(0, 0.06, p) * 0.9 * vis * (1 - 0.6 * sstep(0.6, 1, p)));
+    if (p < 0.4) glow3([0.05, 0.6, 0.05], 0.55, C.warning, 0.24 * (1 - sstep(0.1, 0.4, p)));
+    if (h > 0) {
+      holeRaw(h, 1 - rise); paste(vis * (1 - sstep(0.12, 0.36, p)));
+      BARRIER.forEach((b, i) => { const f = facing(b.p, b.n); if (f > 0) arrow(add(b.p, b.n, -b.s * (1 - rise) + 0.01 + 0.03 * ((time * 1.1 + i * 0.13) % 1)), b.n, 0.15, css(C.danger), sstep(0.02, 0.1, p) * h * clamp(0.35 + f, 0, 1), 2.1, 7.5); }); flushArrows();
+    }
+    // diffusion particles travel along both faces and stop at the shielded crease
+    const cs = v * sstep(0.35, 0.05, facing([-0.92, -0.12, 0], [1, 0, 0])); line3([at(-ZH, 0), at(ZH, 0)], css(C.c2), 3.4, cs); line3([at(-zz, 0), at(-zz, top), at(zz, top), at(zz, 0)], css(C.c2), 1.6, cs);
+    for (let i = 0; i < 18; i++) {
+      const u = (time * 0.38 + i * 0.3819) % 1, z = lerp(-ZH + 0.05, ZH - 0.05, (i * 0.618) % 1), d = 0.3 * (1 - Math.min(1, u * 1.25)), out = u > 0.8 ? 1 - (u - 0.8) * 5 : 1, q = i % 2 ? [-0.92 + d + 0.006, -0.112, z] : [-0.928, -0.12 - d, z];
+      if (facing(q, i % 2 ? [0, 1, 0] : [-1, 0, 0]) > 0) particle(q[0], q[1], q[2], 0.0115, 15, cs * Math.min(1, u * 6) * out); if (u > 0.8) glow3(at(z, 0), 0.07, C.c2, 0.7 * out * cs);
+    }
+    flushParticles(); line3([[-0.86, -0.12, ZH + 0.004], [-0.86, -0.18, ZH + 0.004], [-0.92, -0.18, ZH + 0.004]], css(C.c2), 1.8, v > 0.5 ? front([-0.9, -0.15, ZH], [0, 0, 1]) : 0);
+    tag("hole", HOLE_C, p > 0.4 ? "C¹ 接線連続ドーム + 外側バリア" : "重調和 C¹ 橋渡し + バリア", p > 0.4 ? C.success : C.danger, 30, -146, 1 - sstep(0.5, 0.6, p));
+    tag("cad", at(0.1, top), "異方性 V(x): 90°角を完全保護", C.c2, 40, -46, sstep(0.46, 0.6, p));
+  }
+  function stage4(p) {
+    shadow(FY, 0.95, 0.62); const act = sstep(0, 0.36, p) * 1.25, sub = ease((p - 0.34) / 0.22), cut = ease((p - 0.46) / 0.16) * (1 - ease((p - 0.86) / 0.13)), off = lerp(0.85, 0.02, cut);
+    const inCut = (x, y, z) => cut > 0.001 && x * 0.6 + z * 0.8 > off; // front slice opens to show the skipped interior
+    pushMesh({ P: FIN.P, tri: FIN.tri, cn: FIN.cn, two: cut > 0.001, keep: (x, y, z) => !inCut(x, y, z), mat: heatMat(clamp(3 + Math.round(p * 5), 3, 5)) });
+    for (const f of BFACES) {
+      if (facing(f.c, f.n) < 0 || inCut(f.b.c[0], f.b.c[1], f.b.c[2])) continue; const a = clamp((act - f.ord) * 6, 0, 1); if (a <= 0) continue;
+      pushQuad(f.q, f.b.hi ? M.warn : M.ok, 0.66 + 0.3 * clamp(1 - (act - f.ord) * 3, 0, 1), a, 0.01);
+    }
+    flush({ quadFill: 0.2, sub });
+    if (cut > 0.02) { for (const c of INNER) if (!inCut(c[0], c[1], c[2])) particle(c[0], c[1], c[2], 0.007, 13, 0.8 * cut); flushParticles(); }
+    tag("fine", [-0.92, 0.0, 0.3], "ν≤0.35: 精密 OD-GWN", C.success, -20, -66, sstep(0.2, 0.32, p)); tag("soft", [0.12, 0.72, 0], "ν>0.35: Catmull-Rom", C.warning, 104, -22, sstep(0.26, 0.38, p)); tag("void", [0.06, -0.08, 0.0], "非活性内部 (95% スキップ)", C.muted, 10, 6, cut);
+  }
+  const wob = (t) => t < 0 ? 0 : Math.exp(-t * 9) * Math.cos(t * 26);
+  function shock(c, n, u) { for (let r = 0; r < 3; r++) { const w = u * 1.25 - r * 0.13; if (w > 0 && w < 1) ring3(add(c, n, 0.015), n, 0.05 + 0.5 * Math.pow(w, 0.7), css(C.success), 3.2 * (1 - w) + 0.6, (1 - w) * (1 - r * 0.25)); } glow3(c, 0.35, C.success, 0.6 * Math.exp(-u * 5)); }
+  function stage5(p) {
+    shadow(FY, 0.95, 0.62); const TT = [T1, T2], m = p < T1 ? 0 : p < T2 ? 1 : 2, km = KM[m], pu = 0.5 + 0.5 * Math.sin(time * 6); let P = km.P;
+    const squeeze = TT.map((T, k) => m <= k ? Math.pow(clamp((p - T + 0.07) / 0.07, 0, 1), 2) : 0);
+    if (m > 0 || squeeze[0] > 0 || squeeze[1] > 0) {
+      P = bufP.subarray(0, km.P.length); P.set(km.P);
+      if (m < 2) squeeze.forEach((c, k) => { // tunnel wall contracts onto its axis just before the monotone fill
+        if (c > 0) for (const v of PINCH[m][k]) { const q = v * 3, o = TUN[k].o, t = (P[q] - o[0]) * PIN_AX[0] + (P[q + 1] - o[1]) * PIN_AX[1] + (P[q + 2] - o[2]) * PIN_AX[2]; for (let i = 0; i < 3; i++) P[q + i] = lerp(P[q + i], o[i] + PIN_AX[i] * t, 0.86 * c); }
+      });
+      if (m > 0) { const w = wob((p - TT[m - 1]) * DUR * 0.55) * 0.045, n = TUN[m - 1].n; for (const [v, s] of CAP[m - 1]) for (let i = 0; i < 3; i++) P[v * 3 + i] -= n[i] * w * s; }
+    }
+    const sw = lerp(-1.05, 1.0, ease(p / 0.15)), flash = TT.map((T) => p > T ? Math.exp(-(p - T) * 5) * 0.75 + 0.25 : 0);
+    if (p < 0.15) pushMesh({ P: FIN.P, tri: FIN.tri, cn: FIN.cn, keep: (x) => x >= sw, mat: heatMat(5) });
+    pushMesh({ P, tri: km.tri, flat: 1, keep: p < 0.15 ? (x) => x < sw : null, mat: (t, x, y, z) => {
+      for (let k = 0; k < 2; k++) {
+        const d = tunD(k, x, y, z); if (d > 0.22) continue;
+        const c = TUN[k].mouth, e = Math.hypot(x - c[0], y - c[1], z - c[2]);
+        if (flash[k] > 0) { if (e < 0.22) return M.flash + Math.round(8 * flash[k] * (1 - e / 0.22)); } else if (d < TUN_R + 0.02 && e < 0.8) { const dep = -((x - c[0]) * PIN_AX[0] + (y - c[1]) * PIN_AX[1] + (z - c[2]) * PIN_AX[2]); outS = lerp(0.95, 0.12, sstep(0.0, 0.2, dep)); return M.qual + Math.round(2 * pu); }
+      }
+      return M.surf;
+    } });
+    if (p < 0.08) for (const f of BFACES) if (facing(f.c, f.n) > 0) pushQuad(f.q, f.b.hi ? M.warn : M.ok, 0.66, 1 - p / 0.08, 0.01);
+    flush({ wire: 0.42, wireCol: pop(C.info, 0.35), sub: 1 });
+    if (p < 0.15) { const q = [[sw, -0.62, -0.68], [sw, 0.78, -0.68], [sw, 0.78, 0.68], [sw, -0.62, 0.68], [sw, -0.62, -0.68]]; path3(q, true); g.globalAlpha = 0.1; g.fillStyle = css(C.info); g.fill(); line3(q, css(C.info), 1.6, 0.9); }
+    // Freudenthal link of the critical vertex: Lk(v), with Lk(v) cap X highlighted (comp = 1, chi = 0)
+    TT.forEach((T, k) => {
+      const cr = CRIT[k], mo = TUN[k].mouth, n = TUN[k].n, vis = front(mo, n), ra = sstep(0.12, 0.2, p) * (1 - sstep(T - 0.02, T + 0.02, p)) * vis, a = ra * sstep(0.24, 0.31, p);
+      if (ra > 0.01) ring3(mo, n, 0.115 + 0.012 * pu, css(C.danger), 2, ra, [5, 4]);
+      if (a > 0.01) {
+        const at = LINK.map((o) => add(cr.p, o, CELL)), lit = []; LINK_E.forEach(([i, j]) => { if (cr.on[i] && cr.on[j]) lit.push([at[i], at[j]]); else line3([at[i], at[j]], css(C.fg), 0.7, 0.15 * a); });
+        lit.forEach((e) => line3(e, css(C.success), 2.4, 0.95 * a)); at.forEach((q, i) => dot3(q, cr.on[i] ? 0.0085 : 0.006, css(cr.on[i] ? C.success : C.muted), a));
+        glow3(cr.p, 0.1, C.danger, 0.7 * a * (0.6 + 0.4 * pu)); dot3(cr.p, 0.013, css(C.danger), a);
+      }
+      if (p > T) { ring3(add(mo, n, 0.01), n, 0.1, css(C.success), 1.8, 0.85 * vis); if (p - T < 0.3 && vis > 0.3) shock(mo, n, (p - T) / 0.3); }
+    });
+    const ok = p > T2, one = p > T1;
+    if (!ok) tag("lk", CRIT[one ? 1 : 0].p, "Freudenthal Lk(v): comp=1, χ_Lk≤0", C.danger, -66, -96, sstep(0.24, 0.31, p));
+    tag("mv", TUN[one && !ok ? 0 : 1].mouth, ok ? "MV閉鎖完了: χ=-2 → +2 ✓ (10/10)" : one ? "1 本目を閉鎖: χ=-2 → 0" : "微小ピンホール (χ=-2)", one ? C.success : C.danger, 24, 92, sstep(0.16, 0.24, p));
+  }
+  const NARR = []; // evenly spread normals (Poisson-disc over the final vertices)
+  for (let v = 0; v < nvF; v++) if (usedF[v]) { const x = FIN.P[v * 3], y = FIN.P[v * 3 + 1], z = FIN.P[v * 3 + 2]; if (NARR.every((q) => Math.hypot(q.p[0] - x, q.p[1] - y, q.p[2] - z) > 0.155)) { const n = [VN[v * 3], VN[v * 3 + 1], VN[v * 3 + 2]]; NARR.push({ v, p: [x, y, z], n, tan: norm3(cross3(n, [rand() - 0.5, rand() - 0.5, rand() - 0.5])), j: 0.35 + 0.65 * rand() }); } }
+  function stage6(p) { // plays back the recorded flip / collapse / F=0 projection sequence
+    shadow(FY, 0.95, 0.62); const u = ease((p - 0.05) / 0.78) * STEPS.length, k = Math.min(STEPS.length - 1, u | 0), st = STEPS[k], f = sstep(0, 1, u - k), n = st.P0.length, P = bufP.subarray(0, n), t = ease((p - 0.05) / 0.8);
+    for (let i = 0; i < n; i++) P[i] = st.P0[i] + (st.P1[i] - st.P0[i]) * f;
+    const T = st.tri, sm = Math.round(t * 16), ra = 1 - sstep(0.88, 0.98, p);
+    pushMesh({ P, tri: T, cn: st.cn, flat: 1 - sstep(0.1, 0.75, p), mat: (i) => { const q = triQ(P, T[i * 3], T[i * 3 + 1], T[i * 3 + 2]); if (q < 0.42 && ra > 0.05) { outH = 1; return M.qual + clamp(((q - 0.2) * 22) | 0, 0, 5); } return M.surf + sm; } });
+    flush({ wire: lerp(0.42, 0.34, t), wireCol: pop(mixc(C.info, C.success, t), 0.4), hiAlpha: 0.95 * ra + 0.01 });
+    const jt = 1 - ease((p - 0.1) / 0.7), na = sstep(0.04, 0.14, p) * (1 - sstep(0.88, 0.98, p)), rough = css(mixc(C.info, C.warning, 0.55)), good = css(C.info);
+    for (const a of NARR) { const q = [P[a.v * 3], P[a.v * 3 + 1], P[a.v * 3 + 2]], fc = facing(q, a.n); if (fc < 0.02) continue; const th = jt * 0.95 * a.j * (1 + 0.15 * Math.sin(time * 5 + a.v)), c = Math.cos(th), s = Math.sin(th); arrow(q, [0, 1, 2].map((i) => a.n[i] * c + a.tan[i] * s), 0.105, jt * a.j > 0.35 ? rough : good, na * clamp(0.35 + fc * 1.5, 0, 1), 1.5, 5.5); }
+    flushArrows();
+    tag("fair", [0.02, 0.6, 0.3], "FairOD + バイラテラル研磨 (SI=0 固定)", C.success, 0, -58, sstep(0.03, 0.1, p)); tag("sliv", [0.42, 0.12, 0.54], p > 0.7 ? "正三角形化: Q 0.695 → 0.865" : "赤 = スライバー → フリップ・緩和", p > 0.7 ? C.success : C.danger, 60, 96, sstep(0.05, 0.12, p));
+  }
+  function stage7(p) {
+    shadow(FY, 0.95, 0.62); for (let i = 0; i < 2; i++) { const u = (time * 0.28 + i * 0.5) % 1; ring3([0, FY, 0], [0, 1, 0], 0.7 + u * 0.95, css(C.success), 1.6, 0.6 * (1 - u) * clamp((cam.pitch + 0.02) * 12, 0, 1)); }
+    pushMesh({ P: FIN.P, tri: FIN.tri, cn: FIN.cn, mat: () => M.surf + 16 }); STY.length = 0; const s = sty(css(dark ? mixc(C.c2, WHITE, 0.15) : C.c2), 2.4); for (const l of CREASE_LINES) pushLine(l[0], l[1], s, 1, 0.045);
+    flush({ wire: lerp(0.34, 0.13, sstep(0, 0.15, p)), wireCol: pop(C.success, 0.45) });
+    const vf = (q, n) => sstep(0.05, 0.3, facing(q, n)), e = [-0.92, -0.12, ZH];
+    tag("cad", e, "90°角 保持", C.c2, -20, 62, Math.max(vf(e, [0, 0, 1]), vf(e, [-1, 0, 0]))); tag("hole", HOLE_C, "C¹ 穴補完", C.success, 62, 66, vf(HOLE_C, HOLE_DIR)); tag("ok", [0.02, 0.7, 0], "厳密 2-多様体 · χ=+2 · SI=0", C.success, 0, -40);
+  }
+
+  /* ===== open-sheet scenes ===== */
+  const OFY = -1.1, rimPt = (a, r) => { const x = r * Math.cos(a), z = r * Math.sin(a); return [x, terrainY(x, z), z]; }, circ = (r) => Array.from({ length: 97 }, (_, i) => rimPt(i / 96 * TAU, r));
+  const RG = HR + 0.055, RIMLINE = circ(HR + 0.001), GUARD = circ(RG);
+  const sheetMat = (t, x, y, z, back) => back ? M.back : M.surf + 14;
+  function sheet(alpha, wire, o = {}) { glass(alpha, () => { pushMesh({ P: SP, tri: SHEET.tri, cn: SHEET.cn, two: true, keep: o.keep, mat: o.mat || sheetMat }); STY.length = 0; const rs = sty(css(o.rim || C.warning), 2.6); for (let i = 0; i < 96; i++) pushLine(RIMLINE[i], RIMLINE[i + 1], rs, 1, 0.03); if (o.extra) o.extra(); flush({ wire, wireCol: pop(C.success, 0.45), hiAlpha: 0.95, quadFill: 0.6 }); }); }
+  function lidar(scan) { for (const q of LIDAR) { const seen = q.p[0] < scan; particle(q.p[0], q.p[1], q.p[2], 0.0078 * (1 + 0.9 * Math.exp(-Math.pow((q.p[0] - scan) * 9, 2))), seen ? 15 : 17, seen ? (facing(q.p, q.n) > 0 ? 0.95 : 0.5) : 0.6); } flushParticles(); }
+  function balloon(inf, away) { // the watertight artefact: a closed shell hallucinated under the scan
+    if (inf < 0.02 || away > 0.98) return; const n = SP.length / 3, pu = 1 + 0.035 * Math.sin(time * 4), e = 1 + 0.25 * away, rnd = (t) => ((t * 7919) % 101) / 101;
+    for (let v = 0; v < n; v++) { const x = SP[v * 3], z = SP[v * 3 + 2], q = Math.min(1, Math.hypot(x, z) / HR), psi = lerp(-1.5708, 0.56, q), b = lerp(1, q > 0 ? 1.121 * Math.cos(psi) / (HR * q) : 1, inf) * e; balloonP[v * 3] = x * b; balloonP[v * 3 + 1] = lerp(SP[v * 3 + 1], lerp(-0.12, SP[v * 3 + 1], sstep(0.8, 1, q)) + 0.58 * pu * (Math.sin(psi) - 0.531), inf) - 0.12 * away; balloonP[v * 3 + 2] = z * b; }
+    for (const back of [true, false]) glass((back ? 0.2 : 0.42) * (1 - away) * (0.85 + 0.15 * Math.sin(time * 4)), () => { pushMesh({ P: balloonP, tri: SHEET.tri, flat: 1, two: true, keep: (x, y, z, t) => rnd(t) >= away * 1.05, mat: (t, x, y, z, bk) => { if (bk !== back) outA = 0; return M.danger; } }); flush({ wire: 0.5, wireCol: pop(C.danger, dark ? 0.35 : 0) }); });
+  }
+  function open1(p) { // points only -> an MLS-UDF sheet sweeps out of them while the watertight balloon inflates below
+    const inf = ease((p - 0.38) / 0.24), away = ease((p - 0.76) / 0.18), scan = lerp(-1.05, 1.1, clamp(p / 0.24, 0, 1)), sx = lerp(-0.97, 0.97, clamp((p - 0.3) / 0.26, 0, 1)), grown = sstep(0.3, 0.56, p);
+    shadow(OFY, 0.9, 0.9, grown); floorDots(LIDAR, OFY, 0.42 * (1 - grown));
+    const own = () => {
+      if (p >= 0.56) sheet(1, 0.32, { rim: C.success });
+      else if (p > 0.3) {
+        const c = clipMesh(SP, SHEET.tri, SHEET.cn, 0, sx); pushMesh({ P: c.P, tri: c.tri, cn: c.cn, two: true, mat: (t, x, y, z, bk) => { const b = Math.exp(-(sx - x) * 7); return b > 0.12 ? M.born + Math.round(8 * b) : sheetMat(t, x, y, z, bk); } });
+        STY.length = 0; const rs = sty(css(C.success), 2.6); for (let i = 0; i < 96; i++) if (RIMLINE[i][0] < sx && RIMLINE[i + 1][0] < sx) pushLine(RIMLINE[i], RIMLINE[i + 1], rs, 1, 0.03);
+        flush({ wire: 0.32, wireCol: pop(C.success, 0.45) }); segs3(c.seg, css(C.cyan), 9, 0.25); segs3(c.seg, dark ? "#fff" : css(C.cyan), 2.4, 1);
+      }
+      lidar(scan);
+    };
+    if (E1 > -0.1) { balloon(inf, away); own(); } else { own(); balloon(inf, away); }
+    if (p < 0.3) { // LiDAR fan sweeping the terrain
+      const a = 1 - sstep(0.22, 0.26, p), s = [0, 1.0, 0], q = []; for (let i = 0; i <= 40; i++) { const z = lerp(-1, 1, i / 40); if (Math.hypot(z, scan) <= HR) q.push([scan, terrainY(scan, z), z]); }
+      if (q.length > 1) { path3([s, ...q], true); g.globalAlpha = 0.12 * a; g.fillStyle = css(C.info); g.fill(); line3([q[0], s, q[q.length - 1]], css(C.info), 1, 0.6 * a); line3(q, css(C.info), 2.4, a); } dot3(s, 0.03, css(C.info), a);
+    }
+    tag("bal", [0.4, -0.72, 0.55], away > 0.3 ? "偽の風船を自動回避" : "従来法 (SPSR) の偽の風船", C.danger, 70, 40, inf * (1 - sstep(0.94, 1, p))); tag("pts", [-0.35, terrainY(-0.35, 0.2), 0.2], `入力は ${LIDAR.length} 個の点だけ（面はまだ無い）`, C.info, -20, 104, 1 - sstep(0.26, 0.31, p));
+    tag("sheet", [-0.25, terrainY(-0.25, 0.2), 0.2], p < 0.58 ? "MLS-UDF: 点群から膜が誕生" : "SV-VER++: 厚みゼロの 1 枚膜", C.success, -40, -78, sstep(0.33, 0.38, p));
+  }
+  function open2(p) {
+    shadow(OFY, 0.9, 0.9); const cutA = clamp((p - 0.12) / 0.7, 0, 1) * 7.3, start = 0.9, fall = [];
+    for (const o of OVER) { // a pruned triangle detaches, falls and fades
+      const d = (cutA - (o.ang - start + 2 * TAU) % TAU) / 0.9; if (d >= 1) continue; const u = Math.max(0, d), cx = Math.cos(o.ang), cz = Math.sin(o.ang), at = (v) => [SP[v * 3], SP[v * 3 + 1], SP[v * 3 + 2]], mv = (q, w) => [q[0] + cx * u * 0.3, q[1] - u * u * 0.75 + o.s * u * w, q[2] + cz * u * 0.3];
+      fall.push([mv(at(o.a), 0.3), mv(at(o.b), -0.3), mv(o.q, 0.5), 1 - u]);
+    }
+    sheet(1, 0.36, { extra: () => { const red = sty(css(C.danger), 1.3), gd = sty(css(C.warning), 1.3); for (let i = 0; i < 96; i += 2) { pushLine(GUARD[i], GUARD[i + 1], gd, 0.9, 0.02); const a = i / 96 * TAU; pushLine(rimPt(a, HR + 0.02), GUARD[i], gd, 0.5, 0.02); } for (const [a, b, c, al] of fall) { pushQuad([a, b, c, c], M.danger, 0.62, al, 0.004); pushLine(a, b, red, al * 0.6); } } });
+    const ha = start + Math.min(cutA, TAU), hd = rimPt(ha, RG), on = p > 0.1 && cutA < TAU, U = [0, 1, 0];
+    if (on) { const i1 = rimPt(ha, HR - 0.06), o1 = rimPt(ha, HR + 0.24); line3([i1, add(i1, U, 0.09), add(o1, U, 0.09), o1], css(C.warning), 3); line3([add(hd, U, 0.09), add(hd, U, -0.07)], css(C.danger), 2.4); glow3(hd, 0.2, C.warning, 0.6); }
+    tag("guard", on ? hd : rimPt(0.9, RG), "‖t_off‖ > r_rim ⇒ 剪定", C.warning, 40, 58, 1 - sstep(0.72, 0.78, p)); tag("clean", [0, terrainY(0, 0), 0], p > 0.82 ? "清浄リム: 境界ループ 1 本" : "無次元片側ガード: はみ出し辺を厳密剪定", p > 0.82 ? C.success : C.warning, 0, -84);
+  }
+  function open3(p) {
+    shadow(OFY, 0.9, 0.9); const ok = p > TN, fill = ease((p - TN + 0.1) / 0.1), pu = 0.5 + 0.5 * Math.sin(time * 6), fl = ok ? Math.exp(-(p - TN) * 5) : 0, n = SHV[PINV], quads = [];
+    if (!ok && fill > 0) PINF.forEach((t) => { // closure triangles drop in and grow from their centroids
+      const v = [0, 1, 2].map((k) => { const i = SHEET.tri[t * 3 + k] * 3; return [SP[i], SP[i + 1], SP[i + 2]]; }), c = [0, 1, 2].map((k) => (v[0][k] + v[1][k] + v[2][k]) / 3), q = v.map((a) => a.map((x, k) => lerp(c[k], x, fill) + (k === 1 ? 0.12 * (1 - fill) : 0))); quads.push([q[0], q[1], q[2], q[2]]);
+    });
+    sheet(1, 0.42, { keep: ok ? null : (x, y, z, t) => !PINF.has(t), extra: () => quads.forEach((q) => pushQuad(q, M.ok, 0.8, 1, 0.01)), mat: (t, x, y, z, back) => { if (!ok && PINFAN.has(t)) { outH = 1; return M.danger; } if (ok && (PINF.has(t) || PINFAN.has(t))) return M.glow + Math.round(8 * Math.max(fl, 0.3)); return sheetMat(t, x, y, z, back); } });
+    if (!ok) { PINEDGE.forEach((e) => line3(e, css(C.danger), 2.2, 0.95)); glow3(PINP, 0.16, C.danger, 0.75 * (0.5 + 0.5 * pu)); dot3(PINP, 0.018, css(C.danger)); ring3(add(PINP, n, 0.01), n, 0.07 + 0.012 * pu, css(C.danger), 2, 1, [5, 4]); }
+    else { if (p - TN < 0.32) shock(PINP, n, (p - TN) / 0.32); dot3(PINP, 0.015, css(C.success)); }
+    tag("pin", PINP, ok ? "部分複体閉包 完了: NMV=0 · χ=1" : "ピンチ頂点 (NMV=1) を検出 → 局所閉包中", ok ? C.success : C.danger, 30, 84, sstep(0.15, 0.22, p));
+  }
+  const DRAW = { closed: [stage1, stage2, stage3, stage4, stage5, stage6, stage7], open: [open1, open2, open3] };
+
+  /* ===== camera choreography: [p, yaw, pitch, dist, x, y, z] ===== */
+  const PM = [0, 1, 2].map((i) => (TUN[0].mouth[i] + TUN[1].mouth[i]) / 2);
+  const KF = {
+    closed: [
+      [[0, 0.78, 0.36, 3.45, -0.03, 0.03, 0], [0.3, 0.5, 0.33, 3.2, -0.03, 0.03, 0], [1, -0.34, 0.27, 3.1, -0.04, 0.05, 0]],
+      [[0, -0.36, 0.26, 3.1, -0.04, 0.06, 0], [0.38, -0.5, 0.24, 2.95, -0.04, 0.07, 0], [0.54, -0.84, 0.44, 3.0, -0.04, 0.05, 0], [0.72, -0.2, 0.32, 2.95, -0.02, 0.05, 0], [1, 0.68, 0.26, 2.9, 0.09, 0.04, 0.05]],
+      [[0, 0.7, 0.26, 2.9, 0.1, 0.04, 0.05], [0.2, 1.02, 0.24, 2.25, 0.34, 0.05, 0.2], [0.44, 0.74, 0.3, 2.2, 0.32, 0.05, 0.2], [0.64, -0.62, 0.36, 2.3, -0.6, 0.0, 0.08], [1, -0.98, 0.17, 2.05, -0.66, 0.0, 0.04]],
+      [[0, -0.3, 0.5, 3.4, -0.05, 0, 0], [0.36, 0.52, 0.56, 3.55, -0.03, 0, 0], [0.8, 0.74, 0.5, 3.3, -0.03, 0, 0], [1, 0.7, 0.36, 3.3, 0, 0, 0]],
+      [[0, 0.62, 0.24, 3.1, 0.05, 0, 0], [0.13, 0.56, 0.12, 2.6, 0.25, -0.1, 0.1], [0.28, PIN_YAW + 0.02, 0.03, 1.32, PM[0], PM[1] - 0.01, PM[2]], [0.6, PIN_YAW + 0.2, 0.01, 1.28, PM[0], PM[1] - 0.02, PM[2]], [1, 0.95, 0.12, 2.3, 0.35, -0.1, 0.1]],
+      [[0, 0.9, 0.12, 2.2, 0.3, 0, 0.12], [0.3, 0.55, 0.1, 1.85, 0.2, 0.1, 0.2], [0.75, -0.15, 0.14, 1.95, 0.08, 0.12, 0.2], [1, -0.4, 0.26, 3.0, -0.02, 0.04, 0]],
+      Object.assign([[0, -0.4, 0.28, 3.3, -0.03, 0.02, 0], [0.24, 0.78, 0.3, 3.1, -0.03, 0.02, 0], [0.46, 2.7, 0.5, 3.4, -0.03, 0, 0], [1, 0.4 + TAU, 0.34, 3.35, -0.03, 0.02, 0]], { linear: true }),
+    ],
+    open: [
+      [[0, 0.35, 0.36, 3.7, 0, -0.1, 0], [0.4, 0.62, 0.14, 3.65, 0, -0.22, 0], [0.75, 0.85, 0.1, 3.6, 0, -0.24, 0], [1, 0.95, 0.3, 3.4, 0, -0.1, 0]],
+      [[0, 0.7, 0.42, 3.1, 0, 0, 0], [0.5, 0.1, 0.52, 2.9, 0, 0, 0], [1, -0.5, 0.62, 3.0, 0, 0, 0]],
+      [[0, PINYAW + 0.5, 0.6, 2.6, PINP[0] * 0.3, 0, PINP[2] * 0.3], [0.2, PINYAW + 0.08, 0.72, 1.3, PINP[0] * 0.93, PINP[1] + 0.02, PINP[2] * 0.93], [0.58, PINYAW - 0.12, 0.7, 1.35, PINP[0] * 0.92, PINP[1] + 0.02, PINP[2] * 0.92], [1, PINYAW - 0.5, 0.45, 2.9, 0.05, 0, 0.05]],
+    ],
+  };
+  const PRESETS = {
+    closed: [["auto", "自動"], ["all", "全体", [0.3, 0.32, 3.45, -0.03, 0.02, 0]], ["cut", "断面", [-0.62, 0.32, 3.0, -0.04, 0.07, 0]], ["hole", "欠損穴", [0.86, 0.24, 2.1, 0.36, 0.05, 0.22]], ["edge", "90°角", [-0.92, 0.2, 2.05, -0.66, 0.0, 0.04]], ["pin", "ピンホール", [PIN_YAW + 0.12, 0.02, 1.32, PM[0], PM[1] - 0.01, PM[2]]]],
+    open: [["auto", "自動"], ["all", "全体", [0.7, 0.4, 3.5, 0, -0.1, 0]], ["under", "裏側", [0.6, -0.12, 3.5, 0, -0.25, 0]], ["rim", "縁リム", [0.62, 0.38, 1.7, 0.48, 0.0, 0.62]], ["pin", "ピンチ頂点", [PINYAW, 0.72, 1.3, PINP[0] * 0.93, PINP[1] + 0.02, PINP[2] * 0.93]]],
+  };
+  let mode = "closed", playing = true, speed = 1, elapsed = 1.8, camMode = "auto", dirty = true, dragging = false;
+  const inertia = { yaw: 0, pitch: 0 }, stages = () => mode === "closed" ? CLOSED : OPEN, durOf = (i) => stages()[i].dur || DUR, startOf = (i) => { let t = 0; for (let k = 0; k < i; k++) t += durOf(k); return t; }, total = () => startOf(stages().length);
+  const cur = () => { let i = 0, t = elapsed; while (i < stages().length - 1 && t >= durOf(i)) t -= durOf(i++); return [i, clamp(t / durOf(i), 0, 1)]; };
+  function autoGoal() {
+    const [i, p] = cur(), k = KF[mode][i]; let q = 0; while (q < k.length - 2 && p > k[q + 1][0]) q++;
+    const a = k[q], b = k[q + 1], u = clamp((p - a[0]) / (b[0] - a[0]), 0, 1), t = k.linear ? u : u * u * (3 - 2 * u); KEYS.forEach((n, j) => { goal[n] = lerp(a[j + 1], b[j + 1], t); });
+  }
+  function stepCamera(dt, snap) { // critically damped spring towards the goal (closed form, unconditionally stable)
+    if (camMode === "auto") autoGoal();
+    else if (camMode === "manual") { if (!dragging) { goal.yaw += inertia.yaw * dt; goal.pitch += inertia.pitch * dt; const d = Math.exp(-3.4 * dt); inertia.yaw *= d; inertia.pitch *= d; } goal.pitch = clamp(goal.pitch, -0.45, 1.4); }
+    else { const q = PRESETS[mode].find((e) => e[0] === camMode)[2]; KEYS.forEach((n, j) => { goal[n] = q[j]; }); goal.yaw += 0.07 * Math.sin(time * 0.6); }
+    if (W < 420 && camMode !== "manual") goal.dist *= 1.06;
+    if (camMode !== "manual") cam.yaw += Math.round((goal.yaw - cam.yaw) / TAU) * TAU; // shortest way round
+    const w = camMode === "manual" ? 15 : 4.2, e = Math.exp(-w * dt); let mv = 0;
+    for (const n of KEYS) { if (snap) { cam[n] = goal[n]; vel[n] = 0; continue; } const d = cam[n] - goal[n], q = (vel[n] + w * d) * dt; cam[n] = goal[n] + (d + q) * e; vel[n] = (vel[n] - w * q) * e; mv += Math.abs(d) + Math.abs(vel[n]) * 0.1; }
+    return mv;
+  }
+
+  /* ===== frame loop and inspector ===== */
+  const $ = (id) => document.getElementById(id), last = {}, txt = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const set = (id, html) => { if (last[id] !== html) { last[id] = html; $(id).innerHTML = html; } };
+  function resize() { const r = cv.getBoundingClientRect(); W = Math.max(240, Math.round(r.width)); H = Math.max(200, Math.round(r.height)); dpr = Math.min(window.devicePixelRatio || 1, [2, 1.35, 1.35, 1][quality]); const w = Math.round(W * dpr), h = Math.round(H * dpr); if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; } }
+  function draw(dt) {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.globalAlpha = 1; ctx.clearRect(0, 0, W, H); g = ctx; np = 0; setupView(); const [i, p] = cur();
+    floor(mode === "closed" ? FY : OFY, mode === "closed" && i === 3 ? 20 : 12, 0.8); DRAW[mode][i](p); drawTags(dt);
+  }
+  function ui() {
+    const [i, p] = cur(), st = stages(), s = st[i], f = elapsed / total(), seek = $("seek");
+    set("badge", `<b>${i + 1}/${st.length}</b>${txt(s.short)}`); set("tag", txt(s.tag)); set("title", txt(s.title)); set("desc", txt(s.desc)); set("fx", txt(s.fx)); set("fxs", txt(s.fxs));
+    last.legend = s.legend === last.lg && themeKey === last.tk ? last.legend : ""; last.lg = s.legend; last.tk = themeKey; set("legend", s.legend.map(([c, l]) => `<span><i style="background:${css(C[c])}"></i>${txt(l)}</span>`).join(""));
+    set("meters", s.meters(p).map(([l, v, c]) => `<div><span>${l}</span><b class="${c}">${txt(v)}</b></div>`).join("")); set("inv", s.inv(p).map(([l, ok]) => `<span class="${ok ? "ok" : ""}">${l}</span>`).join(""));
+    seek.value = Math.round(f * 1000); seek.style.setProperty("--v", `${(f * 100).toFixed(2)}%`); set("time", `${elapsed.toFixed(1)}s / ${total().toFixed(1)}s`);
+    if (last.step !== mode + i) { last.step = mode + i; seek.setAttribute("aria-valuetext", `段階 ${i + 1} ${s.short}`); [...$("steps").children].forEach((b, k) => { b.classList.toggle("done", k < i); if (k === i) b.setAttribute("aria-current", "step"); else b.removeAttribute("aria-current"); }); }
+    if (last.cam !== camMode + mode) { last.cam = camMode + mode; [...$("cams").children].forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.c === camMode))); $("camState").classList.toggle("on", camMode !== "auto"); $("camLbl").textContent = camMode === "manual" ? "手動操作中" : "固定視点"; }
+  }
+  let prev = 0, slow = 0.016, seen = 0, visible = true, themeT = 0, settle = 0;
+  const poke = () => { dirty = true; settle = 40; };
+  function tick(now) {
+    requestAnimationFrame(tick); const raw = prev ? (now - prev) / 1000 : 0.016, dt = Math.min(0.05, raw); prev = now; if (!visible) return;
+    if ((themeT += dt) > 0.4) { themeT = 0; if (readTheme()) poke(); }
+    if (playing) { time += dt * speed; elapsed += dt * speed; if (elapsed >= total()) elapsed -= total(); }
+    const mv = stepCamera(dt); if (!playing && !dirty && mv < 2e-4 && !dragging) return; // idle when paused and still
+    draw(dt); ui(); if (settle > 0) settle--; else dirty = false;
+    // adaptive quality: resolution first, then smooth shading; geometry is never reduced
+    if (++seen > 30 && raw < 0.25) { slow = slow * 0.95 + raw * 0.05; if (slow > 0.03 && quality < 3) { quality++; slow = 0.016; seen = 0; resize(); } }
+  }
+
+  /* ===== controls ===== */
+  const icon = (d) => `<svg width="9" height="10" viewBox="0 0 9 10" fill="currentColor" aria-hidden="true"><path d="${d}"/></svg>`;
+  const setPlay = (v) => { playing = v; $("play").innerHTML = v ? icon("M0 0h3v10H0zM6 0h3v10H6z") + "一時停止" : icon("M0 0l9 5-9 5z") + "再生"; poke(); };
+  const setCam = (m) => { if (m === "manual" && camMode !== "manual") { Object.assign(goal, cam); inertia.yaw = inertia.pitch = 0; } camMode = m; poke(); };
+  const cols = () => { $("steps").style.gridTemplateColumns = `repeat(${W < 420 && stages().length > 3 ? 4 : stages().length}, minmax(0, 1fr))`; $("steps").classList.toggle("many", stages().length > 3); };
+  function build() {
+    $("steps").innerHTML = stages().map((s, i) => `<button class="step"><b>0${i + 1}</b>${s.short}</button>`).join(""); $("cams").innerHTML = PRESETS[mode].map(([k, l]) => `<button data-c="${k}">${l}</button>`).join(""); cols();
+    [...$("steps").children].forEach((b, i) => { b.onclick = () => { elapsed = startOf(i) + 0.02; poke(); }; }); [...$("cams").children].forEach((b) => { b.onclick = () => setCam(b.dataset.c); }); last.step = last.cam = "";
+  }
+  function setMode(m) { if (mode === m) return; mode = m; elapsed = 0; camMode = "auto"; tagPos.clear(); $("mClosed").setAttribute("aria-pressed", String(m === "closed")); $("mOpen").setAttribute("aria-pressed", String(m === "open")); build(); poke(); }
+  $("mClosed").onclick = () => setMode("closed"); $("mOpen").onclick = () => setMode("open"); $("play").onclick = () => setPlay(!playing); $("camAuto").onclick = () => setCam("auto");
+  $("next").onclick = () => { elapsed = startOf((cur()[0] + 1) % stages().length) + 0.02; poke(); };
+  const SPD = [0.5, 1, 1.5, 2]; $("speed").onclick = () => { speed = SPD[(SPD.indexOf(speed) + 1) % SPD.length]; $("speed").textContent = speed.toFixed(1) + "×"; };
+  $("seek").oninput = (e) => { elapsed = Math.min(total() - 0.01, e.target.value / 1000 * total()); poke(); };
+
+  const ptr = new Map(); let lx = 0, ly = 0, lt = 0, moved = 0, pinchD = 0;
+  cv.addEventListener("pointerdown", (e) => { if (e.pointerType === "mouse" && e.button !== 0) return; try { cv.setPointerCapture(e.pointerId); } catch (_) { /* synthetic pointer */ } ptr.set(e.pointerId, [e.clientX, e.clientY]); lx = e.clientX; ly = e.clientY; lt = e.timeStamp; moved = 0; pinchD = 0; inertia.yaw = inertia.pitch = 0; });
+  cv.addEventListener("pointermove", (e) => {
+    if (!ptr.has(e.pointerId)) return; ptr.set(e.pointerId, [e.clientX, e.clientY]);
+    if (ptr.size === 2) { const [a, b] = [...ptr.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); setCam("manual"); if (pinchD) goal.dist = clamp(goal.dist * pinchD / Math.max(d, 1), 0.9, 6); pinchD = d; return; }
+    const dx = e.clientX - lx, dy = e.clientY - ly, k = 0.0085, el = Math.max(0.004, (e.timeStamp - lt) / 1000); lt = e.timeStamp; lx = e.clientX; ly = e.clientY; moved += Math.abs(dx) + Math.abs(dy);
+    if (!dragging) { if (moved < 4) return; setCam("manual"); dragging = true; cv.classList.add("drag"); }
+    goal.yaw -= dx * k; goal.pitch = clamp(goal.pitch + dy * k, -0.45, 1.4); inertia.yaw = lerp(inertia.yaw, clamp(-dx * k / el, -3.6, 3.6), 0.4); inertia.pitch = lerp(inertia.pitch, clamp(dy * k / el, -1.5, 1.5), 0.4); poke();
+  });
+  const up = (e) => { if (!ptr.delete(e.pointerId)) return; if (e.timeStamp - lt > 80) inertia.yaw = inertia.pitch = 0; const o = [...ptr.values()][0]; if (o) { lx = o[0]; ly = o[1]; } pinchD = 0; if (!ptr.size) { dragging = false; cv.classList.remove("drag"); } poke(); };
+  cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up); cv.addEventListener("dblclick", () => setCam("auto"));
+  cv.addEventListener("wheel", (e) => { e.preventDefault(); setCam("manual"); goal.dist = clamp(goal.dist * Math.exp(clamp(e.deltaY * (e.deltaMode ? 16 : 1), -120, 120) * 0.0014), 0.9, 6); poke(); }, { passive: false });
+  cv.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" || e.key === "0") { setCam("auto"); return; } if (e.key === " ") { e.preventDefault(); setPlay(!playing); return; }
+    const s = { ArrowLeft: ["yaw", -0.18], ArrowRight: ["yaw", 0.18], ArrowUp: ["pitch", 0.12], ArrowDown: ["pitch", -0.12], "+": ["dist", -0.3], "=": ["dist", -0.3], "-": ["dist", 0.3] }[e.key]; if (!s) return;
+    e.preventDefault(); setCam("manual"); goal[s[0]] += s[1]; goal.dist = clamp(goal.dist, 0.9, 6); poke();
+  });
+
+  /* ===== start ===== */
+  readTheme(); resize(); build(); setPlay(!matchMedia("(prefers-reduced-motion: reduce)").matches); time = elapsed; stepCamera(0, true); draw(0); ui();
+  if ("ResizeObserver" in window) new ResizeObserver(() => { resize(); cols(); poke(); draw(0); }).observe(cv);
+  if ("IntersectionObserver" in window) new IntersectionObserver((e) => { visible = e[e.length - 1].isIntersecting; prev = 0; }).observe(cv);
+  const retheme = () => { if (readTheme()) { poke(); draw(0); ui(); } }, mo = new MutationObserver(retheme);
+  mo.observe(document.documentElement, { attributes: true }); mo.observe(document.head, { childList: true }); matchMedia("(prefers-color-scheme: dark)").addEventListener("change", retheme);
+  const params = new URLSearchParams(location.search);
+  if (params.get("record") === "1") {
+    document.body.classList.add("record");
+    readTheme(); resize(); cols(); draw(0); ui();
+  }
+  const themeBtn = document.getElementById("themeBtn");
+  if (themeBtn) {
+    themeBtn.onclick = () => {
+      const isLight = document.documentElement.getAttribute("data-theme") === "light";
+      if (isLight) {
+        document.documentElement.removeAttribute("data-theme");
+        themeBtn.textContent = "☀ Light";
+      } else {
+        document.documentElement.setAttribute("data-theme", "light");
+        themeBtn.textContent = "🌙 Dark";
+      }
+      if (readTheme()) { poke(); draw(0); ui(); }
+    };
+  }
+  window.__p2mCaptureInit = () => {
+    setPlay(false);
+    quality = 0;
+    resize();
+    cols();
+    readTheme();
+    draw(0);
+    ui();
+  };
+  window.__p2mCaptureStep = (m, t, dt, snap) => {
+    if (mode !== m) {
+      mode = m; camMode = "auto"; tagPos.clear();
+      $("mClosed").setAttribute("aria-pressed", String(m === "closed"));
+      $("mOpen").setAttribute("aria-pressed", String(m === "open"));
+      build();
+    }
+    elapsed = clamp(t, 0, total() - 0.001);
+    time = t;
+    stepCamera(dt, !!snap);
+    draw(dt);
+    ui();
+  };
+  window.__p2mMeta = () => ({ closedTotal: startOf(CLOSED.length), openTotal: OPEN.reduce((a, s) => a + (s.dur || DUR), 0) });
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>

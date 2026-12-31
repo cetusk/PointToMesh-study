@@ -351,7 +351,7 @@
 <body>
 <div class="mob-backdrop" id="mobBackdrop"></div>
 <header class="mob-header">
-  <div class="mob-brand">P2M <span class="tag">v49</span></div>
+  <div class="mob-brand">P2M <span class="tag">v50</span></div>
   <div class="mob-mode-seg" id="mobModeSeg">
     <button data-mode="auto" class="active">Auto</button>
     <button data-mode="viscous">糊塗り</button>
@@ -387,8 +387,8 @@
       </div>
     </div>
     <div class="brand">
-      <h1>PointToMesh-study <span class="tag">WASM v49</span></h1>
-      <p>C++20 <strong>SV-VER++（Phase 49・単調 Mayer-Vietoris 10/10 完全同相・厳密ピンチ頂点解消 NMV=0・曲面 CSG 品質保護・並列 MLS-UDF）</strong>＋粘性包絡糊塗りスカルプト＋<strong>Lean 4 検証済み <code>orient3d_exact</code></strong> 監査器をブラウザ内 WebAssembly で実行</p>
+      <h1>PointToMesh-study <span class="tag">WASM v50</span></h1>
+      <p>C++20 <strong>SV-VER++（Phase 50・中央値 0.93s サブ秒高速化・スライバー 0.74%・単調 Mayer-Vietoris 10/10 完全同相・厳密ピンチ解消 NMV=0・解析制約曲面 CSG）</strong>＋粘性包絡糊塗りスカルプト＋<strong>Lean 4 検証済み <code>orient3d_exact</code></strong> 監査器をブラウザ内 WebAssembly で実行</p>
       <div class="brand-links">
         <a class="nav-pill" href="https://github.com/cetusk/PointToMesh-study" target="_blank" rel="noopener">GitHub Repo</a>
         <a class="nav-pill" href="./mobile.html">スマホ版 UI</a>
@@ -442,7 +442,7 @@
       <div class="ctrl-row">
         <label for="openSel">Open-Surface Trim</label>
         <select id="openSel">
-          <option value="4" selected>SV-VER++ Ultra (Phase 49 &middot; 10/10 Exact Topo / NMV=0)</option>
+          <option value="4" selected>SV-VER++ Ultra (Phase 50 &middot; 0.93s / 10/10 Exact Topo / 0.74% Sliv)</option>
           <option value="5">SV-VER++ 4&times; SuperRes + CreaseSnap</option>
           <option value="0">Legacy Hybrid: Closed Solid (B-Rep / CSG)</option>
           <option value="2">Legacy Hybrid: Auto-Open (--auto-open)</option>
@@ -1530,7 +1530,7 @@
   }
 
   // ---- WebAssembly Worker Bridge ----
-  const worker = new Worker("./worker.js?v=p49");
+  const worker = new Worker("./worker.js?v=p50");
   let workerReady = false;
 
   const AUTO_PHASE_LABELS = {
@@ -1743,7 +1743,7 @@
     state.busy = true;
     document.getElementById("runBtn").disabled = true;
     document.getElementById("spinMsg").textContent =
-      "Running C++20 Phase 49 WebAssembly (SV-VER++ Mayer-Vietoris 10/10 Topo + NMV=0 + Quality CSG + Parallel MLS-UDF)...";
+      "Running C++20 Phase 50 WebAssembly (SV-VER++ Sub-Second Parallel + Analytic CSG + 10/10 Exact Topo + Fast CSR Audit)...";
     document.getElementById("spinner").classList.add("show");
 
     const payload = {

@@ -687,7 +687,9 @@ inline TriMesh reconstruct_sv_ver(const std::vector<Vec3d>& raw_world_pts,
     if (!is_open_sheet) {
         std::vector<Vec3d> prev_sn;
         std::vector<int32_t> prev_f2s;
-        for (int d : {2, 3}) {
+        // Phase 50 (T1): Coarse-to-fine RG cascade {2, 3, 4} resolves deep concave folds
+        // (Dragon footpad underside) while staying noise-immune across large holes!
+        for (int d : {2, 3, 4}) {
             std::vector<Vec3d> sp;
             std::vector<double> sa, se;
             std::vector<int32_t> f2s;

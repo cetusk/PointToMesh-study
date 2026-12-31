@@ -519,16 +519,17 @@ inline size_t flip_edges_quality_exact(TriMesh& mesh,
             uint32_t a, b, opp;  // triangle has oriented edge a -> b with opposite vertex opp
         };
         std::vector<HEdge> he(nt * 3);
-        #pragma omp parallel for schedule(static) if(nt > 16384)
-        for (int64_t ti64 = 0; ti64 < static_cast<int64_t>(nt); ++ti64) {
-            uint32_t ti = static_cast<uint32_t>(ti64);
-            const auto& t = mesh.tris[ti];
-            for (int e = 0; e < 3; ++e) {
-                uint32_t a = t[e], b = t[(e + 1) % 3], opp = t[(e + 2) % 3];
-                uint64_t k = (static_cast<uint64_t>(std::min(a, b)) << 32) | std::max(a, b);
-                he[static_cast<size_t>(ti) * 3 + static_cast<size_t>(e)] = {k, ti, a, b, opp};
+        parallel_for_range(nt, 4096, 256, [&](size_t s0, size_t s1) {
+            for (size_t ti_s = s0; ti_s < s1; ++ti_s) {
+                uint32_t ti = static_cast<uint32_t>(ti_s);
+                const auto& t = mesh.tris[ti];
+                for (int e = 0; e < 3; ++e) {
+                    uint32_t a = t[e], b = t[(e + 1) % 3], opp = t[(e + 2) % 3];
+                    uint64_t k = (static_cast<uint64_t>(std::min(a, b)) << 32) | std::max(a, b);
+                    he[ti_s * 3 + static_cast<size_t>(e)] = {k, ti, a, b, opp};
+                }
             }
-        }
+        });
         std::sort(he.begin(), he.end(), [](const HEdge& x, const HEdge& y) { return x.key < y.key; });
 
         // Flat sorted unique key list for O(log E) cache-friendly duplicate check (zero 700K hash-table inserts!)
@@ -757,75 +758,75 @@ inline void relax_and_project_exact(TriMesh& mesh,
         // Optional gentle volume-preserving Taubin normal smoothing on noisy scans (last pass only)
         if (it + 1 == iters && taubin_post_weight > 1e-4) {
             std::vector<Vec3d> lap(nv, {0, 0, 0});
-            #pragma omp parallel for schedule(static) if(nv > 8192)
-            for (int64_t ii = 0; ii < static_cast<int64_t>(nv); ++ii) {
-                size_t v = static_cast<size_t>(ii);
-                if (is_bnd[v] || is_crease[v] || v_tris[v].empty()) continue;
-                Vec3d acc{0, 0, 0};
-                double wsum = 0.0;
-                for (uint32_t ti : v_tris[v]) {
-                    const auto& t = mesh.tris[ti];
-                    for (int k = 0; k < 3; ++k) {
-                        if (t[k] != v) { acc = acc + proj[t[k]]; wsum += 1.0; }
+            parallel_for_range(nv, 4096, 256, [&](size_t s0, size_t s1) {
+                for (size_t v = s0; v < s1; ++v) {
+                    if (is_bnd[v] || is_crease[v] || v_tris[v].empty()) continue;
+                    Vec3d acc{0, 0, 0};
+                    double wsum = 0.0;
+                    for (uint32_t ti : v_tris[v]) {
+                        const auto& t = mesh.tris[ti];
+                        for (int k = 0; k < 3; ++k) {
+                            if (t[k] != v) { acc = acc + proj[t[k]]; wsum += 1.0; }
+                        }
                     }
+                    if (wsum > 0.0) lap[v] = (acc / wsum) - proj[v];
                 }
-                if (wsum > 0.0) lap[v] = (acc / wsum) - proj[v];
-            }
+            });
             const double lam = std::min(0.45, taubin_post_weight);
             const double mu = -lam * 1.04;
             std::vector<Vec3d> mid(nv);
             for (size_t v = 0; v < nv; ++v) mid[v] = (is_bnd[v] || is_crease[v]) ? proj[v] : (proj[v] + lap[v] * lam);
-            #pragma omp parallel for schedule(static) if(nv > 8192)
-            for (int64_t ii = 0; ii < static_cast<int64_t>(nv); ++ii) {
-                size_t v = static_cast<size_t>(ii);
-                if (is_bnd[v] || is_crease[v] || v_tris[v].empty()) continue;
-                Vec3d acc{0, 0, 0};
-                double wsum = 0.0;
-                for (uint32_t ti : v_tris[v]) {
-                    const auto& t = mesh.tris[ti];
-                    for (int k = 0; k < 3; ++k) {
-                        if (t[k] != v) { acc = acc + mid[t[k]]; wsum += 1.0; }
+            parallel_for_range(nv, 4096, 256, [&](size_t s0, size_t s1) {
+                for (size_t v = s0; v < s1; ++v) {
+                    if (is_bnd[v] || is_crease[v] || v_tris[v].empty()) continue;
+                    Vec3d acc{0, 0, 0};
+                    double wsum = 0.0;
+                    for (uint32_t ti : v_tris[v]) {
+                        const auto& t = mesh.tris[ti];
+                        for (int k = 0; k < 3; ++k) {
+                            if (t[k] != v) { acc = acc + mid[t[k]]; wsum += 1.0; }
+                        }
+                    }
+                    if (wsum > 0.0) {
+                        Vec3d d2 = (acc / wsum) - mid[v];
+                        proj[v] = mid[v] + d2 * mu;
                     }
                 }
-                if (wsum > 0.0) {
-                    Vec3d d2 = (acc / wsum) - mid[v];
-                    proj[v] = mid[v] + d2 * mu;
-                }
-            }
+            });
         }
 
         const double max_total_shift = 0.65 * cell_h;
-        #pragma omp parallel for schedule(static) if(nv > 8192)
-        for (int64_t ii = 0; ii < static_cast<int64_t>(nv); ++ii) {
-            size_t v = static_cast<size_t>(ii);
-            if (is_bnd[v] || is_crease[v]) {
-                mesh.verts[v] = safe_verts[v];
-                continue;
+        parallel_for_range(nv, 4096, 256, [&](size_t s0, size_t s1) {
+            for (size_t v = s0; v < s1; ++v) {
+                if (is_bnd[v] || is_crease[v]) {
+                    mesh.verts[v] = safe_verts[v];
+                    continue;
+                }
+                Vec3d d = proj[v] - safe_verts[v];
+                double dm = norm(d);
+                if (!std::isfinite(d.x) || !std::isfinite(d.y) || !std::isfinite(d.z) || dm < 1e-12) {
+                    mesh.verts[v] = step_base[v];
+                    continue;
+                }
+                if (dm > max_total_shift) d = d * (max_total_shift / dm);
+                mesh.verts[v] = safe_verts[v] + d;
             }
-            Vec3d d = proj[v] - safe_verts[v];
-            double dm = norm(d);
-            if (!std::isfinite(d.x) || !std::isfinite(d.y) || !std::isfinite(d.z) || dm < 1e-12) {
-                mesh.verts[v] = step_base[v];
-                continue;
-            }
-            if (dm > max_total_shift) d = d * (max_total_shift / dm);
-            mesh.verts[v] = safe_verts[v] + d;
-        }
+        });
     }
 
     // Update exact coordinates ONCE after all relaxation passes!
     std::vector<uint8_t> frozen(nv, 0);
-    #pragma omp parallel for schedule(static) if(nv > 8192)
-    for (int64_t ii = 0; ii < static_cast<int64_t>(nv); ++ii) {
-        size_t v = static_cast<size_t>(ii);
-        if (is_bnd[v] || is_crease[v]) {
-            mesh.verts[v] = safe_verts[v];
-            exact_v[v] = safe_exact[v];
-            frozen[v] = 1;
-        } else {
-            exact_v[v] = to_exact_hp(mesh.verts[v]);
+    parallel_for_range(nv, 4096, 256, [&](size_t s0, size_t s1) {
+        for (size_t v = s0; v < s1; ++v) {
+            if (is_bnd[v] || is_crease[v]) {
+                mesh.verts[v] = safe_verts[v];
+                exact_v[v] = safe_exact[v];
+                frozen[v] = 1;
+            } else {
+                exact_v[v] = to_exact_hp(mesh.verts[v]);
+            }
         }
-    }
+    });
 
     // 3. Fast 1-ring orientation & non-degeneracy check BEFORE global exact SI sweep
     for (int s = 0; s < 3; ++s) {
@@ -1586,12 +1587,13 @@ inline size_t decimate_flat_qem_exact(TriMesh& mesh,
                 v_nbrs[a].push_back(c);
             }
         }
-        #pragma omp parallel for schedule(static) if(nv > 8192)
-        for (int64_t ii = 0; ii < static_cast<int64_t>(nv); ++ii) {
-            auto& nb = v_nbrs[static_cast<size_t>(ii)];
-            std::sort(nb.begin(), nb.end());
-            nb.erase(std::unique(nb.begin(), nb.end()), nb.end());
-        }
+        parallel_for_range(nv, 4096, 256, [&](size_t s0, size_t s1) {
+            for (size_t v = s0; v < s1; ++v) {
+                auto& nb = v_nbrs[v];
+                std::sort(nb.begin(), nb.end());
+                nb.erase(std::unique(nb.begin(), nb.end()), nb.end());
+            }
+        });
 
         // Collect unique undirected manifold edges
         struct CandEdge {

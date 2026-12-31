@@ -999,12 +999,11 @@ inline void snap_unpatched_normals(const MortonTreecode& tree,
     std::vector<Vec3d> out = normals;
     const bool use_pre = (pre_knn_idx && pre_k >= 6 &&
                           static_cast<int64_t>(pre_knn_idx->size()) >= static_cast<int64_t>(N) * pre_k);
-    #pragma omp parallel if(N > 8192)
-    {
+    parallel_for_range(static_cast<size_t>(N), 1024, 128, [&](size_t s0, size_t s1) {
         std::vector<std::pair<double, int32_t>> nbrs;
         nbrs.reserve(static_cast<size_t>(std::max(k_nbr, pre_k)));
-        #pragma omp for schedule(dynamic, 256)
-        for (int32_t i = 0; i < N; ++i) {
+        for (size_t ii = s0; ii < s1; ++ii) {
+            int32_t i = static_cast<int32_t>(ii);
             int32_t pid = decomp.patch_id[i];
             if (pid >= 0 && static_cast<int>(decomp.patches[pid].size()) >= min_patch_size) continue;
             if (use_pre) {
@@ -1045,7 +1044,7 @@ inline void snap_unpatched_normals(const MortonTreecode& tree,
             Vec3d res = normalize(acc);
             if (norm(res) > 0.5) out[i] = res;
         }
-    }
+    });
     normals.swap(out);
 }
 
@@ -1128,13 +1127,12 @@ inline void refine_normals_quadric_jet(const MortonTreecode& tree,
     const bool use_pre = (pre_knn_idx && pre_k >= 12 &&
                           static_cast<int64_t>(pre_knn_idx->size()) >= static_cast<int64_t>(N) * pre_k);
 
-    #pragma omp parallel
-    {
+    parallel_for_range(static_cast<size_t>(N), 512, 64, [&](size_t s0, size_t s1) {
         std::vector<std::pair<double, int32_t>> nbrs;
         nbrs.reserve(static_cast<size_t>(std::max(k_nbr, pre_k)));
 
-        #pragma omp for schedule(dynamic, 256)
-        for (int32_t i = 0; i < N; ++i) {
+        for (size_t ii = s0; ii < s1; ++ii) {
+            int32_t i = static_cast<int32_t>(ii);
             const Vec3d& pi = tree.points[i];
             const Vec3d& n0 = normals[i];
             nbrs.clear();
@@ -1211,7 +1209,7 @@ inline void refine_normals_quadric_jet(const MortonTreecode& tree,
                 if (dot(nj, n0) > 0.92) out[i] = nj;
             }
         }
-    }
+    });
     normals.swap(out);
 }
 
@@ -1524,12 +1522,11 @@ inline void rg_bilateral_filter_normals_cpu(const MortonTreecode& tree,
     std::vector<int32_t> knn_id(static_cast<size_t>(N) * K, -1);
     std::vector<double> knn_d2(static_cast<size_t>(N) * K, 0.0);
     std::vector<double> max_d2_arr(static_cast<size_t>(N), 1e-12);
-    #pragma omp parallel if(N > 4096)
-    {
+    parallel_for_range(static_cast<size_t>(N), 512, 64, [&](size_t s0, size_t s1) {
         std::vector<std::pair<double, int32_t>> nbrs;
         nbrs.reserve(static_cast<size_t>(K));
-        #pragma omp for schedule(dynamic, 256)
-        for (int32_t i = 0; i < N; ++i) {
+        for (size_t ii = s0; ii < s1; ++ii) {
+            int32_t i = static_cast<int32_t>(ii);
             tree.knn_query(tree.points[i], K, nbrs);
             int32_t* id_row = knn_id.data() + static_cast<size_t>(i) * K;
             double* d2_row = knn_d2.data() + static_cast<size_t>(i) * K;
@@ -1540,58 +1537,62 @@ inline void rg_bilateral_filter_normals_cpu(const MortonTreecode& tree,
             }
             if (cnt > 0) max_d2_arr[i] = std::max(nbrs[cnt - 1].first, 1e-12);
         }
-    }
+    });
 
     // Step 0: Same-sheet coarse guidance normal g0 (dot > 0.25 isolates thin ears!)
     std::vector<Vec3d> g_cur(N), g_next(N);
-    #pragma omp parallel for schedule(static) if(N > 4096)
-    for (int32_t i = 0; i < N; ++i) {
-        const Vec3d& ni = src_nrm[i];
-        const int32_t* id_row = knn_id.data() + static_cast<size_t>(i) * K;
-        const double* d2_row = knn_d2.data() + static_cast<size_t>(i) * K;
-        const double inv_2s2 = 0.5 / std::max(max_d2_arr[i] * 0.35, 1e-12);
-        Vec3d acc{0, 0, 0};
-        for (int m = 0; m < K; ++m) {
-            int32_t j = id_row[m];
-            if (j < 0 || j >= N) break;
-            double nd = dot(ni, src_nrm[j]);
-            if (nd < 0.25) continue;
-            double w = std::exp(-d2_row[m] * inv_2s2) * nd;
-            acc = acc + src_nrm[j] * w;
+    parallel_for_range(static_cast<size_t>(N), 1024, 128, [&](size_t s0, size_t s1) {
+        for (size_t ii = s0; ii < s1; ++ii) {
+            int32_t i = static_cast<int32_t>(ii);
+            const Vec3d& ni = src_nrm[i];
+            const int32_t* id_row = knn_id.data() + static_cast<size_t>(i) * K;
+            const double* d2_row = knn_d2.data() + static_cast<size_t>(i) * K;
+            const double inv_2s2 = 0.5 / std::max(max_d2_arr[i] * 0.35, 1e-12);
+            Vec3d acc{0, 0, 0};
+            for (int m = 0; m < K; ++m) {
+                int32_t j = id_row[m];
+                if (j < 0 || j >= N) break;
+                double nd = dot(ni, src_nrm[j]);
+                if (nd < 0.25) continue;
+                double w = std::exp(-d2_row[m] * inv_2s2) * nd;
+                acc = acc + src_nrm[j] * w;
+            }
+            double mag = norm(acc);
+            g_cur[i] = (mag > 1e-12) ? (acc / mag) : ni;
         }
-        double mag = norm(acc);
-        g_cur[i] = (mag > 1e-12) ? (acc / mag) : ni;
-    }
+    });
 
     // Steps 1..iters: Joint Bilateral Normal Re-Sharpening of src_nrm guided by g_cur
     const double c_theta = std::max(1.0 - std::cos(sigma_deg * 3.14159265358979323846 / 180.0), 1e-4);
     const double inv_ct = 1.0 / c_theta;
     for (int it = 0; it < iters; ++it) {
-        #pragma omp parallel for schedule(static) if(N > 4096)
-        for (int32_t i = 0; i < N; ++i) {
-            const Vec3d& pi = tree.points[i];
-            const Vec3d& gi = g_cur[i];
-            const int32_t* id_row = knn_id.data() + static_cast<size_t>(i) * K;
-            const double* d2_row = knn_d2.data() + static_cast<size_t>(i) * K;
-            const double md2 = max_d2_arr[i];
-            const double inv_2s2 = 0.5 / std::max(md2 * 0.38, 1e-12);
-            const double inv_2h2 = 0.5 / std::max(md2 * 0.14, 1e-12);
-            Vec3d acc{0, 0, 0};
-            for (int m = 0; m < K; ++m) {
-                int32_t j = id_row[m];
-                if (j < 0 || j >= N) break;
-                const Vec3d& nj_src = src_nrm[j];
-                if (dot(gi, nj_src) < 0.15) continue;
-                double gd = dot(gi, g_cur[j]);
-                if (gd < 0.20) continue;
-                Vec3d dp = tree.points[j] - pi;
-                double h = dot(dp, gi);
-                double w = std::exp(-d2_row[m] * inv_2s2 - h * h * inv_2h2 - (1.0 - gd) * inv_ct);
-                acc = acc + nj_src * w;
+        parallel_for_range(static_cast<size_t>(N), 1024, 128, [&](size_t s0, size_t s1) {
+            for (size_t ii = s0; ii < s1; ++ii) {
+                int32_t i = static_cast<int32_t>(ii);
+                const Vec3d& pi = tree.points[i];
+                const Vec3d& gi = g_cur[i];
+                const int32_t* id_row = knn_id.data() + static_cast<size_t>(i) * K;
+                const double* d2_row = knn_d2.data() + static_cast<size_t>(i) * K;
+                const double md2 = max_d2_arr[i];
+                const double inv_2s2 = 0.5 / std::max(md2 * 0.38, 1e-12);
+                const double inv_2h2 = 0.5 / std::max(md2 * 0.14, 1e-12);
+                Vec3d acc{0, 0, 0};
+                for (int m = 0; m < K; ++m) {
+                    int32_t j = id_row[m];
+                    if (j < 0 || j >= N) break;
+                    const Vec3d& nj_src = src_nrm[j];
+                    if (dot(gi, nj_src) < 0.15) continue;
+                    double gd = dot(gi, g_cur[j]);
+                    if (gd < 0.20) continue;
+                    Vec3d dp = tree.points[j] - pi;
+                    double h = dot(dp, gi);
+                    double w = std::exp(-d2_row[m] * inv_2s2 - h * h * inv_2h2 - (1.0 - gd) * inv_ct);
+                    acc = acc + nj_src * w;
+                }
+                double mag = norm(acc);
+                g_next[i] = (mag > 1e-12) ? (acc / mag) : gi;
             }
-            double mag = norm(acc);
-            g_next[i] = (mag > 1e-12) ? (acc / mag) : gi;
-        }
+        });
         g_cur.swap(g_next);
     }
     out_nrm = std::move(g_cur);
@@ -1611,12 +1612,11 @@ inline void denoise_chord_hqef_step_cpu(const MortonTreecode& tree,
     const bool has_anchor = (static_cast<int32_t>(anchor_pts.size()) == N);
     const double inv_cpos = 1.0 / std::max(1.0 - std::cos(cpos_deg * 3.14159265358979323846 / 180.0), 1e-4);
 
-    #pragma omp parallel if(N > 4096)
-    {
+    parallel_for_range(static_cast<size_t>(N), 512, 64, [&](size_t s0, size_t s1) {
         std::vector<std::pair<double, int32_t>> nbrs;
         nbrs.reserve(static_cast<size_t>(K));
-        #pragma omp for schedule(dynamic, 256)
-        for (int32_t i = 0; i < N; ++i) {
+        for (size_t ii = s0; ii < s1; ++ii) {
+            int32_t i = static_cast<int32_t>(ii);
             const Vec3d pi = tree.points[i];
             const Vec3d p0 = has_anchor ? anchor_pts[i] : pi;
             const Vec3d ni = in_nrm[i];
@@ -1715,7 +1715,7 @@ inline void denoise_chord_hqef_step_cpu(const MortonTreecode& tree,
             if (xm > max_step) x = x * (max_step / xm);
             out_pts[i] = pi + x;
         }
-    }
+    });
 }
 
 inline void refresh_pca_normals_aligned_cpu(const MortonTreecode& tree,
@@ -1727,12 +1727,11 @@ inline void refresh_pca_normals_aligned_cpu(const MortonTreecode& tree,
     const int K = std::clamp(k_nbr, 8, 48);
     const double bp = std::clamp(blend_pca, 0.0, 1.0);
     std::vector<Vec3d> out_n = normals;
-    #pragma omp parallel if(N > 4096)
-    {
+    parallel_for_range(static_cast<size_t>(N), 512, 64, [&](size_t s0, size_t s1) {
         std::vector<std::pair<double, int32_t>> nbrs;
         nbrs.reserve(static_cast<size_t>(K));
-        #pragma omp for schedule(dynamic, 256)
-        for (int32_t i = 0; i < N; ++i) {
+        for (size_t ii = s0; ii < s1; ++ii) {
+            int32_t i = static_cast<int32_t>(ii);
             const Vec3d& pi = tree.points[i];
             const Vec3d& ref_n = normals[i];
             tree.knn_query(pi, K, nbrs);
@@ -1763,7 +1762,7 @@ inline void refresh_pca_normals_aligned_cpu(const MortonTreecode& tree,
                 if (norm(bl) > 0.5) out_n[i] = bl;
             }
         }
-    }
+    });
     normals.swap(out_n);
 }
 
@@ -1948,12 +1947,11 @@ inline void compute_signed_mean_curvature(const MortonTreecode& tree,
     constexpr double INV_PI = 0.3183098861837907;
     const bool use_pre = (pre_knn_idx && pre_k >= 6 &&
                           static_cast<int64_t>(pre_knn_idx->size()) >= static_cast<int64_t>(N) * pre_k);
-    #pragma omp parallel if(N > 8192)
-    {
+    parallel_for_range(static_cast<size_t>(N), 1024, 128, [&](size_t s0, size_t s1) {
         std::vector<std::pair<double, int32_t>> tmp_knn;
         tmp_knn.reserve(16);
-        #pragma omp for schedule(static)
-        for (int32_t i = 0; i < N; ++i) {
+        for (size_t ii = s0; ii < s1; ++ii) {
+            int32_t i = static_cast<int32_t>(ii);
             const Vec3d& pi = tree.points[i];
             const Vec3d& ni = normals[i];
             double R_i = std::max(disk_alpha * std::sqrt(tree.areas[i] * INV_PI), 1e-4);
@@ -1986,7 +1984,7 @@ inline void compute_signed_mean_curvature(const MortonTreecode& tree,
                 out_H[i] = std::clamp(H, -max_H, max_H);
             }
         }
-    }
+    });
 }
 
 // ============================================================================
@@ -2045,13 +2043,10 @@ inline std::vector<DominantPlane> detect_dominant_planes_peeling(
     for (const auto& p : tree.points) gcen = gcen + p;
     gcen = gcen / static_cast<double>(N);
 
-    #pragma omp parallel if(RN > 2048)
-    {
+    parallel_for_range(RN, 512, 64, [&](size_t s0, size_t s1) {
         std::vector<std::pair<double, int32_t>> nbrs;
         nbrs.reserve(8);
-        #pragma omp for schedule(dynamic, 128)
-        for (int64_t ii = 0; ii < static_cast<int64_t>(RN); ++ii) {
-            size_t i = static_cast<size_t>(ii);
+        for (size_t i = s0; i < s1; ++i) {
             rtree.knn_query(rtree.points[i], 8, nbrs);
             if (nbrs.size() < 3) continue;
             Vec3d mean{0, 0, 0};
@@ -2071,7 +2066,7 @@ inline std::vector<DominantPlane> detect_dominant_planes_peeling(
             if (dot(pn, rtree.points[i] - gcen) < 0.0) pn = -pn;
             rnrm[i] = pn;
         }
-    }
+    });
 
     auto res_planes = detect_dominant_planes_detailed(rtree, rnrm, cell_h, nullptr, 0.08, 0.16);
     for (auto& rp : res_planes) {

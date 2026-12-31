@@ -1,8 +1,8 @@
-// PointToMesh-study Phase 48 WebAssembly Worker (WASM v48)
+// PointToMesh-study Phase 49 WebAssembly Worker (WASM v49)
 // Runs 100% locally off main thread (zero COOP/COEP required).
-// Includes Phase 48 SV-VER++ (Subcomplex-Closure NMV=0 Pinch Resolve, Freudenthal 14-Conn Link Peel, Aniso MLS-UDF, Exact CAD, Lean 4 Kernel) +
+// Includes Phase 49 SV-VER++ (Mayer-Vietoris 10/10 Exact Topo, NMV=0 Pinch Resolve, Quality Curved CSG, Parallel MLS-UDF, Lean 4 Kernel) +
 // Interactive Viscous Envelope & Macro Paste-Sculpting Studio (Coat / Add / Smooth / Thin / Peel).
-const WASM_VER = 'p48';
+const WASM_VER = 'p49';
 importScripts('./wasm/p2m_wasm.js?v=' + WASM_VER);
 
 let wasmReady = null;

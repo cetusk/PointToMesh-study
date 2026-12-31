@@ -10,10 +10,10 @@
 
 ## SV-VER++ 3D パイプライン解説（インタラクティブ 3D ＋ 解説動画）
 
-[![SV-VER++ 3D パイプライン（クリックでブラウザ上インタラクティブ 3D 起動）](docs/svver_3d_preview.gif)](https://cetusk.github.io/PointToMesh-study/svver_3d.html)
+[![SV-VER++ 3D パイプライン（クリックでブラウザ上インタラクティブ 3D 起動）](docs/svver_3d_preview_1x.gif)](https://cetusk.github.io/PointToMesh-study/svver_3d.html)
 
 - **ブラウザで自由に回転・操作（インタラクティブ 3D・7 段階＋開放曲面 3 段階）**: [https://cetusk.github.io/PointToMesh-study/svver_3d.html](https://cetusk.github.io/PointToMesh-study/svver_3d.html)
-- **フル HD 解説動画 MP4（63 秒・閉曲面 7 段階 45 秒＋開放曲面 / LiDAR 3 段階 18 秒）**: [docs/svver_3d_pipeline.mp4](docs/svver_3d_pipeline.mp4)（1280×720 / 24 fps / 9.37 MB） / ブラウザ版直リンク: [media/svver_3d_pipeline.mp4](https://cetusk.github.io/PointToMesh-study/media/svver_3d_pipeline.mp4)
+- **フル HD 解説動画 MP4（63 秒・閉曲面 7 段階 45 秒＋開放曲面 / LiDAR 3 段階 18 秒）**: [docs/svver_3d_pipeline.mp4](docs/svver_3d_pipeline.mp4)（1280×720 / 24 fps / 12.02 MB） / ブラウザ版直リンク: [media/svver_3d_pipeline.mp4](https://cetusk.github.io/PointToMesh-study/media/svver_3d_pipeline.mp4)
 - **収録ステップ**: **01 無向点群（面ゼロ）& 法線配向**（Morton 木・PCA・`Patch-DWG`）→ **02 内外判定と面の誕生**（`OD-GWN` 巻き数断面 $W(x)=0.5$ から初期サーフェス生成＋空間変動粘度 $\nu(x)$）→ **03 異方性粘性ペースト PDE**（重調和 $C^1$ 穴埋め・外側バリア・90° エッジ保護 $V(x)$）→ **04 適応 2× スパースブリック細分化**（表面近傍 ~5% のみ）→ **05 Kuhn-6 厳密メッシュ化 & 単調 Mayer–Vietoris ピンホール閉鎖**（実計算 $\chi = -2 \to 0 \to +2$）→ **06 厳密 $F=0$ 緩和・スライバー解消・法線研磨**（`FairOD`＋並列バイラテラル研磨）→ **07 完了（13/13 厳密 2-多様体・10/10 完全同相・Lean 4 形式検証）**。
 
 <details>

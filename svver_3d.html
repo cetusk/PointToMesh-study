@@ -4,6 +4,8 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>SV-VER++ (Phase 49) 3D パイプライン</title>
+<link rel="stylesheet" href="./vendor/katex/katex.min.css" />
+<script src="./vendor/katex/katex.min.js"></script>
 <style>
   :root {
     --background: #0b0e14; --foreground: #e6edf7; --muted-foreground: #8b9bb4; --card: #121722;
@@ -58,8 +60,13 @@
   .tag { font: 800 10px/1.35 var(--font-mono, ui-monospace, monospace); color: var(--primary); }
   h2 { font-size: 15.5px; font-weight: 800; line-height: 1.35; margin: 4px 0 7px; word-break: auto-phrase; }
   .side p { font-size: 12.5px; line-height: 1.56; color: var(--muted-foreground); margin: 0 0 10px; }
-  .fx { background: var(--secondary); border-radius: 7px; padding: 8px 10px; font: 11px/1.5 var(--font-mono, ui-monospace, monospace); overflow-wrap: anywhere; }
-  .fx small { display: block; font: 10.5px/1.45 var(--font-sans, system-ui, sans-serif); color: var(--muted-foreground); margin-top: 3px; }
+  .fx { background: var(--secondary); border-radius: 7px; padding: 8px 10px; font: 11.5px/1.45 "KaTeX_Main", "Times New Roman", serif; overflow-wrap: anywhere; }
+  .fx .fx-tex { display: block; overflow-x: auto; overflow-y: hidden; padding: 1px 0; }
+  .fx .fx-tex .katex { font-size: 1.00em; color: var(--foreground); }
+  .fx .fx-tex.compact .katex { font-size: 0.88em; }
+  .fx .fx-tex .katex-display { margin: 0; text-align: left; }
+  .fx small { display: block; font: 10.5px/1.5 var(--font-sans, system-ui, sans-serif); color: var(--muted-foreground); margin-top: 5px; }
+  .fx small .katex { font-size: 1.00em; color: var(--foreground); }
   .meters { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 12px; }
   .meters div { border-top: 1px solid var(--border); padding-top: 4px; min-width: 0; }
   .meters span { display: block; font-size: 10px; color: var(--muted-foreground); white-space: nowrap; }
@@ -187,7 +194,7 @@
         <div class="tag" id="tag"></div>
         <h2 id="title"></h2>
         <p id="desc"></p>
-        <div class="fx"><span id="fx"></span><small id="fxs"></small></div>
+        <div class="fx"><span id="fx" class="fx-tex"></span><small id="fxs"></small></div>
       </div>
       <div>
         <div class="meters" id="meters"></div>
@@ -472,43 +479,43 @@
   const CLOSED = [
     { short: "点群 & 法線配向", tag: "STAGE 01 · MORTON TREE + PCA + PATCH-DWG", title: "出発点は「点」だけ：法線の向きを揃える",
       desc: "入力は座標だけの 3D 点群で、面はまだ 1 枚もありません。Morton 木で近傍を探し、PCA で各点の接平面を推定。表裏がバラバラな法線（赤）を Patch-DWG の同期波が外向き（緑）へ揃えます。",
-      fx: "nᵢ = argmin nᵀCᵢn  →  sᵢ ∈ {±1} : Patch-DWG", fxs: "PCA だけでは法線の ± が決まらないため、パッチ間で符号を同期する",
+      fx: String.raw`\mathbf{n}_i = \arg\min_{\|\mathbf{n}\|=1}\mathbf{n}^{\!\top}\! C_i\mathbf{n} \;\to\; s_i \in \{\pm 1\}`, fxCompact: true, fxs: String.raw`PCA だけでは法線の $\pm$ が決まらないため、Patch-DWG でパッチ間の符号 $s_i$ を同期する`,
       legend: [["danger", "内向き・反転した法線"], ["success", "外向きに揃った法線"], ["info", "配向済みの点"]],
       meters: (p) => [["面数", "0 (点群のみ)", "warn"], ["法線配向一致", `${(100 * aligned(p)).toFixed(1)}%`, aligned(p) > 0.95 ? "good" : aligned(p) > 0.75 ? "warn" : "bad"], ["Morton Tree", `${CLOUD.length}点/${MORTON.length}葉`, "info"], ["Patch-DWG 配向", `${MORTON.filter((c) => wave1(p) - c.ord > 0.07).length}/${MORTON.length}`, "info"]],
       inv: (p) => [["Morton Tree", p > 0.2], ["PCA 接平面", p > 0.22], ["DWG配向", p > 0.8], ["面の生成", 0]] },
     { short: "内外→面の誕生", dur: 9, tag: "STAGE 02 · OD-GWN FIELD → FIRST SURFACE", title: "内外判定から「面」が誕生する",
       desc: "向きの揃った点から、空間の各位置で巻き数 W(x) を計算。内側は W≈1、外側は W≈0 に分かれ、その境界 W=0.5 が最初の面になります。穴は沈み、ノイズ部は凸凹のままなので、直すべき場所に粘度 ν(x) を割り当てます。",
-      fx: "W(x) = (1/4π) Σ aⱼ (pⱼ−x)·nⱼ / ‖pⱼ−x‖³  ⇒  F₀ = 0.5 − W(x)", fxs: "W≈1(内側) と W≈0(外側) の境界 W=0.5 (F=0) が初期曲面",
+      fx: String.raw`W(\mathbf{x}) = \frac{1}{4\pi}\sum_j \frac{a_j(\mathbf{p}_j - \mathbf{x})\cdot\mathbf{n}_j}{\|\mathbf{p}_j - \mathbf{x}\|^3},\; F_0 = \tfrac{1}{2} - W`, fxCompact: true, fxs: String.raw`$W\approx 1$（内側）と $W\approx 0$（外側）の境界 $W=0.5$（$F_0=0$）から初期曲面が誕生`,
       legend: [["info", "内側 W≈1 (F<0)"], ["muted", "外側 W≈0 (F>0)"], ["warning", "粘度 ν: ノイズ≈0.45"], ["danger", "粘度 ν: 欠損穴≈1.0"]],
       meters: (p) => { const b = clamp((p - B0) / (B1 - B0), 0, 1); return [["内側/外側境界", "W(x) = 0.5", "info"], ["初期面生成", b >= 1 ? "誕生完了 (粗)" : b > 0 ? `${Math.round(b * 100)}%` : "0% (面なし)", b >= 1 ? "good" : "warn"], ["検出課題", p > 0.74 ? "穴1+ノイズ帯" : "—", "bad"], ["粘度場 ν(x)", p > 0.86 ? "自動割当" : p > V0 ? "割当中..." : "待機", p > 0.86 ? "good" : "warn"]]; },
       inv: (p) => [["内外判定", p > 0.38], ["初期面 F₀=0", p > B1], ["ν(x) 割当", p > 0.86], ["SI=0保証", 0]] },
     { short: "異方性粘性PDE", tag: "STAGE 03 · BIHARMONIC + ANISOTROPIC V(x)", title: "糊塗り PDE：C¹ 穴埋め & 90°エッジ保護",
       desc: "生まれたての粗い面を、ν(x) が高い所だけ直します。欠損穴では重調和項 Δ²F=0 が接線連続（C¹）のドームを張り、外側バリアが内側への垂れ込みを阻止。90°角は障壁 V(x) が拡散を遮断し、鋭く保ちます。",
-      fx: "min (1-ν)(F-F₀)² + ν(λ₁‖∇F‖²_V + λ₂(ΔF)²) + μ[F-F_env]₊²", fxs: "V(x) ∝ max(0, gᵢ·gⱼ)⁶ により、90°エッジ越えの丸まりを防止",
+      fx: String.raw`\begin{aligned}&\min_F\;(1-\nu)(F-F_0)^2 + \mu[F-F_{\mathrm{env}}]_+^2\\&\quad + \nu\bigl(\lambda_1\|\nabla F\|_V^2 + \lambda_2(\Delta F)^2\bigr)\end{aligned}`, fxCompact: true, fxs: String.raw`$V(\mathbf{x}) \propto \max(0,\,\mathbf{g}_i\cdot\mathbf{g}_j)^6$ により $90^\circ$ エッジ越えの丸まりを防止`,
       legend: [["success", "収束 F=0 曲面"], ["danger", "外側バリア反発力"], ["c2", "異方性障壁 V(x) (90°保護)"]],
       meters: (p) => [["穴ドーム連続性", p > 0.42 ? "C¹ 接線連続" : "緩和中...", "good"], ["90°角保持", "89.9° (丸まり0)", "good"], ["ノイズ振幅", `-${Math.round(78 * ease(p / 0.8))}% 除去`, "info"], ["バリア貫通", "0.00 mm", "good"]],
       inv: (p) => [["C¹ 穴橋渡し", p > 0.42], ["90°角保護", 1], ["SI=0保証", 0], ["10/10同相", 0]] },
     { short: "適応2×ブリック", tag: "STAGE 04 · SPARSE 2× NARROW-BAND BRICKS", title: "表面近傍 ~5% だけを 2 倍解像度へ細分化",
       desc: "空間全体を高解像度化せず、F=0 を跨ぐ 4×4×4 ブリックだけを起動（メモリ約 95% 節約）。クリーン部は 2 倍解像度の厳密 OD-GWN を再評価し、穴・ノイズ部は Catmull-Rom 補間で滑らかさを維持します。",
-      fx: "N_eff = 2·N_base (96〜128) · Active Bricks ≈ 5.1%", fxs: "ν≤0.35 → 精密 OD-GWN 再評価 / ν>0.35 → Catmull-Rom 3次補間",
+      fx: String.raw`N_{\mathrm{eff}} = 2 N_{\mathrm{base}} \in [96,128],\; \mathrm{Active} \approx 5.1\%`, fxCompact: true, fxs: String.raw`$\nu\le 0.35 \to$ 精密 OD-GWN 再評価 ／ $\nu>0.35 \to$ Catmull-Rom 3次補間`,
       legend: [["success", "精密OD-GWNブリック (ν≤0.35)"], ["warning", "滑らか補間ブリック (ν>0.35)"], ["muted", "非活性空間 (スキップ)"]],
       meters: (p) => [["有効解像度", p > 0.4 ? "N_eff = 128" : "N_base = 64", "good"], ["起動ブリック率", "5.1% のみ", "info"], ["メモリ削減", "約 19× 節約", "good"], ["境界閉包", "フロンティア整合", "good"]],
       inv: (p) => [["Sparse 2×", p > 0.3], ["OD-GWN精密", p > 0.6], ["SI=0保証", 0], ["10/10同相", 0]] },
     { short: "Kuhn6 & MV閉鎖", tag: "STAGE 05 · KUHN-6 + MONOTONE MAYER-VIETORIS", title: "Kuhn-6 厳密メッシュ化 & 単調 MV 閉鎖",
       desc: "細分化した連続場を、各セル 6 四面体の Kuhn-6 で厳密な三角形メッシュへ変換（SI=0・NME=0 を構造的に保証）。残った微小貫通孔は逐次単調 Mayer–Vietoris 判定が 1 本ずつ閉鎖し、別部位は癒着させません。",
-      fx: "comp_fg(Lk(v)∩X)=1 ∧ χ(Lk(v)∩X)≤0 ⇒ Δχ(∂X) ≥ +2", fxs: "単一連結リンクのみ充填：顎やコイルの誤癒着は数学的に不可能",
+      fx: String.raw`\begin{aligned}&\mathrm{comp}_{\mathrm{fg}}(\mathrm{Lk}(v)\cap X)=1 \;\wedge\; \chi(\mathrm{Lk}(v)\cap X)\le 0\\&\quad \Longrightarrow\; \Delta\chi(\partial X)\ge +2\end{aligned}`, fxCompact: true, fxs: String.raw`単一連結リンクのみ充填：顎やコイルの誤癒着は数学的に不可能`,
       legend: [["info", "Kuhn-6 単体メッシュ (SI=0)"], ["danger", "微小ピンホール (χ=-2)"], ["success", "MV閉鎖完了 (χ=+2)"]],
       meters: (p) => [["自己交差 SI", "0 (厳密保証)", "good"], ["オイラー標数 χ", p > T2 ? "+2 (完全一致)" : p > T1 ? "0 (1/2 閉鎖)" : "-2 (ピンホール)", p > T2 ? "good" : p > T1 ? "warn" : "bad"], ["非多様体辺/頂点", "NME=0/NMV=0", "good"], ["GT 厳密同相", p > T2 ? "10/10 (100%)" : "9/10", p > T2 ? "good" : "warn"]],
       inv: (p) => [["SI=0", 1], ["NME=0", 1], ["NMV=0", 1], ["χ=+2 同相", p > T2]] },
     { short: "厳密F=0研磨", tag: "STAGE 06 · FAIR-OD + BILATERAL NORMAL POLISH", title: "厳密 F=0 緩和・スライバー解消・法線研磨",
       desc: "抽出直後の歪んだスライバー三角形に、品質フリップ・接線方向 F=0 射影・4-iter 並列バイラテラル法線研磨を実行。毎回厳密整数 SI=0 チェックを通すため、位相を一切壊さず正三角形へ整います。",
-      fx: "Flip + FairOD(F=0 lock) + 4-iter Bilateral Normal Polish", fxs: "曲面 CSG の細長三角形も min_tri_q=0.52 ガードで一掃 (Phase 49)",
+      fx: String.raw`\mathrm{Flip} + \mathrm{FairOD}\bigl(F(\mathbf{x})=0\bigr) + 4\text{-iter Bilateral}`, fxCompact: true, fxs: String.raw`曲面 CSG の細長三角形も $Q_{\min} = 0.52$ ガードで一掃（Phase 49）`,
       legend: [["danger", "改善前スライバー (<15°)"], ["success", "正三角形化メッシュ (Q=0.865)"], ["info", "整列済み法線 (NC=0.973)"]],
       meters: (p) => { const t = ease(p / 0.9); return [["三角形品質 Q", (0.695 + 0.170 * t).toFixed(3), "good"], ["スライバー率", `${(16.68 - 14.99 * t).toFixed(2)}%`, t > 0.5 ? "good" : "warn"], ["法線一貫性 NC", (0.935 + 0.0382 * t).toFixed(4), "good"], ["平均二面角", `${(15.2 - 5.71 * t).toFixed(1)}°`, "info"]]; },
       inv: () => [["SI=0 維持", 1], ["NME=0", 1], ["NMV=0", 1], ["10/10 同相", 1]] },
     { short: "完了・形式保証", tag: "STAGE 07 · CERTIFIED STRICT 2-MANIFOLD", title: "完了：全 13 種 厳密 2-多様体 & 10/10 同相",
       desc: "欠損穴の滑らかな C¹ 補完、90°角の鋭利保持、ノイズ除去、正三角形メッシュ品質、そして Lean 4 で機械証明されたトポロジー不変量（17 定理・sorry 0）をすべて同時に満たすメッシュが完成します。",
-      fx: "13/13 Strict 2-MF · 10/10 Exact Topo · 0 Defects", fxs: "CD 2.66 (#1) · HD 23.5 (SPSRの1/4) · Edge CV 0.349 (#1)",
+      fx: String.raw`\mathrm{SI}=\mathrm{NME}=\mathrm{NMV}=0,\; \text{Topo } 10/10\;(|\Delta\chi|=0)`, fxCompact: true, fxs: String.raw`$\mathrm{CD}=2.66$（#1）・$\mathrm{HD}=23.5$（SPSR の $1/4$）・$\mathrm{CV}=0.349$（#1）`,
       legend: [["success", "厳密2-多様体・完成サーフェス"], ["c2", "保持された90°シャープエッジ"], ["info", "Lean 4 形式検証カーネル"]],
       meters: () => [["厳密 2-多様体", "13/13 (100%)", "good"], ["GT 厳密同相", "10/10 (|Δχ|=0)", "good"], ["品質 Q / Sliv", "0.865 / 1.69%", "good"], ["法線 NC / CD", "0.9732 / 2.66", "good"]],
       inv: () => [["SI=0 ✓", 1], ["NME=0 ✓", 1], ["NMV=0 ✓", 1], ["Lean4 17定理 ✓", 1]] },
@@ -516,19 +523,19 @@
   const OPEN = [
     { short: "点群→シート誕生", tag: "OPEN MODE 01 · BALLOON RATIO DETECTION", title: "点群から厚みゼロの 1 枚膜が誕生する",
       desc: "片側スキャンや航空 LiDAR も、最初は面のない点群だけ。従来の水密手法は背後に巨大な「風船メッシュ」を捏造しますが、SV-VER++ は風船比率から開放曲面と自動判定し、MLS-UDF で点群から厚みゼロの膜を張ります。",
-      fx: "Balloon Ratio > τ ⇒ Zero-Thickness MLS-UDF Mode", fxs: "赤い半透明殻＝従来法の偽の風船（HD誤差 190〜398）を完全に回避",
+      fx: String.raw`\mathrm{Balloon\ Ratio} > \tau \;\Longrightarrow\; \mathrm{MLS\text{-}UDF}\;(h=0)`, fxCompact: true, fxs: String.raw`赤い半透明殻＝従来法の偽の風船（$\mathrm{HD}=190\text{--}398$）を完全に回避`,
       legend: [["info", "単視点 / LiDAR 点群"], ["danger", "従来法の偽の風船 (HD悪化)"], ["success", "開放シート領域 (MLS-UDF)"]],
       meters: (p) => [["自動モード判定", p > 0.55 ? "Open Sheet" : "解析中...", "good"], ["従来法 HD 誤差", "190〜398 (風船)", "bad"], ["SV-VER++ HD", "10.1〜13.9 (1/20)", "good"], p < 0.3 ? ["面数", "0 (点群のみ)", "warn"] : ["シート厚み", "0.00 mm (1枚膜)", "info"]],
       inv: (p) => [["自動検知", p > 0.55], ["風船なし", p > 0.9], ["NMV=0", 0], ["SI=0", 0]] },
     { short: "無次元縁ガード", tag: "OPEN MODE 02 · DIMENSIONLESS RIM GUARD", title: "無次元片側縁ガードで境界のヒゲ・はみ出しを遮断",
       desc: "Phase 49 で刷新した無次元片側ガードが、点群の端から外側へ飛び出す交差辺を局所点間隔に依らず精密に剪定。エッジ正準 Kuhn-6 で厚みゼロの 1 枚膜（SI=0, NME=0）を抽出します。",
-      fx: "‖t_off‖ > r_rim ∧ ‖t_off‖ > 0.50·r̄_tan ⇒ Prune Edge", fxs: "並列交差辺評価＋Morton木再利用で高速かつ決定論的",
+      fx: String.raw`\|\mathbf{t}_{\mathrm{off}}\| > r_{\mathrm{rim}} \;\wedge\; \|\mathbf{t}_{\mathrm{off}}\| > 0.50\,\bar{r}_{\mathrm{tan}} \;\Rightarrow\; \mathrm{Prune}`, fxCompact: true, fxs: String.raw`並列交差辺評価＋Morton 木再利用で高速かつ決定論的`,
       legend: [["success", "採用された内部シート辺"], ["danger", "縁ガードで剪定されたはみ出し"], ["warning", "境界リム (1本ループ)"]],
       meters: (p) => [["境界ループ", "1 本 (清浄リム)", "good"], ["はみ出し剪定", `${Math.round(100 * clamp((p - 0.12) / 0.7, 0, 1))}% 完了`, "info"], ["自己交差 SI", "0 (厳密)", "good"], ["非多様体辺 NME", "0 (厳密)", "good"]],
       inv: () => [["風船ゼロ", 1], ["縁ガード ✓", 1], ["SI=0 ✓", 1], ["NME=0 ✓", 1]] },
     { short: "部分複体閉包 NMV=0", tag: "OPEN MODE 03 · SUBCOMPLEX CLOSURE (NMV=0)", title: "部分複体閉包でピンチ頂点を完全解消（χ=1）",
       desc: "開放シートの境界に稀に生じるピンチ頂点（蝶ネクタイ状の非多様体頂点 NMV）を反復部分複体閉包で局所解消。厳密な開放 2-多様体（SI=NME=NMV=0, Open Hemisphere χ=1）を保証します。",
-      fx: "Iterative Subcomplex Closure ⇒ NMV = 0 · χ = 1", fxs: "Open 4種平均 CD 2.03 (SPSR 15.6〜18.8 に対し約 8〜9× 高精度)",
+      fx: String.raw`\mathrm{Subcomplex\ Closure} \;\Longrightarrow\; \mathrm{NMV}=0,\; \chi=1`, fxCompact: true, fxs: String.raw`Open 4 種平均 $\mathrm{CD}=2.03$（SPSR $15.6\text{--}18.8$ に対し約 $8\text{--}9\times$ 高精度）`,
       legend: [["danger", "ピンチ頂点 (NMV>0)"], ["success", "閉包解消済み開放 2-多様体 (NMV=0)"], ["warning", "清浄な境界辺 (BndLoops=1)"]],
       meters: (p) => [["非多様体頂点 NMV", p > TN ? "0 (完全解消)" : "1 (ピンチ検出)", p > TN ? "good" : "bad"], ["オイラー標数 χ", p > TN ? "1 (厳密円盤)" : "0 (ピンチ)", p > TN ? "good" : "warn"], ["Open平均 CD", "2.03 (SPSR比8×)", "good"], ["Open平均 Q", "0.875 (Sliv<2%)", "good"]],
       inv: (p) => [["SI=0 ✓", 1], ["NME=0 ✓", 1], ["NMV=0 ✓", p > TN], ["χ=1 円盤 ✓", p > TN]] },
@@ -896,7 +903,7 @@
   let tags = []; const tagPos = new Map();
   function tag(id, p, text, c, dx, dy, a = 1) { if (a > 0.03 && proj(p[0], p[1], p[2])) tags.push({ id, text, c, ax: ox, ay: oy, x: ox + dx, y: oy + dy, a }); }
   function drawTags(dt) {
-    g.font = `700 10.5px ${fontSans}`; const small = W < 420;
+    g.font = `600 11px "KaTeX_Main", ${fontSans}`; const small = W < 420;
     for (const t of tags) { t.w = Math.min(W - 16, g.measureText(t.text).width + 16); t.h = 20; t.ax = clamp(t.ax, 4, W - 4); t.ay = clamp(t.ay, 4, H - 4); }
     const fit = (t) => { t.x = clamp(t.x, t.w / 2 + 8, W - t.w / 2 - 8); const low = t.x - t.w / 2 < 205 ? (small ? 106 : 80) : 44; t.y = clamp(t.y, 42, H - low); };
     tags.forEach((t) => { const below = t.y > t.ay; fit(t); if (below && t.y - t.ay < 26 && Math.abs(t.x - t.ax) < t.w / 2 + 12) { t.y = t.ay - 50; fit(t); } }); // no room below: flip above
@@ -1195,6 +1202,22 @@
 
   /* ===== frame loop and inspector ===== */
   const $ = (id) => document.getElementById(id), last = {}, txt = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const texCache = new Map();
+  function renderLatex(tex, displayMode = false) {
+    const key = (displayMode ? "D:" : "I:") + tex;
+    if (texCache.has(key)) return texCache.get(key);
+    let out;
+    if (window.katex && typeof window.katex.renderToString === "function") {
+      try { out = window.katex.renderToString(tex, { displayMode, throwOnError: false, strict: false }); }
+      catch (_) { out = txt(tex); }
+    } else { out = txt(tex); }
+    texCache.set(key, out);
+    return out;
+  }
+  function renderInlineLatex(s) {
+    if (!s.includes("$")) return txt(s);
+    return s.replace(/\$([^$]+)\$/g, (_, expr) => renderLatex(expr, false));
+  }
   const set = (id, html) => { if (last[id] !== html) { last[id] = html; $(id).innerHTML = html; } };
   function resize() { const r = cv.getBoundingClientRect(); W = Math.max(240, Math.round(r.width)); H = Math.max(200, Math.round(r.height)); dpr = Math.min(window.devicePixelRatio || 1, [2, 1.35, 1.35, 1][quality]); const w = Math.round(W * dpr), h = Math.round(H * dpr); if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; } }
   function draw(dt) {
@@ -1203,7 +1226,9 @@
   }
   function ui() {
     const [i, p] = cur(), st = stages(), s = st[i], f = elapsed / total(), seek = $("seek");
-    set("badge", `<b>${i + 1}/${st.length}</b>${txt(s.short)}`); set("tag", txt(s.tag)); set("title", txt(s.title)); set("desc", txt(s.desc)); set("fx", txt(s.fx)); set("fxs", txt(s.fxs));
+    set("badge", `<b>${i + 1}/${st.length}</b>${txt(s.short)}`); set("tag", txt(s.tag)); set("title", txt(s.title)); set("desc", txt(s.desc));
+    $("fx").classList.toggle("compact", !!s.fxCompact);
+    set("fx", renderLatex(s.fx, true)); set("fxs", renderInlineLatex(s.fxs));
     last.legend = s.legend === last.lg && themeKey === last.tk ? last.legend : ""; last.lg = s.legend; last.tk = themeKey; set("legend", s.legend.map(([c, l]) => `<span><i style="background:${css(C[c])}"></i>${txt(l)}</span>`).join(""));
     set("meters", s.meters(p).map(([l, v, c]) => `<div><span>${l}</span><b class="${c}">${txt(v)}</b></div>`).join("")); set("inv", s.inv(p).map(([l, ok]) => `<span class="${ok ? "ok" : ""}">${l}</span>`).join(""));
     seek.value = Math.round(f * 1000); seek.style.setProperty("--v", `${(f * 100).toFixed(2)}%`); set("time", `${elapsed.toFixed(1)}s / ${total().toFixed(1)}s`);
@@ -1281,7 +1306,8 @@
     };
   }
   window.__p2mCaptureInit = () => {
-    setPlay(false);
+    playing = false;
+    $("play").innerHTML = icon("M0 0h3v10H0zM6 0h3v10H6z") + "一時停止";
     quality = 0;
     resize();
     cols();

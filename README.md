@@ -29,12 +29,13 @@
 
 ---
 
-## 論文（4 部作シリーズ ＋ 完全統合モノグラフ）
+## 論文（単独フルペーパー ＋ 4 部作シリーズ ＋ 完全統合モノグラフ）
 
-研究の全体ボリュームを主題ごとに読みやすく **4 編の独立論文（Paper I〜IV）** へ分割しつつ、従来リンク互換のため **完全統合版モノグラフ（`p2m.pdf`）** も維持しています。すべて GitHub Actions 上で `pdflatex` 3 パス＋**0 Overfull / 0 Undefined / 0 LaTeX Warning** を機械監査済みです。
+最新手法 `SV-VER++` と最新ベンチマーク結果のみを途中試行錯誤なしで簡潔にまとめた **単独フルペーパー（`svver_full_paper.pdf`, 7 頁）** を最上段に置き、研究全体の詳細記録である **4 編のシリーズ論文（Paper I〜IV）** および **完全統合版モノグラフ（`p2m.pdf`）** も維持しています。全 6 本とも GitHub Actions 上で `pdflatex` 3 パス＋**0 Overfull / 0 Undefined / 0 LaTeX Warning** を機械監査済みです。
 
 | 編 | タイトル / PDF・TeX | 分量 | 収録内容 |
 |---|---|---|---|
+| **Full Paper (推薦)** | [**SV-VER++: Fast, Deterministic, Formally Certified Zero-Defect Surface Reconstruction from Unoriented Point Clouds**](paper/svver_full_paper.pdf) ([TeX](paper/svver_full_paper.tex)) | 7 頁 (`270 KB`) | **最新手法と最新実測結果のみの簡潔な単独フルペーパー（途中経緯・試行錯誤なし）**: 128B SoA FP32 `OctNodeF32`・閉形式 `OD-GWN`・厳密リーフ共有 `CED-Quadric`・空間変動重調和包絡 PDE・単調 Mayer-Vietoris ピンホール封止・$O(1)$ 7方向 Kuhn-6・`FairOD`・厳密 CAD/CSG・`MLS-UDF` 部分複体閉包（`NMV=0`）・Pure Lean 4.37.1 全 17 定理安全カーネル・最新 13 データセット × 7 手法実測（13/13 厳密 2-多様体・10/10 完全同相・総欠陥 0・$Q=0.877$・スライバー `0.74%`・`CD=2.661`・`NC=0.9732`・中央値 **`0.71 s`** / `--fast` `0.58 s` 全手法最速）を 7 頁に凝縮 |
 | **Paper I** | [**Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds**](paper/p2m_paper1_core.pdf) ([TeX](paper/p2m_paper1_core.tex)) | 14 頁 (`494 KB`) | **コア厳密位相エンジン（Phases 0–19）**: 厳密 `orient3d_exact` 監査・`Patch-DWG`・閉形式 `OD-GWN`・`QBJP`・`JetSubdiv-OD`・GPU `SubSec-1M`（100 万点 0.90 s）・厳密凸 B-Rep / `Weingarten-CSG`・同一 T4 8 手法×23 形状 SOTA 比較・Track 4（`.pcc3` / 4D / `EMBER++`）・実世界 RGB-D / MVS / KITTI LiDAR / ALS・負の結果 I |
 | **Paper II** | [**Breaking the Local Orientation Ceiling: FairOD, Harmonic-Tropical SDF AI, and the Four-Paradigm Taxonomy**](paper/p2m_paper2_detail_ai.pdf) ([TeX](paper/p2m_paper2_detail_ai.tex)) | 16 頁 (`1.39 MB`) | **等方フェアリング・自己教師あり AI・4 パラダイム体系（Phases 20–33）**: `FairOD` / `AdaptSubdiv-OD`（細長 15–42× 削減）・`Hybrid-HQEF`・`HyperManifold-SDF`・`DimDecomp-SDF`（MP-RMT）・Focal-OHEM / LOO-SURE・`Harmonic-Tropical SDF` + `HomotopyPeel-3D` + `CreaseSnap-QEF`・4 パラダイム網羅ベンチ（Delaunay / `MeshUDF` / `FlexiCubes` / `SAP-DPSR` / `PolyFit-Lite`）・単一形状シャノン雑音限界 |
 | **Paper III** | [**SV-VER++: Spatially-Varying Viscous Envelope Reconstruction, Continuous MLS-UDF, and Real-Time Sculpting**](paper/p2m_paper3_svver.pdf) ([TeX](paper/p2m_paper3_svver.tex)) | 6 頁 | **粘性包絡 PDE・10/10 完全同相・全手法最速 `0.71 s`・厳密多様体開放曲面（Phases 35–51）**: 対話／自律 `Viscous Paste Studio`・4-Tier ノイズ階層＋Weickert 3D `CED-Quadric`（リーフ共有厳密 kNN）・重調和穴埋め PDE（$\Delta^2 F=0$）・Freudenthal 14 連結リンク剥離＋**単調 Mayer-Vietoris ピンホール封止（`10/10` 完全同相・`|\Delta\chi|=0.0`）**・解析制約付き曲面 CSG 緩和（`Drilled Cube` スライバー `0.66%`）・並列 `MLS-UDF`＋**部分複体閉包（`NMV=0`）**・常駐プール＋128B SoA FP32 Treecode＋O(1) 7方向 Kuhn-6＋AVX2/WASM SIMD128（中央値 **`0.71 s`**・`--fast` `0.58 s`）・**全 13 データセット × 7 有名手法 実測（13/13 厳密多様体・総欠陥 0・10/10 完全同相・$Q=0.877$・スライバー `0.74%`・`CV=0.332`・`CD=2.661`・`HD=22.90`・`NC=0.9732`・全指標 1 位）** |

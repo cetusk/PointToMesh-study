@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>PointToMesh-study — 4-Paper Series & Unified Monograph</title>
+  <title>PointToMesh-study — Standalone Full Paper, 4-Paper Series &amp; Monograph</title>
   <style>
     :root {
       --bg: #0b0e14; --panel: #121826; --panel-2: #182133; --border: #253047;
@@ -58,10 +58,10 @@
     <header>
       <div>
         <h1>PointToMesh-study Papers</h1>
-        <div class="sub">4 部作シリーズ（Paper I–IV）＋ 完全統合モノグラフ。全 5 本を CI で 3 パス <code>pdflatex</code> ビルド・0 Overfull / 0 Warning 監査済み。</div>
+        <div class="sub">最新手法・最新結果のみの簡潔な単独フルペーパー ＋ 4 部作シリーズ（Paper I–IV）＋ 完全統合モノグラフ。全 6 本を CI で 3 パス <code>pdflatex</code> ビルド・0 Overfull / 0 Warning 監査済み。</div>
       </div>
       <div class="nav">
-        <a class="pill" href="./index.html">&larr; 3D Studio (WASM v50)</a>
+        <a class="pill" href="./index.html">&larr; 3D Studio (WASM v51)</a>
         <a class="pill" href="./svver_3d.html">3D Pipeline</a>
         <a class="pill" href="./walkthrough.html">Video (1:51)</a>
         <a class="pill" href="https://github.com/cetusk/PointToMesh-study" target="_blank" rel="noopener">GitHub Repo</a>
@@ -69,6 +69,18 @@
     </header>
 
     <div class="grid">
+      <article class="card full">
+        <div class="meta"><span class="badge ok">Standalone Full Paper · Recommended · Latest Method &amp; Results Only</span><span class="pages">7 pages · 270 KB</span></div>
+        <div class="title">SV-VER++: Fast, Deterministic, Formally Certified Zero-Defect Surface Reconstruction from Unoriented Point Clouds</div>
+        <div class="desc">
+          途中の試行錯誤を一切省き、最新の統一エンジン <code>SV-VER++</code> と Lean 4 形式検証カーネル（17 定理・<code>sorry</code> ゼロ）および最新 13 データセット × 7 手法ベンチマーク結果のみを 7 頁に凝縮した単独フルペーパー。128B SoA FP32 Treecode・<code>OD-GWN</code>・リーフ共有 <code>CED-Quadric</code>・重調和包絡 PDE・単調 Mayer-Vietoris ピンホール封止・O(1) 7方向 Kuhn-6・<code>FairOD</code>・厳密 CAD/CSG・<code>MLS-UDF</code> 部分複体閉包（<code>NMV=0</code>）により、13/13 厳密 2-多様体（総欠陥 0）・10/10 完全同相・Q=0.877・スライバー 0.74%・CD=2.661・NC=0.9732・全手法最速中央値 <strong>0.71 s</strong>（<code>--fast</code> 0.58 s）を 2× SHA-256 ビット完全再現で達成。
+        </div>
+        <div class="actions">
+          <a class="btn primary" href="./paper/svver_full_paper.pdf" target="_blank" rel="noopener">単独フルペーパー PDF を開く</a>
+          <a class="btn" href="https://github.com/cetusk/PointToMesh-study/blob/main/paper/svver_full_paper.tex" target="_blank" rel="noopener">LaTeX Source</a>
+        </div>
+      </article>
+
       <article class="card">
         <div class="meta"><span class="badge">Paper I · Phases 0–19</span><span class="pages">14 pages · 494 KB</span></div>
         <div class="title">Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds</div>
@@ -94,10 +106,10 @@
       </article>
 
       <article class="card">
-        <div class="meta"><span class="badge ok">Paper III · Phases 35–50</span><span class="pages">6 pages · Latest</span></div>
+        <div class="meta"><span class="badge ok">Paper III · Phases 35–51</span><span class="pages">6 pages · Latest</span></div>
         <div class="title">SV-VER++: Spatially-Varying Viscous Envelope Reconstruction, Continuous MLS-UDF, and Real-Time Sculpting</div>
         <div class="desc">
-          対話・自律 <code>Viscous Paste Studio</code>、4-Tier ノイズ階層＋Weickert 3D <code>CED-Quadric</code>、重調和穴埋め PDE（&Delta;&sup2;F=0）、Freudenthal 14連結リンク剥離＋単調 Mayer-Vietoris ピンホール封止、解析制約曲面 CSG 緩和（<code>Drilled Cube</code> スライバー 0.66%）、並列 <code>MLS-UDF</code>＋部分複体閉包（<code>NMV=0</code>）、CSR 並列厳密監査（中央値 0.93s）、および全 13 データセット × 7 有名手法 多指標ベンチマーク（13/13 厳密 2-多様体・総欠陥 0・10/10 完全同相・Q=0.877・スライバー 0.74%・CV=0.332・CD=2.661・HD=22.84・NC=0.9733）。
+          対話・自律 <code>Viscous Paste Studio</code>、4-Tier ノイズ階層＋Weickert 3D <code>CED-Quadric</code>（リーフ共有厳密 kNN）、重調和穴埋め PDE（&Delta;&sup2;F=0）、Freudenthal 14連結リンク剥離＋単調 Mayer-Vietoris ピンホール封止、解析制約曲面 CSG 緩和（<code>Drilled Cube</code> スライバー 0.66%）、並列 <code>MLS-UDF</code>＋部分複体閉包（<code>NMV=0</code>）、常駐スレッドプール＋128B SoA FP32 Treecode＋O(1) 7方向 Kuhn-6＋AVX2/WASM SIMD128（中央値 0.71 s・<code>--fast</code> 0.58 s）、および全 13 データセット × 7 有名手法 多指標ベンチマーク（13/13 厳密 2-多様体・総欠陥 0・10/10 完全同相・Q=0.877・スライバー 0.74%・CV=0.332・CD=2.661・HD=22.90・NC=0.9732）。
         </div>
         <div class="actions">
           <a class="btn primary" href="./paper/p2m_paper3_svver.pdf" target="_blank" rel="noopener">PDF を開く</a>
@@ -118,7 +130,7 @@
       </article>
 
       <article class="card full">
-        <div class="meta"><span class="badge">Complete Unified Monograph · All Phases 0–50</span><span class="pages">30 pages</span></div>
+        <div class="meta"><span class="badge">Complete Unified Monograph · All Phases 0–51</span><span class="pages">30 pages</span></div>
         <div class="title">Zero-Defect Manifold Surface Reconstruction from Unoriented Point Clouds (Unified Archive)</div>
         <div class="desc">
           上記 Paper I〜IV のすべての検討・図表・実験ログを 1 冊にまとめた完全統合版 PDF（従来リンク <code>paper/p2m.pdf</code> 互換）。

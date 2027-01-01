@@ -72,11 +72,13 @@ grids, boundary-locked open \texttt{FairOD}, rim snapping, and subcomplex-closur
 pinch-vertex resolution ($\mathrm{NMV}=0$), cutting boundary edges $30.7\times$
 ($12{,}359\to 403$) and restoring $\chi=1$ on open hemispheres.
 Across a live $13$-dataset $\times$ $7$-method multi-metric benchmark audited
-identically by \texttt{p2m\_audit\_obj}, Phase~50 \texttt{SV-VER++} (combining
+identically by \texttt{p2m\_audit\_obj}, Phase~51 \texttt{SV-VER++} (combining
 Sequential Monotone Mayer-Vietoris pinhole sealing, $\{2,3,4\}$ coarse-to-fine
 RG orientation, analytic-constrained curved-CSG tangential relaxation,
-full \texttt{parallel\_for\_range} multi-threading with sound FP64-filtered
-exact CSR auditing, and $4$-iteration clean bilateral normal polish) is the only
+persistent thread pooling with $128$-byte cache-aligned SoA FP32 treecode
+evaluation, $O(1)$ $7$-direction Kuhn-6 edge indexing, leaf-shared exact
+\texttt{CED-Quadric} kNN, AVX2/WASM SIMD128 vectorization, and $4$-iteration
+clean bilateral normal polish) is the only
 method achieving $13/13$ ($100\%$) strict $2$-manifold zero-defect meshes
 ($\mathrm{SI}=\mathrm{NME}=\mathrm{NMV}=\mathrm{Flip}=\mathrm{Deg}=0$, $0$
 total defects), $10/10$ ($100\%$, $|\Delta\chi|=0.0$) exact ground-truth
@@ -84,10 +86,12 @@ homeomorphisms, best mesh quality across every metric ($Q=0.877$,
 $5$th-percentile minimum angle $25.8^{\circ}$, $0.74\%$ slivers---$20\times$
 lower than Screened Poisson---edge uniformity $\mathrm{CV}=0.332$), lowest
 Chamfer distance ($2.661\times 10^{-3}$), lowest RMSE ($3.074\times 10^{-3}$),
-$3.7$--$4.3\times$ lower Hausdorff error than Screened Poisson ($22.84$ vs.\
-$84.5$--$97.8\times 10^{-3}$), highest $\mathrm{F1}@0.25\%$ ($55.48\%$),
-$\mathrm{F1}@0.5\%$ ($89.05\%$), and normal consistency ($0.9733$), all at
-sub-second median latency ($0.93$\,s, faster than Screened Poisson $1.41$--$1.87$\,s).
+$3.7$--$4.3\times$ lower Hausdorff error than Screened Poisson ($22.90$ vs.\
+$84.1$--$98.0\times 10^{-3}$), highest $\mathrm{F1}@0.25\%$ ($55.48\%$),
+$\mathrm{F1}@0.5\%$ ($89.05\%$), and normal consistency ($0.9732$), while also
+posting the fastest median latency of all $7$ evaluated methods ($0.71$\,s
+default / $0.58$\,s \texttt{--fast}, $2.4$--$2.5\times$ faster than Screened
+Poisson $1.67$--$1.79$\,s).
 \end{abstract}
 \vspace{3mm}
 \end{@twocolumnfalse}
@@ -253,20 +257,26 @@ $\Delta\chi(\partial X)=2\big(1-\chi(\mathrm{Lk}(v)\cap X)\big)\ge +2$, so
 every sealed voxel strictly removes a pinhole while making it mathematically
 impossible to glue disjoint coils or create handles on high-genus shapes
 (\texttt{Dragon}, \texttt{Trefoil Knot}).
-In Phases~43--50 we replaced all inactive OpenMP pragmas across
-\texttt{harmonic\_dwg.hpp}, \texttt{surface\_fairing.hpp},
-\texttt{analytic\_csg.hpp}, and \texttt{topology\_audit.hpp} with deterministic
-C++20 \texttt{parallel\_for\_range}, added a flat-CSR sound FP64-filtered
-broadphase to \texttt{audit\_mesh\_exact} and a buffered \texttt{std::to\_chars}
-OBJ writer (cutting end-to-end median latency $2.51\,\mathrm{s}\to 0.93\,\mathrm{s}$,
-$2.7\times$ faster), extended the coarse RG cascade to depths $\{2,3,4\}$
-(recovering \texttt{Dragon} $\mathrm{HD}: 40.5\to 25.4\times 10^{-3}$), paired
-$1$-pass clean tangential projection with $4$-iteration bilateral normal polish
-($\mathrm{NC}=0.9733$), added quality-guarded ($Q_{\min}=0.52$) collapse plus
-analytic-primitive-constrained tangential relaxation on curved CSG solids
-(slashing \texttt{Drilled Cube} slivers $41.2\%\to 0.66\%$, $Q: 0.515\to 0.867$
-with zero drift), and snapped output vertices onto the exact $2^{-40}$ dyadic
-lattice audited by \texttt{orient3d\_exact}.
+In Phases~43--51 we replaced all inactive OpenMP pragmas across
+\texttt{morton\_treecode.hpp}, \texttt{harmonic\_dwg.hpp},
+\texttt{surface\_fairing.hpp}, \texttt{analytic\_csg.hpp}, and
+\texttt{topology\_audit.hpp} with a zero-dependency persistent C++20 thread
+pool (\texttt{parallel\_for\_range}), introduced a $128$-byte cache-aligned SoA
+FP32 treecode (\texttt{OctNodeF32}) with AVX2/WASM SIMD128 vectorization,
+$O(1)$ $7$-direction Kuhn-6 edge indexing, leaf-shared exact
+\texttt{CED-Quadric} kNN, $O(n_t)$ vertex-bucketed fairing/audit CSR with
+precomputed per-triangle separation planes, early $2.5$D terrain detection, and
+a buffered \texttt{std::to\_chars} OBJ writer (cutting end-to-end median latency
+$2.51\,\mathrm{s}\to 0.71\,\mathrm{s}$, $3.5\times$ faster; $0.58\,\mathrm{s}$
+with opt-in \texttt{--fast}), extended the coarse RG cascade to depths
+$\{2,3,4\}$ (recovering \texttt{Dragon} $\mathrm{HD}: 40.5\to 26.0\times
+10^{-3}$), paired $1$-pass clean tangential projection with $4$-iteration
+bilateral normal polish ($\mathrm{NC}=0.9732$), added quality-guarded
+($Q_{\min}=0.52$) collapse plus analytic-primitive-constrained tangential
+relaxation on curved CSG solids (slashing \texttt{Drilled Cube} slivers
+$41.2\%\to 0.66\%$, $Q: 0.515\to 0.867$ with zero drift), and snapped output
+vertices onto the exact $2^{-40}$ dyadic lattice audited by
+\texttt{orient3d\_exact}.
 
 \subsection{Continuous local-PCA MLS-UDF and open FairOD}\label{sec:mlsudf}
 
@@ -506,7 +516,7 @@ $\mathrm{F1}@0.5\%$, and normal consistency ($\mathrm{NC}$); and
 \begin{table*}[t]\centering\scriptsize
 \caption{Live $13$-dataset ($9$ closed $+$ $4$ open/LiDAR) $\times$ $7$-method
 multi-metric benchmark audited identically by \texttt{p2m\_audit\_obj}
-(Phase~50). Distances in $10^{-3}$ of unit diagonal. \textbf{Strict 2-MF}:
+(Phase~51). Distances in $10^{-3}$ of unit diagonal. \textbf{Strict 2-MF}:
 $\mathrm{SI}=\mathrm{NME}=\mathrm{NMV}=\mathrm{Flip}=\mathrm{Deg}=0$ (plus
 $\mathrm{BndE}=0$ if closed). \textbf{Exact Topo}: strict $2$-MF $+$ single
 component $+$ $\chi=\chi_{\mathrm{gt}}$ $+$ exact boundary loops ($10$ known-GT
@@ -520,13 +530,13 @@ shapes. Best valid (strict $2$-MF) values in \textbf{bold}.}
  & \multicolumn{5}{c|}{\textbf{Topological Cleanliness}} & \multicolumn{4}{c|}{\textbf{Mesh Quality}} & \multicolumn{6}{c|}{\textbf{Standard Geometric Accuracy}} & \textbf{Speed} \\
 Method & Strict 2-MF & Exact Topo & Defects$\downarrow$ & $|\Delta\chi|\downarrow$ & Cl.\ Loops$\downarrow$ & $Q\uparrow$ & P05$^\circ\uparrow$ & Sliv$\downarrow$ & CV$\downarrow$ & CD$\downarrow$ & RMS$\downarrow$ & HD$\downarrow$ & F1@.25$\uparrow$ & F1@.5$\uparrow$ & NC$\uparrow$ & Med (s) \\
 \midrule
-\textbf{SV-VER++ (Ours, P50)} & \textbf{13/13} & \textbf{10/10} & \textbf{0} & \textbf{0.0} & \textbf{0.0} & \textbf{0.877} & \textbf{25.8} & \textbf{0.74\%} & \textbf{0.332} & \textbf{2.661} & \textbf{3.074} & \textbf{22.84} & \textbf{55.48\%} & \textbf{89.05\%} & \textbf{0.9733} & 0.93 \\
-OD-GWN (Ours Base) & \textbf{13/13} & 5/10 & \textbf{0} & 1.3 & \textbf{0.0} & 0.695 & 7.3 & 16.68\% & 0.546 & 9.644 & 18.816 & 89.09 & 44.05\% & 77.51\% & 0.9347 & \textbf{0.82} \\
-MeshLab SPSR ($d=8$) & \textbf{13/13} & 6/10 & \textbf{0} & 7.2 & \textbf{0.0} & 0.729 & 6.6 & 15.08\% & 0.494 & 7.998 & 16.031 & 97.81 & 44.04\% & 78.37\% & 0.9518 & 1.41 \\
-Open3D SPSR ($d=8$) & 7/13 & 3/10 & 356 & 29.7 & \textbf{0.0} & 0.717 & 5.8 & 15.93\% & 0.491 & 6.884 & 13.688 & 84.51 & 45.28\% & 80.42\% & 0.9460 & 1.87 \\
-Open3D BPA (TVCG'99) & 1/13 & 1/10 & 127{,}117 & 2{,}529 & 749.6 & 0.753 & 15.2 & 7.50\% & 0.431 & 2.970 & 3.412 & 20.00 & 49.59\% & 83.55\% & 0.9175 & 1.55 \\
-MeshLab RIMLS (EG'09) & 0/13 & 0/10 & 127{,}544 & 1{,}427 & 878.3 & 0.707 & 6.2 & 17.33\% & 0.379 & 10.700 & 18.454 & 82.35 & 36.09\% & 69.92\% & 0.8941 & 0.95 \\
-MeshLab APSS (SIG'07) & 0/13 & 0/10 & 170{,}705 & 1{,}400 & 848.0 & 0.702 & 5.9 & 17.69\% & 0.392 & 10.817 & 18.556 & 82.27 & 36.12\% & 69.76\% & 0.8825 & 0.80 \\
+\textbf{SV-VER++ (Ours, P51)} & \textbf{13/13} & \textbf{10/10} & \textbf{0} & \textbf{0.0} & \textbf{0.0} & \textbf{0.877} & \textbf{25.8} & \textbf{0.74\%} & \textbf{0.332} & \textbf{2.661} & \textbf{3.074} & \textbf{22.90} & \textbf{55.48\%} & \textbf{89.05\%} & \textbf{0.9732} & \textbf{0.71} \\
+OD-GWN (Ours Base) & \textbf{13/13} & 5/10 & \textbf{0} & 1.3 & \textbf{0.0} & 0.695 & 7.3 & 16.68\% & 0.546 & 9.644 & 18.816 & 89.09 & 44.05\% & 77.51\% & 0.9347 & 0.84 \\
+MeshLab SPSR ($d=8$) & \textbf{13/13} & 6/10 & \textbf{0} & 7.2 & \textbf{0.0} & 0.729 & 6.6 & 15.08\% & 0.494 & 7.996 & 16.042 & 98.01 & 44.09\% & 78.44\% & 0.9518 & 1.67 \\
+Open3D SPSR ($d=8$) & 7/13 & 3/10 & 356 & 29.7 & \textbf{0.0} & 0.717 & 5.8 & 15.93\% & 0.491 & 6.905 & 13.740 & 84.07 & 45.30\% & 80.39\% & 0.9461 & 1.79 \\
+Open3D BPA (TVCG'99) & 1/13 & 1/10 & 127{,}117 & 2{,}529 & 749.6 & 0.753 & 15.2 & 7.50\% & 0.431 & 2.970 & 3.412 & 20.00 & 49.59\% & 83.55\% & 0.9175 & 1.33 \\
+MeshLab RIMLS (EG'09) & 0/13 & 0/10 & 127{,}544 & 1{,}427 & 878.3 & 0.707 & 6.2 & 17.33\% & 0.379 & 10.700 & 18.454 & 82.35 & 36.09\% & 69.92\% & 0.8941 & 0.99 \\
+MeshLab APSS (SIG'07) & 0/13 & 0/10 & 170{,}705 & 1{,}400 & 848.0 & 0.702 & 5.9 & 17.69\% & 0.392 & 10.817 & 18.556 & 82.27 & 36.12\% & 69.76\% & 0.8825 & 0.79 \\
 \bottomrule
 \end{tabular}}
 \end{table*}
@@ -553,21 +563,23 @@ pinhole sealing (\texttt{Armadillo} $\chi: -2\to 2$ with zero coil gluing on
 defects) and $10/10$ exact GT homeomorphisms ($|\Delta\chi|=0.0$). MeshLab
 \texttt{SPSR} spawns floating components on $4/9$ closed scans and extra handles
 under noise ($6/10$ exact topo), while Open3D \texttt{SPSR} hits $3/10$.
-\item \textbf{Dominant mesh element quality AND sub-second speed}:
+\item \textbf{Dominant mesh element quality AND \#1 fastest speed}:
 analytic-constrained curved-CSG tangential relaxation (\texttt{Drilled Cube}
 slivers $41.2\%\to 0.66\%$, $Q: 0.515\to 0.867$) plus $4$-iteration clean
 bilateral polish lifts \texttt{SV-VER++} to $Q=0.877$, mean minimum angle
 $42.5^{\circ}$, $\mathrm{P05}=25.8^{\circ}$ ($3.9$--$4.5\times$ higher than
 \texttt{SPSR}), $0.74\%$ slivers ($20\times$ lower than \texttt{SPSR}), edge
 uniformity $\mathrm{CV}=0.332$ (\#1 overall), and $0.03\%$ dihedral foldovers,
-while full \texttt{parallel\_for\_range} + CSR exact-audit threading delivers a
-$0.93$\,s median runtime ($1.5$--$2.0\times$ faster than \texttt{SPSR}).
+while persistent thread pooling, $128$-byte SoA FP32 treecode evaluation,
+$O(1)$ $7$-direction Kuhn-6 edge indexing, and AVX2/SIMD128 deliver a
+$0.71$\,s median runtime (\#1 fastest of all $7$ methods, $2.4$--$2.5\times$
+faster than \texttt{SPSR}; $0.58$\,s with \texttt{--fast}).
 \item \textbf{Highest overall accuracy and worst-case robustness}:
 \texttt{SV-VER++} achieves the lowest $\mathrm{CD}$ ($2.661$ all / $2.943$
 closed), lowest $\mathrm{RMSE}$ ($3.074$), highest $\mathrm{F1}@0.25\%$
-($55.48\%$), $\mathrm{F1}@0.5\%$ ($89.05\%$), and $\mathrm{NC}$ ($0.9733$), plus
-$3.7$--$4.3\times$ lower Hausdorff $\mathrm{HD}$ ($22.84$, with \texttt{Dragon}
-recovered to $25.43$) than \texttt{SPSR} due to zero open-scan ballooning.
+($55.48\%$), $\mathrm{F1}@0.5\%$ ($89.05\%$), and $\mathrm{NC}$ ($0.9732$), plus
+$3.7$--$4.3\times$ lower Hausdorff $\mathrm{HD}$ ($22.90$, with \texttt{Dragon}
+recovered to $26.01$) than \texttt{SPSR} due to zero open-scan ballooning.
 \item \textbf{Exposing broken-topology illusion}: Open3D \texttt{BPA} looks
 competitive on raw $\mathrm{CD}$ ($2.970$) only when ignoring topology, yet
 fails $12/13$ ($0/9$ closed) with $749.6$ mean hole loops, $17{,}184$
@@ -590,7 +602,8 @@ total defects), $10/10$ ($100\%$, $|\Delta\chi|=0.0$) exact ground-truth
 homeomorphisms, best mesh element quality across every metric ($Q=0.877$,
 $\mathrm{P05}=25.8^{\circ}$, $0.74\%$ slivers, $\mathrm{CV}=0.332$), lowest
 Chamfer/RMSE error, highest $\mathrm{F1}@0.25\%/0.5\%$ and normal consistency
-($0.9733$), sub-second median latency ($0.93$\,s), and $2\times$ SHA-256 bit
+($0.9732$), \#1 fastest median latency ($0.71$\,s default / $0.58$\,s
+\texttt{--fast}), and $2\times$ SHA-256 bit
 reproducibility. Companion Paper~IV formally verifies its exact arithmetic,
 predicate, Kuhn-6, rollback, and variational uniqueness kernel in Lean~4.
 

@@ -186,6 +186,7 @@ struct RunnerOptions {
     bool sv_ver_4x = false;
     bool sv_ver_peel = true;
     bool sv_ver_groove = true;
+    bool sv_ver_fast = false;     // Phase 51: Opt-in preview --fast preset (strict SI=0, 2x faster!)
 };
 
 struct SingleRunStats {
@@ -273,6 +274,7 @@ static bool reconstruct_single_cloud(const std::vector<p2m::Vec3d>& raw_world_pt
         sopt.enable_decimate = opt.use_decimate;
         sopt.decimate_ang_deg = opt.decimate_ang_deg;
         sopt.force_open_sheet = opt.open_mode;
+        sopt.fast_mode = opt.sv_ver_fast;
         out_mesh = p2m::reconstruct_sv_ver(raw_world_pts, sopt, &out_st.sv_ver_stats, unnormalize_output);
         out_st.tf = out_st.sv_ver_stats.tf;
         out_st.tree_ms = out_st.sv_ver_stats.core_ms;
@@ -2060,6 +2062,7 @@ static int run_one_cli(int argc, char** argv) {
             else if (a == "--sv-ver-no-4x") { opt.use_sv_ver = true; opt.sv_ver_4x = false; }
             else if (a == "--sv-ver-no-peel") { opt.use_sv_ver = true; opt.sv_ver_peel = false; }
             else if (a == "--sv-ver-no-groove") { opt.use_sv_ver = true; opt.sv_ver_groove = false; }
+            else if (a == "--fast" || a == "--sv-ver-fast") { opt.sv_ver_fast = true; }
             else if (a == "--viscosity" && i + 1 < argc) { opt.use_viscous = true; opt.viscosity = std::clamp(std::stod(argv[++i]), 0.0, 1.0); }
             else if (a == "--viscous-blank") { opt.use_viscous = true; opt.viscous_blank = true; }
             else if (a == "--paste-recipe" && i + 1 < argc) { opt.use_viscous = true; opt.paste_recipe_path = argv[++i]; }

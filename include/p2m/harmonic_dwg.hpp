@@ -78,9 +78,10 @@ inline double run_dwg_jacobi_cpu(MortonTreecode& tree,
 
     for (int it = 0; it < iters; ++it) {
         tree.update_moments(normals);
+        tree.sync_fp32_moments(normals);
         parallel_for_range(N, 512, 128, [&](size_t start, size_t end) {
             for (size_t i = start; i < end; ++i) {
-                auto ev = tree.eval_point(tree.points[i], normals, theta, true, use_g3r);
+                auto ev = tree.eval_point_fp32(tree.points[i], theta, true, use_g3r);
                 w_vals[i] = ev.w;
                 Vec3d g = ev.neg_grad;
                 if (use_g3r) {
@@ -118,9 +119,10 @@ inline double run_dwg_jacobi_cpu(MortonTreecode& tree,
     // Re-evaluate final median iso-value w_iso
     if (N == 0) return 0.5;
     tree.update_moments(normals);
+    tree.sync_fp32_moments(normals);
     parallel_for_range(N, 512, 128, [&](size_t start, size_t end) {
         for (size_t i = start; i < end; ++i) {
-            w_vals[i] = tree.eval_point(tree.points[i], normals, theta, false, false).w;
+            w_vals[i] = tree.eval_point_fp32(tree.points[i], theta, false, false).w;
         }
     });
     double w_sum = 0.0;

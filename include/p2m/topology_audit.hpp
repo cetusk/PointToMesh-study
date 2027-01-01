@@ -277,13 +277,22 @@ inline bool triangles_self_intersect_exact(
     return false;
 }
 
-// Phase 50: Conservative FP64 strict-separation filter (10^6x IEEE-754 + 2^-40 margin).
+struct AuditPlaneCache {
+    Vec3d n{0, 0, 0};
+    double eps = 0.0;
+    uint8_t valid = 0;
+};
+
+// Phase 50 / Phase 51: Conservative FP64 strict-separation filter (10^6x IEEE-754 + 2^-40 margin)
+// using precomputed per-triangle planes (eliminates ~15x redundant cross()/sqrt() per triangle).
 // Returns true ONLY when two triangles are mathematically guaranteed disjoint/non-overlapping;
 // otherwise returns false so the exact FixedInt<13> predicate decides with zero false negatives.
-inline bool audit_fast_separated_safe(const std::array<uint32_t, 3>& t1,
-                                      const std::array<uint32_t, 3>& t2,
-                                      const std::vector<Vec3d>& verts,
-                                      double scale_err) noexcept {
+inline bool audit_fast_separated_safe_cached(const std::array<uint32_t, 3>& t1,
+                                             const std::array<uint32_t, 3>& t2,
+                                             const AuditPlaneCache& pc1,
+                                             const AuditPlaneCache& pc2,
+                                             const std::vector<Vec3d>& verts) noexcept {
+    if (!pc1.valid || !pc2.valid) return false;
     int shared = 0;
     bool s1[3] = {false, false, false};
     bool s2[3] = {false, false, false};
@@ -294,18 +303,11 @@ inline bool audit_fast_separated_safe(const std::array<uint32_t, 3>& t1,
     }
     if (shared == 3) return false;
     const Vec3d& a = verts[t1[0]];
-    const Vec3d& b = verts[t1[1]];
-    const Vec3d& c = verts[t1[2]];
     const Vec3d& p = verts[t2[0]];
-    const Vec3d& q = verts[t2[1]];
-    const Vec3d& r = verts[t2[2]];
-
-    Vec3d n1 = cross(b - a, c - a);
-    Vec3d n2 = cross(q - p, r - p);
-    double n1m = norm(n1), n2m = norm(n2);
-    if (n1m < 1e-14 || n2m < 1e-14) return false;
-    const double eps1 = std::max(1e-6 * n1m, scale_err);
-    const double eps2 = std::max(1e-6 * n2m, scale_err);
+    const Vec3d& n1 = pc1.n;
+    const Vec3d& n2 = pc2.n;
+    const double eps1 = pc1.eps;
+    const double eps2 = pc2.eps;
 
     if (shared == 2) {
         int o2 = (!s2[0]) ? 0 : ((!s2[1]) ? 1 : 2);
@@ -332,8 +334,12 @@ inline bool audit_fast_separated_safe(const std::array<uint32_t, 3>& t1,
         if ((v0 > eps2 && v1 > eps2) || (v0 < -eps2 && v1 < -eps2)) return true;
         return false;
     }
+    const Vec3d& q = verts[t2[1]];
+    const Vec3d& r = verts[t2[2]];
     double d0 = dot(p - a, n1), d1 = dot(q - a, n1), d2 = dot(r - a, n1);
     if ((d0 > eps1 && d1 > eps1 && d2 > eps1) || (d0 < -eps1 && d1 < -eps1 && d2 < -eps1)) return true;
+    const Vec3d& b = verts[t1[1]];
+    const Vec3d& c = verts[t1[2]];
     double e0 = dot(a - p, n2), e1 = dot(b - p, n2), e2 = dot(c - p, n2);
     if ((e0 > eps2 && e1 > eps2 && e2 > eps2) || (e0 < -eps2 && e1 < -eps2 && e2 < -eps2)) return true;
     return false;
@@ -381,20 +387,17 @@ inline TopologyAuditResult audit_mesh_exact(const TriMesh& mesh) {
     const double M_coord = std::max(1.0, max_abs_coord);
     const double audit_scale_err = 1e-10 * M_coord * M_coord * M_coord;
 
-    // 1. Degenerate triangles, signed volume, and flat-sorted half-edge incidence (zero hash maps!)
-    struct HalfEdgeRec {
-        uint64_t ukey;  // (min(u,v) << 32) | max(u,v)
-        uint8_t fwd;    // 1 if u < v, 0 if u > v
-    };
-    std::vector<HalfEdgeRec> hedges;
-    hedges.reserve(mesh.tris.size() * 3);
-
-    std::vector<std::vector<uint32_t>> vert_tris(mesh.verts.size());
+    // 1. Phase 51: Degenerate triangles, signed volume, flat CSR vertex->tris & O(nt) bucketed half-edges
+    //    (zero 150K per-vertex heap vectors, zero 900K global edge sort, zero per-vertex fan mallocs!)
+    const size_t n_verts = mesh.verts.size();
+    const size_t n_tris = mesh.tris.size();
+    std::vector<uint32_t> vt_off(n_verts + 1, 0);
+    std::vector<uint32_t> he_off(n_verts + 1, 0);
     double vol6 = 0.0;
 
-    for (uint32_t ti = 0; ti < mesh.tris.size(); ++ti) {
+    for (uint32_t ti = 0; ti < static_cast<uint32_t>(n_tris); ++ti) {
         const auto& t = mesh.tris[ti];
-        if (t[0] >= mesh.verts.size() || t[1] >= mesh.verts.size() || t[2] >= mesh.verts.size()) {
+        if (t[0] >= n_verts || t[1] >= n_verts || t[2] >= n_verts) {
             ++res.degenerate_tris;
             continue;
         }
@@ -412,88 +415,123 @@ inline TopologyAuditResult audit_mesh_exact(const TriMesh& mesh) {
             }
         }
         vol6 += dot(a, cross(b, c));
-
-        for (int e = 0; e < 3; ++e) {
-            uint32_t u = t[e], v = t[(e + 1) % 3];
-            uint32_t lo = std::min(u, v), hi = std::max(u, v);
-            hedges.push_back({(static_cast<uint64_t>(lo) << 32) | hi, static_cast<uint8_t>(u < v ? 1 : 0)});
-            vert_tris[u].push_back(ti);
-        }
+        ++vt_off[t[0] + 1];
+        ++vt_off[t[1] + 1];
+        ++vt_off[t[2] + 1];
+        ++he_off[std::min(t[0], t[1]) + 1];
+        ++he_off[std::min(t[1], t[2]) + 1];
+        ++he_off[std::min(t[2], t[0]) + 1];
     }
     res.signed_volume = vol6 / 6.0;
 
-    std::sort(hedges.begin(), hedges.end(), [](const HalfEdgeRec& a, const HalfEdgeRec& b) {
-        return a.ukey < b.ukey;
-    });
-    size_t unique_undir_edges = 0;
-    for (size_t i = 0; i < hedges.size(); ) {
-        size_t j = i + 1;
-        uint32_t nfwd = hedges[i].fwd;
-        while (j < hedges.size() && hedges[j].ukey == hedges[i].ukey) {
-            nfwd += hedges[j].fwd;
-            ++j;
+    for (size_t v = 0; v < n_verts; ++v) {
+        vt_off[v + 1] += vt_off[v];
+        he_off[v + 1] += he_off[v];
+    }
+    struct BucketHE { uint32_t hi; uint8_t fwd; };
+    std::vector<uint32_t> vt_adj(vt_off[n_verts]);
+    std::vector<BucketHE> he_adj(he_off[n_verts]);
+    std::vector<uint32_t> vt_wp(vt_off.begin(), vt_off.begin() + static_cast<std::ptrdiff_t>(n_verts));
+    std::vector<uint32_t> he_wp(he_off.begin(), he_off.begin() + static_cast<std::ptrdiff_t>(n_verts));
+
+    for (uint32_t ti = 0; ti < static_cast<uint32_t>(n_tris); ++ti) {
+        const auto& t = mesh.tris[ti];
+        if (t[0] >= n_verts || t[1] >= n_verts || t[2] >= n_verts) continue;
+        vt_adj[vt_wp[t[0]]++] = ti;
+        vt_adj[vt_wp[t[1]]++] = ti;
+        vt_adj[vt_wp[t[2]]++] = ti;
+        for (int e = 0; e < 3; ++e) {
+            uint32_t u = t[e], v = t[(e + 1) % 3];
+            uint32_t lo = (u < v) ? u : v;
+            uint32_t hi = (u < v) ? v : u;
+            he_adj[he_wp[lo]++] = {hi, static_cast<uint8_t>(u < v ? 1 : 0)};
         }
-        const size_t cnt = j - i;
-        ++unique_undir_edges;
-        if (cnt == 1) {
-            ++res.boundary_edges;
-        } else if (cnt > 2 || nfwd != 1) {
-            ++res.non_manifold_edges;
-        }
-        i = j;
     }
 
-    // Count non-manifold vertices (incident triangles around v must form 1 edge-connected fan)
-    for (uint32_t v = 0; v < mesh.verts.size(); ++v) {
-        const auto& vt = vert_tris[v];
-        if (vt.empty()) continue;
-        // Small inline adjacency scan (typical vertex degree is 6 -> avoids per-vertex unordered_map!)
-        const size_t deg = vt.size();
-        std::vector<uint8_t> vis(deg, 0);
+    std::atomic<size_t> uniq_e_a{0}, bnd_e_a{0}, nme_a{0}, nmv_a{0};
+    parallel_for_range(n_verts, 4096, 512, [&](size_t s0, size_t s1) {
+        size_t l_uniq = 0, l_bnd = 0, l_nme = 0, l_nmv = 0;
+        std::vector<uint8_t> vis;
         std::vector<size_t> q;
-        q.reserve(deg);
-        q.push_back(0);
-        vis[0] = 1;
-        size_t reached = 0;
-        while (!q.empty()) {
-            size_t cur = q.back(); q.pop_back();
-            ++reached;
-            const auto& tc = mesh.tris[vt[cur]];
-            uint32_t c0 = (tc[0] == v) ? tc[1] : tc[0];
-            uint32_t c1 = (tc[2] == v) ? tc[1] : tc[2];
-            if (tc[1] == v) { c0 = tc[0]; c1 = tc[2]; }
-            for (size_t nxt = 0; nxt < deg; ++nxt) {
-                if (vis[nxt]) continue;
-                const auto& tn = mesh.tris[vt[nxt]];
-                if (tn[0] == c0 || tn[1] == c0 || tn[2] == c0 ||
-                    tn[0] == c1 || tn[1] == c1 || tn[2] == c1) {
-                    vis[nxt] = 1;
-                    q.push_back(nxt);
+        vis.reserve(32);
+        q.reserve(32);
+        for (size_t v = s0; v < s1; ++v) {
+            // Edge incidence in tiny (~3-6 elem) bucket for lo == v
+            uint32_t hs = he_off[v], he = he_off[v + 1];
+            for (uint32_t i = hs + 1; i < he; ++i) {
+                BucketHE key = he_adj[i];
+                uint32_t j = i;
+                while (j > hs && he_adj[j - 1].hi > key.hi) { he_adj[j] = he_adj[j - 1]; --j; }
+                he_adj[j] = key;
+            }
+            for (uint32_t i = hs; i < he; ) {
+                uint32_t j = i + 1;
+                uint32_t nfwd = he_adj[i].fwd;
+                while (j < he && he_adj[j].hi == he_adj[i].hi) { nfwd += he_adj[j].fwd; ++j; }
+                const uint32_t cnt = j - i;
+                ++l_uniq;
+                if (cnt == 1) ++l_bnd;
+                else if (cnt > 2 || nfwd != 1) ++l_nme;
+                i = j;
+            }
+            // Non-manifold vertex fan connectivity check (zero per-vertex allocs!)
+            const uint32_t vs = vt_off[v], ve = vt_off[v + 1];
+            const size_t deg = ve - vs;
+            if (deg == 0) continue;
+            vis.assign(deg, 0);
+            q.clear();
+            q.push_back(0);
+            vis[0] = 1;
+            size_t reached = 0;
+            while (!q.empty()) {
+                size_t cur = q.back(); q.pop_back();
+                ++reached;
+                const auto& tc = mesh.tris[vt_adj[vs + cur]];
+                uint32_t c0 = (tc[0] == v) ? tc[1] : tc[0];
+                uint32_t c1 = (tc[2] == v) ? tc[1] : tc[2];
+                if (tc[1] == v) { c0 = tc[0]; c1 = tc[2]; }
+                for (size_t nxt = 0; nxt < deg; ++nxt) {
+                    if (vis[nxt]) continue;
+                    const auto& tn = mesh.tris[vt_adj[vs + nxt]];
+                    if (tn[0] == c0 || tn[1] == c0 || tn[2] == c0 ||
+                        tn[0] == c1 || tn[1] == c1 || tn[2] == c1) {
+                        vis[nxt] = 1;
+                        q.push_back(nxt);
+                    }
                 }
             }
+            if (reached != deg) ++l_nmv;
         }
-        if (reached != deg) {
-            ++res.non_manifold_verts;
-        }
-    }
+        uniq_e_a.fetch_add(l_uniq, std::memory_order_relaxed);
+        bnd_e_a.fetch_add(l_bnd, std::memory_order_relaxed);
+        nme_a.fetch_add(l_nme, std::memory_order_relaxed);
+        nmv_a.fetch_add(l_nmv, std::memory_order_relaxed);
+    });
+    const size_t unique_undir_edges = uniq_e_a.load(std::memory_order_relaxed);
+    res.boundary_edges = bnd_e_a.load(std::memory_order_relaxed);
+    res.non_manifold_edges = nme_a.load(std::memory_order_relaxed);
+    res.non_manifold_verts = nmv_a.load(std::memory_order_relaxed);
 
     // Connected components (vertex graph) and Euler characteristic V - E + F
     size_t used_verts = 0;
-    std::vector<bool> vvis(mesh.verts.size(), false);
-    for (uint32_t v = 0; v < mesh.verts.size(); ++v) {
-        if (!vert_tris[v].empty()) ++used_verts;
+    std::vector<uint8_t> vvis(n_verts, 0);
+    for (size_t v = 0; v < n_verts; ++v) {
+        if (vt_off[v] != vt_off[v + 1]) ++used_verts;
     }
-    for (uint32_t v = 0; v < mesh.verts.size(); ++v) {
-        if (vert_tris[v].empty() || vvis[v]) continue;
+    std::vector<uint32_t> st;
+    st.reserve(n_verts / 8 + 64);
+    for (uint32_t v = 0; v < static_cast<uint32_t>(n_verts); ++v) {
+        if (vt_off[v] == vt_off[v + 1] || vvis[v]) continue;
         ++res.connected_components;
-        std::vector<uint32_t> st = {v};
-        vvis[v] = true;
+        st.clear();
+        st.push_back(v);
+        vvis[v] = 1;
         while (!st.empty()) {
             uint32_t u = st.back(); st.pop_back();
-            for (uint32_t ti : vert_tris[u]) {
-                for (uint32_t w : mesh.tris[ti]) {
-                    if (w < mesh.verts.size() && !vvis[w]) {
-                        vvis[w] = true;
+            for (uint32_t idx = vt_off[u]; idx < vt_off[u + 1]; ++idx) {
+                for (uint32_t w : mesh.tris[vt_adj[idx]]) {
+                    if (w < n_verts && !vvis[w]) {
+                        vvis[w] = 1;
                         st.push_back(w);
                     }
                 }
@@ -502,20 +540,18 @@ inline TopologyAuditResult audit_mesh_exact(const TriMesh& mesh) {
     }
     res.euler_chi = static_cast<int64_t>(used_verts)
                   - static_cast<int64_t>(unique_undir_edges)
-                  + static_cast<int64_t>(mesh.tris.size());
+                  + static_cast<int64_t>(n_tris);
 
-    // 2. Phase 50: Exact self-intersection audit via flat CSR uniform grid + zero-dependency parallel_for_range
-    //    + canonical min-shared-cell deduplication + sound FP64 separation filter -> FixedInt<13> exact fallback.
-    //    (Zero per-cell heap allocs & 100% bit-identical SI count, 20-35x faster under non-OpenMP compilers!)
+    // 2. Phase 50/51: Exact self-intersection audit via flat CSR uniform grid + precomputed planes
     double gx0 = 1e30, gy0 = 1e30, gz0 = 1e30;
     double gx1 = -1e30, gy1 = -1e30, gz1 = -1e30;
-    const size_t n_tris = mesh.tris.size();
     std::vector<detail::BBox3> tbox(n_tris);
+    std::vector<detail::AuditPlaneCache> tplane(use_fp64_filter ? n_tris : 0);
     const double box_eps = std::max(1e-9, max_abs_coord * 1e-11);
     parallel_for_range(n_tris, 8192, 512, [&](size_t s0, size_t s1) {
         for (size_t i = s0; i < s1; ++i) {
             const auto& t = mesh.tris[i];
-            if (t[0] >= mesh.verts.size() || t[1] >= mesh.verts.size() || t[2] >= mesh.verts.size()) {
+            if (t[0] >= n_verts || t[1] >= n_verts || t[2] >= n_verts) {
                 tbox[i] = {0, 0, 0, -1, -1, -1};
                 continue;
             }
@@ -526,6 +562,15 @@ inline TopologyAuditResult audit_mesh_exact(const TriMesh& mesh) {
                 std::min({a.x, b.x, c.x}) - box_eps, std::min({a.y, b.y, c.y}) - box_eps, std::min({a.z, b.z, c.z}) - box_eps,
                 std::max({a.x, b.x, c.x}) + box_eps, std::max({a.y, b.y, c.y}) + box_eps, std::max({a.z, b.z, c.z}) + box_eps
             };
+            if (use_fp64_filter) {
+                const Vec3d n = cross(b - a, c - a);
+                const double nm = norm(n);
+                if (nm >= 1e-14) {
+                    tplane[i] = {n, std::max(1e-6 * nm, audit_scale_err), 1};
+                } else {
+                    tplane[i] = {{0, 0, 0}, 0.0, 0};
+                }
+            }
         }
     });
     for (size_t i = 0; i < n_tris; ++i) {
@@ -612,7 +657,7 @@ inline TopologyAuditResult audit_mesh_exact(const TriMesh& mesh) {
                         cz != std::max(c1.iz0, c2.iz0)) continue;
                     if (!b1.overlaps(tbox[t2])) continue;
                     if (use_fp64_filter &&
-                        detail::audit_fast_separated_safe(mesh.tris[t1], mesh.tris[t2], mesh.verts, audit_scale_err)) {
+                        detail::audit_fast_separated_safe_cached(mesh.tris[t1], mesh.tris[t2], tplane[t1], tplane[t2], mesh.verts)) {
                         continue;
                     }
                     if (detail::triangles_self_intersect_exact(mesh.tris[t1], mesh.tris[t2], exact_v)) {

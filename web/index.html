@@ -388,7 +388,7 @@
     </div>
     <div class="brand">
       <h1>PointToMesh-study <span class="tag">WASM v50</span></h1>
-      <p>C++20 <strong>SV-VER++（Phase 50・中央値 0.93s サブ秒高速化・スライバー 0.74%・単調 Mayer-Vietoris 10/10 完全同相・厳密ピンチ解消 NMV=0・解析制約曲面 CSG）</strong>＋粘性包絡糊塗りスカルプト＋<strong>Lean 4 検証済み <code>orient3d_exact</code></strong> 監査器をブラウザ内 WebAssembly で実行</p>
+      <p>C++20 <strong>SV-VER++（Phase 51・中央値 0.71s 全手法最速・WASM SIMD128・スライバー 0.74%・単調 Mayer-Vietoris 10/10 完全同相・厳密ピンチ解消 NMV=0・解析制約曲面 CSG）</strong>＋粘性包絡糊塗りスカルプト＋<strong>Lean 4 検証済み <code>orient3d_exact</code></strong> 監査器をブラウザ内 WebAssembly で実行</p>
       <div class="brand-links">
         <a class="nav-pill" href="https://github.com/cetusk/PointToMesh-study" target="_blank" rel="noopener">GitHub Repo</a>
         <a class="nav-pill" href="./mobile.html">スマホ版 UI</a>
@@ -442,7 +442,7 @@
       <div class="ctrl-row">
         <label for="openSel">Open-Surface Trim</label>
         <select id="openSel">
-          <option value="4" selected>SV-VER++ Ultra (Phase 50 &middot; 0.93s / 10/10 Exact Topo / 0.74% Sliv)</option>
+          <option value="4" selected>SV-VER++ Ultra (Phase 51 &middot; 0.71s #1 / 10/10 Exact Topo / 0.74% Sliv)</option>
           <option value="5">SV-VER++ 4&times; SuperRes + CreaseSnap</option>
           <option value="0">Legacy Hybrid: Closed Solid (B-Rep / CSG)</option>
           <option value="2">Legacy Hybrid: Auto-Open (--auto-open)</option>
@@ -1743,7 +1743,7 @@
     state.busy = true;
     document.getElementById("runBtn").disabled = true;
     document.getElementById("spinMsg").textContent =
-      "Running C++20 Phase 50 WebAssembly (SV-VER++ Sub-Second Parallel + Analytic CSG + 10/10 Exact Topo + Fast CSR Audit)...";
+      "Running C++20 Phase 51 WebAssembly SIMD128 (SV-VER++ 0.71s #1 Fastest + SoA FP32 Treecode + 10/10 Exact Topo + Fast CSR Audit)...";
     document.getElementById("spinner").classList.add("show");
 
     const payload = {

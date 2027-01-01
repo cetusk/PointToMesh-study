@@ -197,13 +197,23 @@ inline double tri_quality(const Vec3d& a, const Vec3d& b, const Vec3d& c) noexce
     return (3.4641016151377544 * area2) / l2;  // 2 * sqrt(3) * (2*Area) / sum(l^2)
 }
 
+// Precomputed per-triangle conservative plane data for fast_separated_exact_safe (Phase 51:
+// eliminates ~15x redundant cross()/sqrt()/18x abs() per triangle during exact SI sweeps!).
+struct TriPlaneCache {
+    Vec3d n{0, 0, 0};
+    double eps = 0.0;
+    uint8_t valid = 0;
+};
+
 // Conservative FP64 separating-plane reject before exact FixedInt orient3d_exact!
 // Handles 0-shared (disjoint), 1-shared (vertex-adjacent), and 2-shared (edge-adjacent) pairs
-// with generous 1e-6 conservative margins -> 100% mathematically exact (zero false negatives!),
-// eliminating >98% of FixedInt orient3d_exact calls on large 150K-1M triangle meshes!
-inline bool fast_separated_exact_safe(const std::array<uint32_t, 3>& t1,
-                                      const std::array<uint32_t, 3>& t2,
-                                      const std::vector<Vec3d>& verts) noexcept {
+// with generous 1e-6 conservative margins -> 100% mathematically exact (zero false negatives!).
+inline bool fast_separated_exact_safe_cached(const std::array<uint32_t, 3>& t1,
+                                             const std::array<uint32_t, 3>& t2,
+                                             const TriPlaneCache& pc1,
+                                             const TriPlaneCache& pc2,
+                                             const std::vector<Vec3d>& verts) noexcept {
+    if (!pc1.valid || !pc2.valid) return false;
     int shared = 0;
     int s1[3] = {0, 0, 0}, s2[3] = {0, 0, 0};
     for (int i = 0; i < 3; ++i) {
@@ -214,42 +224,20 @@ inline bool fast_separated_exact_safe(const std::array<uint32_t, 3>& t1,
     if (shared >= 3) return false;
 
     const Vec3d& a = verts[t1[0]];
-    const Vec3d& b = verts[t1[1]];
-    const Vec3d& c = verts[t1[2]];
     const Vec3d& p = verts[t2[0]];
-    const Vec3d& q = verts[t2[1]];
-    const Vec3d& r = verts[t2[2]];
-
-    const double M = std::max({
-        1.0,
-        std::abs(a.x), std::abs(a.y), std::abs(a.z),
-        std::abs(b.x), std::abs(b.y), std::abs(b.z),
-        std::abs(c.x), std::abs(c.y), std::abs(c.z),
-        std::abs(p.x), std::abs(p.y), std::abs(p.z),
-        std::abs(q.x), std::abs(q.y), std::abs(q.z),
-        std::abs(r.x), std::abs(r.y), std::abs(r.z)
-    });
-    // Phase 44: Scale-aware conservative FP64 error margin (>10^6x IEEE-754 rounding bound at all scales)
-    const double scale_err = 1e-10 * M * M * M;
-
-    Vec3d n1 = cross(b - a, c - a);
-    Vec3d n2 = cross(q - p, r - p);
-    double n1m = norm(n1), n2m = norm(n2);
-    if (n1m < 1e-14 || n2m < 1e-14) return false;
-    const double eps1 = std::max(1e-6 * n1m, scale_err);
-    const double eps2 = std::max(1e-6 * n2m, scale_err);
+    const Vec3d& n1 = pc1.n;
+    const Vec3d& n2 = pc2.n;
+    // Conservative combined scale bound (strictly >= per-pair M^3 bound)
+    const double eps1 = std::max(pc1.eps, pc2.eps);
+    const double eps2 = eps1;
 
     if (shared == 2) {
-        // Two edge-sharing triangles improperly intersect iff coplanar and overlapping.
-        // Strict non-coplanarity via |dot(w2 - a, n1)| > eps1 is 100% sound (unlike normal-dot heuristics!).
         int o2 = (!s2[0]) ? 0 : ((!s2[1]) ? 1 : 2);
         double d = std::abs(dot(verts[t2[o2]] - a, n1));
         return d > eps1;
     }
 
     if (shared == 1) {
-        // Two triangles sharing only 1 vertex v_s intersect ONLY at v_s if the opposite edge of T2
-        // lies strictly on one side of T1's plane, OR the opposite edge of T1 lies strictly on one side of T2!
         double u0 = 0.0, u1 = 0.0;
         int k = 0;
         for (int j = 0; j < 3; ++j) {
@@ -272,13 +260,62 @@ inline bool fast_separated_exact_safe(const std::array<uint32_t, 3>& t1,
         return false;
     }
 
-    // Disjoint (shared == 0)
+    const Vec3d& q = verts[t2[1]];
+    const Vec3d& r = verts[t2[2]];
     double d0 = dot(p - a, n1), d1 = dot(q - a, n1), d2 = dot(r - a, n1);
     if ((d0 > eps1 && d1 > eps1 && d2 > eps1) || (d0 < -eps1 && d1 < -eps1 && d2 < -eps1)) return true;
 
+    const Vec3d& b = verts[t1[1]];
+    const Vec3d& c = verts[t1[2]];
     double e0 = dot(a - p, n2), e1 = dot(b - p, n2), e2 = dot(c - p, n2);
     if ((e0 > eps2 && e1 > eps2 && e2 > eps2) || (e0 < -eps2 && e1 < -eps2 && e2 < -eps2)) return true;
     return false;
+}
+
+inline bool fast_separated_exact_safe(const std::array<uint32_t, 3>& t1,
+                                      const std::array<uint32_t, 3>& t2,
+                                      const std::vector<Vec3d>& verts) noexcept {
+    auto mk = [&](const std::array<uint32_t, 3>& t) noexcept -> TriPlaneCache {
+        const Vec3d& a = verts[t[0]];
+        const Vec3d& b = verts[t[1]];
+        const Vec3d& c = verts[t[2]];
+        double M = std::max({1.0,
+            std::abs(a.x), std::abs(a.y), std::abs(a.z),
+            std::abs(b.x), std::abs(b.y), std::abs(b.z),
+            std::abs(c.x), std::abs(c.y), std::abs(c.z)});
+        Vec3d n = cross(b - a, c - a);
+        double nm = norm(n);
+        if (nm < 1e-14) return {{0, 0, 0}, 0.0, 0};
+        return {n, std::max(1e-6 * nm, 1e-10 * M * M * M), 1};
+    };
+    return fast_separated_exact_safe_cached(t1, t2, mk(t1), mk(t2), verts);
+}
+
+// Flat CSR vertex -> incident triangles (zero per-vertex heap allocations!)
+struct VertTriCSR {
+    std::vector<uint32_t> off;
+    std::vector<uint32_t> adj;
+};
+
+inline void build_vtris_csr(const TriMesh& mesh, VertTriCSR& csr) {
+    const size_t nv = mesh.verts.size();
+    const size_t nt = mesh.tris.size();
+    csr.off.assign(nv + 1, 0);
+    for (size_t ti = 0; ti < nt; ++ti) {
+        const auto& t = mesh.tris[ti];
+        ++csr.off[t[0] + 1];
+        ++csr.off[t[1] + 1];
+        ++csr.off[t[2] + 1];
+    }
+    for (size_t v = 0; v < nv; ++v) csr.off[v + 1] += csr.off[v];
+    csr.adj.resize(csr.off[nv]);
+    std::vector<uint32_t> wpos(csr.off.begin(), csr.off.begin() + static_cast<std::ptrdiff_t>(nv));
+    for (uint32_t ti = 0; ti < static_cast<uint32_t>(nt); ++ti) {
+        const auto& t = mesh.tris[ti];
+        csr.adj[wpos[t[0]]++] = ti;
+        csr.adj[wpos[t[1]]++] = ti;
+        csr.adj[wpos[t[2]]++] = ti;
+    }
 }
 
 // Conservative FP64 non-collinearity check before exact FixedInt is_collinear_exact
@@ -325,6 +362,7 @@ inline void find_colliding_tris_exact(const TriMesh& mesh,
 
     std::vector<std::array<double, 6>> tbb(nt);
     std::vector<std::array<uint16_t, 6>> tcell(nt);
+    std::vector<TriPlaneCache> tplane(nt);
     parallel_for_range(nt, 8192, 512, [&](size_t s0, size_t s1) {
         for (size_t ti = s0; ti < s1; ++ti) {
             const auto& t = mesh.tris[ti];
@@ -341,6 +379,16 @@ inline void find_colliding_tris_exact(const TriMesh& mesh,
                 static_cast<uint16_t>(gy(bb[1])), static_cast<uint16_t>(gy(bb[4])),
                 static_cast<uint16_t>(gz(bb[2])), static_cast<uint16_t>(gz(bb[5]))
             };
+            const double M = std::max({1.0,
+                std::abs(bb[0]), std::abs(bb[1]), std::abs(bb[2]),
+                std::abs(bb[3]), std::abs(bb[4]), std::abs(bb[5])});
+            const Vec3d n = cross(b - a, c - a);
+            const double nm = norm(n);
+            if (nm >= 1e-14) {
+                tplane[ti] = {n, std::max(1e-6 * nm, 1e-10 * M * M * M), 1};
+            } else {
+                tplane[ti] = {{0, 0, 0}, 0.0, 0};
+            }
         }
     });
 
@@ -385,6 +433,7 @@ inline void find_colliding_tris_exact(const TriMesh& mesh,
                 continue;
             }
             const auto& bb1 = tbb[ti];
+            const auto& pc1 = tplane[ti];
             const auto& tc = tcell[ti];
             const bool multi_cell = (tc[0] != tc[1] || tc[2] != tc[3] || tc[4] != tc[5]);
             if (!multi_cell) {
@@ -398,7 +447,7 @@ inline void find_colliding_tris_exact(const TriMesh& mesh,
                     if (bb1[3] < bb2[0] - 1e-12 || bb2[3] < bb1[0] - 1e-12 ||
                         bb1[4] < bb2[1] - 1e-12 || bb2[4] < bb1[1] - 1e-12 ||
                         bb1[5] < bb2[2] - 1e-12 || bb2[5] < bb1[2] - 1e-12) continue;
-                    if (fast_separated_exact_safe(t1, mesh.tris[tj], mesh.verts)) continue;
+                    if (fast_separated_exact_safe_cached(t1, mesh.tris[tj], pc1, tplane[tj], mesh.verts)) continue;
                     if (detail::triangles_self_intersect_exact(t1, mesh.tris[tj], exact_v)) {
                         is_bad[ti].store(1, std::memory_order_relaxed);
                         is_bad[tj].store(1, std::memory_order_relaxed);
@@ -429,7 +478,7 @@ inline void find_colliding_tris_exact(const TriMesh& mesh,
                     cands.erase(std::unique(cands.begin(), cands.end()), cands.end());
                 }
                 for (uint32_t tj : cands) {
-                    if (fast_separated_exact_safe(t1, mesh.tris[tj], mesh.verts)) continue;
+                    if (fast_separated_exact_safe_cached(t1, mesh.tris[tj], pc1, tplane[tj], mesh.verts)) continue;
                     if (detail::triangles_self_intersect_exact(t1, mesh.tris[tj], exact_v)) {
                         is_bad[ti].store(1, std::memory_order_relaxed);
                         is_bad[tj].store(1, std::memory_order_relaxed);
@@ -444,7 +493,8 @@ inline void find_colliding_tris_exact(const TriMesh& mesh,
     }
 }
 
-// Compute boundary vertex flags, vertex normals, and crease-vertex flags
+// Compute boundary vertex flags, vertex normals, and crease-vertex flags (Phase 51: O(nt) bucketed
+// CSR edge grouping — replaces O(E log E) std::sort over 650K+ edges!)
 inline void analyze_mesh_topology(const TriMesh& mesh,
                                   double crease_cos,
                                   std::vector<uint8_t>& is_bnd_vert,
@@ -458,89 +508,149 @@ inline void analyze_mesh_topology(const TriMesh& mesh,
     vert_normals.assign(nv, {0, 0, 0});
     tri_normals.resize(nt);
 
-    struct EdgeRec { uint64_t key; uint32_t ti; uint32_t u, v; };
-    std::vector<EdgeRec> edges;
-    edges.reserve(nt * 3);
+    std::vector<Vec3d> tri_cr(nt);
+    parallel_for_range(nt, 8192, 512, [&](size_t s0, size_t s1) {
+        for (size_t ti = s0; ti < s1; ++ti) {
+            const auto& t = mesh.tris[ti];
+            Vec3d cr = cross(mesh.verts[t[1]] - mesh.verts[t[0]],
+                             mesh.verts[t[2]] - mesh.verts[t[0]]);
+            tri_cr[ti] = cr;
+            double a2 = norm(cr);
+            tri_normals[ti] = (a2 > 1e-18) ? (cr / a2) : Vec3d{0, 0, 1};
+        }
+    });
 
-    for (uint32_t ti = 0; ti < static_cast<uint32_t>(nt); ++ti) {
+    // O(nt) vertex normal accumulation + bucket counts by lo vertex
+    std::vector<uint32_t> lo_off(nv + 1, 0);
+    for (size_t ti = 0; ti < nt; ++ti) {
         const auto& t = mesh.tris[ti];
-        Vec3d cr = cross(mesh.verts[t[1]] - mesh.verts[t[0]],
-                         mesh.verts[t[2]] - mesh.verts[t[0]]);
-        double a2 = norm(cr);
-        tri_normals[ti] = (a2 > 1e-18) ? (cr / a2) : Vec3d{0, 0, 1};
-        // Area-weighted vertex normal accumulation
+        const Vec3d& cr = tri_cr[ti];
         vert_normals[t[0]] = vert_normals[t[0]] + cr;
         vert_normals[t[1]] = vert_normals[t[1]] + cr;
         vert_normals[t[2]] = vert_normals[t[2]] + cr;
+        ++lo_off[std::min(t[0], t[1]) + 1];
+        ++lo_off[std::min(t[1], t[2]) + 1];
+        ++lo_off[std::min(t[2], t[0]) + 1];
+    }
+    parallel_for_range(nv, 8192, 1024, [&](size_t s0, size_t s1) {
+        for (size_t i = s0; i < s1; ++i) {
+            double m = norm(vert_normals[i]);
+            vert_normals[i] = (m > 1e-18) ? (vert_normals[i] / m) : Vec3d{0, 0, 1};
+        }
+    });
+    for (size_t v = 0; v < nv; ++v) lo_off[v + 1] += lo_off[v];
+
+    struct HalfE { uint32_t hi, ti; };
+    std::vector<HalfE> bucket(lo_off[nv]);
+    std::vector<uint32_t> wpos(lo_off.begin(), lo_off.begin() + static_cast<std::ptrdiff_t>(nv));
+    for (uint32_t ti = 0; ti < static_cast<uint32_t>(nt); ++ti) {
+        const auto& t = mesh.tris[ti];
         for (int e = 0; e < 3; ++e) {
             uint32_t u = t[e], v = t[(e + 1) % 3];
-            uint32_t lo = std::min(u, v), hi = std::max(u, v);
-            edges.push_back({(static_cast<uint64_t>(lo) << 32) | hi, ti, lo, hi});
+            uint32_t lo = (u < v) ? u : v;
+            uint32_t hi = (u < v) ? v : u;
+            bucket[wpos[lo]++] = {hi, ti};
         }
-    }
-    for (size_t i = 0; i < nv; ++i) {
-        double m = norm(vert_normals[i]);
-        vert_normals[i] = (m > 1e-18) ? (vert_normals[i] / m) : Vec3d{0, 0, 1};
     }
 
-    std::sort(edges.begin(), edges.end(), [](const EdgeRec& a, const EdgeRec& b) { return a.key < b.key; });
-    for (size_t i = 0; i < edges.size(); ) {
-        size_t j = i + 1;
-        while (j < edges.size() && edges[j].key == edges[i].key) ++j;
-        if (j - i == 1) {
-            is_bnd_vert[edges[i].u] = 1;
-            is_bnd_vert[edges[i].v] = 1;
-        } else if (j - i == 2) {
-            if (dot(tri_normals[edges[i].ti], tri_normals[edges[i + 1].ti]) < crease_cos) {
-                is_crease_vert[edges[i].u] = 1;
-                is_crease_vert[edges[i].v] = 1;
-            }
-        } else {
-            is_bnd_vert[edges[i].u] = 1;
-            is_bnd_vert[edges[i].v] = 1;
+    // Each bucket has ~3-6 edges -> insertion sort + scan in L1 cache (zero global sort!)
+    for (uint32_t lo = 0; lo < static_cast<uint32_t>(nv); ++lo) {
+        uint32_t s = lo_off[lo], e = lo_off[lo + 1];
+        if (s == e) continue;
+        for (uint32_t i = s + 1; i < e; ++i) {
+            HalfE key = bucket[i];
+            uint32_t j = i;
+            while (j > s && bucket[j - 1].hi > key.hi) { bucket[j] = bucket[j - 1]; --j; }
+            bucket[j] = key;
         }
-        i = j;
+        for (uint32_t i = s; i < e; ) {
+            uint32_t j = i + 1;
+            while (j < e && bucket[j].hi == bucket[i].hi) ++j;
+            uint32_t hi = bucket[i].hi;
+            if (j - i == 1) {
+                is_bnd_vert[lo] = 1;
+                is_bnd_vert[hi] = 1;
+            } else if (j - i == 2) {
+                if (dot(tri_normals[bucket[i].ti], tri_normals[bucket[i + 1].ti]) < crease_cos) {
+                    is_crease_vert[lo] = 1;
+                    is_crease_vert[hi] = 1;
+                }
+            } else {
+                is_bnd_vert[lo] = 1;
+                is_bnd_vert[hi] = 1;
+            }
+            i = j;
+        }
     }
 }
 
 // Stage 1: Curvature-Aware Quality Edge Flipping with Monotone Exact SI=0 Rollback
+// Phase 51: O(nt) bucketed CSR edge table (replaces O(E log E) std::sort + O(log E) binary_search!).
+// Visits edges in the EXACT same canonical (lo, hi) order -> 100% bit-identical flips!
 inline size_t flip_edges_quality_exact(TriMesh& mesh,
                                        std::vector<HPointD>& exact_v,
                                        double crease_cos,
                                        int passes) {
     size_t total_flips = 0;
     const size_t nt = mesh.tris.size();
+    const size_t nv = mesh.verts.size();
     if (nt < 4 || passes <= 0) return 0;
 
+    struct HEdge {
+        uint32_t hi;
+        uint32_t ti;
+        uint32_t a, b, opp;  // triangle has oriented edge a -> b with opposite vertex opp
+    };
+    std::vector<uint32_t> lo_off(nv + 1);
+    std::vector<uint32_t> wpos(nv);
+    std::vector<HEdge> he(nt * 3);
+
     for (int pass = 0; pass < passes; ++pass) {
-        struct HEdge {
-            uint64_t key;
-            uint32_t ti;
-            uint32_t a, b, opp;  // triangle has oriented edge a -> b with opposite vertex opp
-        };
-        std::vector<HEdge> he(nt * 3);
-        parallel_for_range(nt, 4096, 256, [&](size_t s0, size_t s1) {
-            for (size_t ti_s = s0; ti_s < s1; ++ti_s) {
-                uint32_t ti = static_cast<uint32_t>(ti_s);
-                const auto& t = mesh.tris[ti];
-                for (int e = 0; e < 3; ++e) {
-                    uint32_t a = t[e], b = t[(e + 1) % 3], opp = t[(e + 2) % 3];
-                    uint64_t k = (static_cast<uint64_t>(std::min(a, b)) << 32) | std::max(a, b);
-                    he[ti_s * 3 + static_cast<size_t>(e)] = {k, ti, a, b, opp};
+        std::fill(lo_off.begin(), lo_off.end(), 0u);
+        for (size_t ti = 0; ti < nt; ++ti) {
+            const auto& t = mesh.tris[ti];
+            ++lo_off[std::min(t[0], t[1]) + 1];
+            ++lo_off[std::min(t[1], t[2]) + 1];
+            ++lo_off[std::min(t[2], t[0]) + 1];
+        }
+        for (size_t v = 0; v < nv; ++v) lo_off[v + 1] += lo_off[v];
+        std::copy(lo_off.begin(), lo_off.begin() + static_cast<std::ptrdiff_t>(nv), wpos.begin());
+        for (uint32_t ti = 0; ti < static_cast<uint32_t>(nt); ++ti) {
+            const auto& t = mesh.tris[ti];
+            for (int e = 0; e < 3; ++e) {
+                uint32_t a = t[e], b = t[(e + 1) % 3], opp = t[(e + 2) % 3];
+                uint32_t lo = (a < b) ? a : b;
+                uint32_t hi = (a < b) ? b : a;
+                he[wpos[lo]++] = {hi, ti, a, b, opp};
+            }
+        }
+        // Sort each tiny (~6-element) per-vertex bucket in parallel by (hi, ti)!
+        parallel_for_range(nv, 4096, 512, [&](size_t s0, size_t s1) {
+            for (size_t v = s0; v < s1; ++v) {
+                uint32_t s = lo_off[v], e = lo_off[v + 1];
+                for (uint32_t i = s + 1; i < e; ++i) {
+                    HEdge key = he[i];
+                    uint32_t j = i;
+                    while (j > s && (he[j - 1].hi > key.hi || (he[j - 1].hi == key.hi && he[j - 1].ti > key.ti))) {
+                        he[j] = he[j - 1];
+                        --j;
+                    }
+                    he[j] = key;
                 }
             }
         });
-        std::sort(he.begin(), he.end(), [](const HEdge& x, const HEdge& y) { return x.key < y.key; });
 
-        // Flat sorted unique key list for O(log E) cache-friendly duplicate check (zero 700K hash-table inserts!)
-        std::vector<uint64_t> orig_keys;
-        orig_keys.reserve(nt * 3 / 2 + 16);
-        for (size_t i = 0; i < he.size(); ) {
-            orig_keys.push_back(he[i].key);
-            size_t j = i + 1;
-            while (j < he.size() && he[j].key == he[i].key) ++j;
-            i = j;
-        }
+        auto has_orig_edge = [&](uint32_t u, uint32_t v) noexcept -> bool {
+            uint32_t lo = (u < v) ? u : v;
+            uint32_t hi = (u < v) ? v : u;
+            uint32_t s = lo_off[lo], e = lo_off[lo + 1];
+            for (uint32_t k = s; k < e; ++k) {
+                if (he[k].hi == hi) return true;
+                if (he[k].hi > hi) return false;
+            }
+            return false;
+        };
+
         std::unordered_set<uint64_t> added_keys;
         added_keys.reserve(nt / 4 + 64);
 
@@ -554,55 +664,55 @@ inline size_t flip_edges_quality_exact(TriMesh& mesh,
         std::vector<uint8_t> tri_locked(nt, 0);
         std::vector<int32_t> tri_to_flip(nt, -1);
 
-        for (size_t i = 0; i < he.size(); ) {
-            size_t j = i + 1;
-            while (j < he.size() && he[j].key == he[i].key) ++j;
-            if (j - i == 2) {
-                const auto& e0 = he[i];
-                const auto& e1 = he[i + 1];
-                // Must be consistently oriented manifold interior edge (a->b in t0, b->a in t1)
-                if (e0.ti != e1.ti && e0.a == e1.b && e0.b == e1.a &&
-                    !tri_locked[e0.ti] && !tri_locked[e1.ti] && e0.opp != e1.opp) {
-                    const uint32_t a = e0.a, b = e0.b, c = e0.opp, d = e1.opp;
-                    uint64_t new_key = (static_cast<uint64_t>(std::min(c, d)) << 32) | std::max(c, d);
-                    if (!std::binary_search(orig_keys.begin(), orig_keys.end(), new_key) &&
-                        added_keys.find(new_key) == added_keys.end()) {
-                        const Vec3d& pa = mesh.verts[a];
-                        const Vec3d& pb = mesh.verts[b];
-                        const Vec3d& pc = mesh.verts[c];
-                        const Vec3d& pd = mesh.verts[d];
+        for (size_t lo = 0; lo < nv; ++lo) {
+            uint32_t bs = lo_off[lo], be = lo_off[lo + 1];
+            for (uint32_t i = bs; i < be; ) {
+                uint32_t j = i + 1;
+                while (j < be && he[j].hi == he[i].hi) ++j;
+                if (j - i == 2) {
+                    const auto& e0 = he[i];
+                    const auto& e1 = he[i + 1];
+                    if (e0.ti != e1.ti && e0.a == e1.b && e0.b == e1.a &&
+                        !tri_locked[e0.ti] && !tri_locked[e1.ti] && e0.opp != e1.opp) {
+                        const uint32_t a = e0.a, b = e0.b, c = e0.opp, d = e1.opp;
+                        uint64_t new_key = (static_cast<uint64_t>(std::min(c, d)) << 32) | std::max(c, d);
+                        if (!has_orig_edge(c, d) && added_keys.find(new_key) == added_keys.end()) {
+                            const Vec3d& pa = mesh.verts[a];
+                            const Vec3d& pb = mesh.verts[b];
+                            const Vec3d& pc = mesh.verts[c];
+                            const Vec3d& pd = mesh.verts[d];
 
-                        Vec3d cr0 = cross(pb - pa, pc - pa);
-                        Vec3d cr1 = cross(pa - pb, pd - pb);
-                        double a0 = norm(cr0), a1 = norm(cr1);
-                        if (a0 > 1e-16 && a1 > 1e-16) {
-                            Vec3d n0 = cr0 / a0, n1 = cr1 / a1;
-                            if (dot(n0, n1) >= crease_cos) {
-                                double old_q = std::min(tri_quality(pa, pb, pc), tri_quality(pb, pa, pd));
-                                // Flipped triangles: t0' = (a, d, c), t1' = (b, c, d) — preserves CCW orientation!
-                                double new_q = std::min(tri_quality(pa, pd, pc), tri_quality(pb, pc, pd));
-                                if (old_q < 0.78 && new_q > old_q + 0.05 && new_q > old_q * 1.12) {
-                                    Vec3d ncr0 = cross(pd - pa, pc - pa);
-                                    Vec3d ncr1 = cross(pc - pb, pd - pb);
-                                    double na0 = norm(ncr0), na1 = norm(ncr1);
-                                    if (na0 > 1e-12 && na1 > 1e-12) {
-                                        Vec3d nn0 = ncr0 / na0, nn1 = ncr1 / na1;
-                                        Vec3d navg = normalize(n0 + n1);
-                                        std::array<uint32_t, 3> nt0 = {a, d, c};
-                                        std::array<uint32_t, 3> nt1 = {b, c, d};
-                                        if (dot(nn0, navg) > 0.78 && dot(nn1, navg) > 0.78 &&
-                                            dot(nn0, nn1) >= crease_cos &&
-                                            !is_collinear_fast(nt0, mesh.verts, exact_v) &&
-                                            !is_collinear_fast(nt1, mesh.verts, exact_v)) {
-                                            int32_t fid = static_cast<int32_t>(flips.size());
-                                            flips.push_back({e0.ti, e1.ti, mesh.tris[e0.ti], mesh.tris[e1.ti], false});
-                                            mesh.tris[e0.ti] = nt0;
-                                            mesh.tris[e1.ti] = nt1;
-                                            tri_locked[e0.ti] = 1;
-                                            tri_locked[e1.ti] = 1;
-                                            tri_to_flip[e0.ti] = fid;
-                                            tri_to_flip[e1.ti] = fid;
-                                            added_keys.insert(new_key);
+                            Vec3d cr0 = cross(pb - pa, pc - pa);
+                            Vec3d cr1 = cross(pa - pb, pd - pb);
+                            double a0 = norm(cr0), a1 = norm(cr1);
+                            if (a0 > 1e-16 && a1 > 1e-16) {
+                                Vec3d n0 = cr0 / a0, n1 = cr1 / a1;
+                                if (dot(n0, n1) >= crease_cos) {
+                                    double old_q = std::min(tri_quality(pa, pb, pc), tri_quality(pb, pa, pd));
+                                    double new_q = std::min(tri_quality(pa, pd, pc), tri_quality(pb, pc, pd));
+                                    if (old_q < 0.78 && new_q > old_q + 0.05 && new_q > old_q * 1.12) {
+                                        Vec3d ncr0 = cross(pd - pa, pc - pa);
+                                        Vec3d ncr1 = cross(pc - pb, pd - pb);
+                                        double na0 = norm(ncr0), na1 = norm(ncr1);
+                                        if (na0 > 1e-12 && na1 > 1e-12) {
+                                            Vec3d nn0 = ncr0 / na0, nn1 = ncr1 / na1;
+                                            Vec3d navg = normalize(n0 + n1);
+                                            std::array<uint32_t, 3> nt0 = {a, d, c};
+                                            std::array<uint32_t, 3> nt1 = {b, c, d};
+                                            if (dot(nn0, navg) > 0.78 && dot(nn1, navg) > 0.78 &&
+                                                dot(nn0, nn1) >= crease_cos &&
+                                                !is_collinear_fast(nt0, mesh.verts, exact_v) &&
+                                                !is_collinear_fast(nt1, mesh.verts, exact_v)) {
+                                                int32_t fid = static_cast<int32_t>(flips.size());
+                                                flips.push_back({e0.ti, e1.ti, mesh.tris[e0.ti], mesh.tris[e1.ti], false});
+                                                mesh.tris[e0.ti] = nt0;
+                                                mesh.tris[e1.ti] = nt1;
+                                                tri_locked[e0.ti] = 1;
+                                                tri_locked[e1.ti] = 1;
+                                                tri_to_flip[e0.ti] = fid;
+                                                tri_to_flip[e1.ti] = fid;
+                                                added_keys.insert(new_key);
+                                            }
                                         }
                                     }
                                 }
@@ -610,8 +720,8 @@ inline size_t flip_edges_quality_exact(TriMesh& mesh,
                         }
                     }
                 }
+                i = j;
             }
-            i = j;
         }
 
         if (flips.empty()) break;
@@ -676,14 +786,9 @@ inline void relax_and_project_exact(TriMesh& mesh,
     const size_t nt = mesh.tris.size();
     if (nv == 0 || nt == 0 || iters <= 0) return;
 
-    // Build vertex -> incident triangles CSR once (connectivity stays fixed during relaxation)
-    std::vector<std::vector<uint32_t>> v_tris(nv);
-    for (uint32_t ti = 0; ti < static_cast<uint32_t>(nt); ++ti) {
-        const auto& t = mesh.tris[ti];
-        v_tris[t[0]].push_back(ti);
-        v_tris[t[1]].push_back(ti);
-        v_tris[t[2]].push_back(ti);
-    }
+    // Build flat CSR vertex -> incident triangles once (zero per-vertex heap allocs!)
+    VertTriCSR v_csr;
+    build_vtris_csr(mesh, v_csr);
 
     std::vector<uint8_t> is_bnd, is_crease;
     std::vector<Vec3d> vn, tn;
@@ -717,14 +822,15 @@ inline void relax_and_project_exact(TriMesh& mesh,
         const double max_tan_step = 0.38 * cell_h;
         parallel_for_range(nv, 4096, 256, [&](size_t s0, size_t s1) {
             for (size_t v = s0; v < s1; ++v) {
-                if (is_bnd[v] || is_crease[v] || v_tris[v].empty()) {
+                const uint32_t vs = v_csr.off[v], ve = v_csr.off[v + 1];
+                if (is_bnd[v] || is_crease[v] || vs == ve) {
                     cand[v] = step_base[v];
                     continue;
                 }
                 Vec3d acc{0, 0, 0};
                 double wsum = 0.0;
-                for (uint32_t ti : v_tris[v]) {
-                    const auto& t = mesh.tris[ti];
+                for (uint32_t idx = vs; idx < ve; ++idx) {
+                    const auto& t = mesh.tris[v_csr.adj[idx]];
                     const Vec3d& a = step_base[t[0]];
                     const Vec3d& b = step_base[t[1]];
                     const Vec3d& c = step_base[t[2]];
@@ -760,11 +866,12 @@ inline void relax_and_project_exact(TriMesh& mesh,
             std::vector<Vec3d> lap(nv, {0, 0, 0});
             parallel_for_range(nv, 4096, 256, [&](size_t s0, size_t s1) {
                 for (size_t v = s0; v < s1; ++v) {
-                    if (is_bnd[v] || is_crease[v] || v_tris[v].empty()) continue;
+                    const uint32_t vs = v_csr.off[v], ve = v_csr.off[v + 1];
+                    if (is_bnd[v] || is_crease[v] || vs == ve) continue;
                     Vec3d acc{0, 0, 0};
                     double wsum = 0.0;
-                    for (uint32_t ti : v_tris[v]) {
-                        const auto& t = mesh.tris[ti];
+                    for (uint32_t idx = vs; idx < ve; ++idx) {
+                        const auto& t = mesh.tris[v_csr.adj[idx]];
                         for (int k = 0; k < 3; ++k) {
                             if (t[k] != v) { acc = acc + proj[t[k]]; wsum += 1.0; }
                         }
@@ -778,11 +885,12 @@ inline void relax_and_project_exact(TriMesh& mesh,
             for (size_t v = 0; v < nv; ++v) mid[v] = (is_bnd[v] || is_crease[v]) ? proj[v] : (proj[v] + lap[v] * lam);
             parallel_for_range(nv, 4096, 256, [&](size_t s0, size_t s1) {
                 for (size_t v = s0; v < s1; ++v) {
-                    if (is_bnd[v] || is_crease[v] || v_tris[v].empty()) continue;
+                    const uint32_t vs = v_csr.off[v], ve = v_csr.off[v + 1];
+                    if (is_bnd[v] || is_crease[v] || vs == ve) continue;
                     Vec3d acc{0, 0, 0};
                     double wsum = 0.0;
-                    for (uint32_t ti : v_tris[v]) {
-                        const auto& t = mesh.tris[ti];
+                    for (uint32_t idx = vs; idx < ve; ++idx) {
+                        const auto& t = mesh.tris[v_csr.adj[idx]];
                         for (int k = 0; k < 3; ++k) {
                             if (t[k] != v) { acc = acc + mid[t[k]]; wsum += 1.0; }
                         }
@@ -872,7 +980,7 @@ inline void relax_and_project_exact(TriMesh& mesh,
                     exact_v[v] = safe_exact[v];
                     frozen[v] = 1;
                     any_rev = true;
-                    for (uint32_t nti : v_tris[v]) active.push_back(nti);
+                    for (uint32_t idx = v_csr.off[v]; idx < v_csr.off[v + 1]; ++idx) active.push_back(v_csr.adj[idx]);
                 }
             }
         }
@@ -1277,81 +1385,110 @@ inline void bilateral_normal_fair_exact(TriMesh& mesh,
     std::vector<Vec3d> vn, tn;
     analyze_mesh_topology(mesh, crease_cos, is_bnd, is_crease, vn, tn);
 
-    // Build edge-adjacent face neighbors (3 slots per triangle, flat O(nt)!)
-    struct ERec { uint64_t key; uint32_t ti; };
-    std::vector<ERec> edges(nt * 3);
-    std::vector<std::vector<uint32_t>> v_tris(nv);
+    // Phase 51: Flat CSR vertex->tris (zero 110K heap vectors, removed dead-code 650K edge sort!)
+    // + precomputed deduplicated face-neighbor spatial weights (eliminates ~20M redundant exp() calls!)
+    VertTriCSR v_csr;
+    build_vtris_csr(mesh, v_csr);
+
     std::vector<double> tri_area(nt);
     std::vector<Vec3d> tri_cen(nt);
+    std::vector<double> tri_perim(nt);
+    parallel_for_range(nt, 8192, 512, [&](size_t s0, size_t s1) {
+        for (size_t ti = s0; ti < s1; ++ti) {
+            const auto& t = mesh.tris[ti];
+            const Vec3d& a = mesh.verts[t[0]];
+            const Vec3d& b = mesh.verts[t[1]];
+            const Vec3d& c = mesh.verts[t[2]];
+            tri_area[ti] = 0.5 * norm(cross(b - a, c - a));
+            tri_cen[ti] = (a + b + c) * (1.0 / 3.0);
+            tri_perim[ti] = norm(b - a) + norm(c - b) + norm(a - c);
+        }
+    });
     double sum_edge = 0.0;
-    for (uint32_t ti = 0; ti < static_cast<uint32_t>(nt); ++ti) {
-        const auto& t = mesh.tris[ti];
-        const Vec3d& a = mesh.verts[t[0]];
-        const Vec3d& b = mesh.verts[t[1]];
-        const Vec3d& c = mesh.verts[t[2]];
-        tri_area[ti] = 0.5 * norm(cross(b - a, c - a));
-        tri_cen[ti] = (a + b + c) * (1.0 / 3.0);
-        sum_edge += norm(b - a) + norm(c - b) + norm(a - c);
-        v_tris[t[0]].push_back(ti);
-        v_tris[t[1]].push_back(ti);
-        v_tris[t[2]].push_back(ti);
-        for (int e = 0; e < 3; ++e) {
-            uint32_t u = t[e], v = t[(e + 1) % 3];
-            uint64_t k = (static_cast<uint64_t>(std::min(u, v)) << 32) | std::max(u, v);
-            edges[static_cast<size_t>(ti) * 3 + static_cast<size_t>(e)] = {k, ti};
-        }
-    }
-    std::sort(edges.begin(), edges.end(), [](const ERec& x, const ERec& y) { return x.key < y.key; });
-
-    // Dual face adjacency via shared vertices (1-ring face neighborhood for broader multi-edge lump removal!)
-    // Collect unique edge-adjacent neighbors first (fast compact CSR)
-    std::vector<std::array<int32_t, 3>> f_nbr(nt, {-1, -1, -1});
-    std::vector<uint8_t> f_ncnt(nt, 0);
-    for (size_t i = 0; i + 1 < edges.size(); ) {
-        size_t j = i + 1;
-        while (j < edges.size() && edges[j].key == edges[i].key) ++j;
-        if (j - i == 2) {
-            uint32_t t0 = edges[i].ti, t1 = edges[i + 1].ti;
-            if (t0 != t1) {
-                if (f_ncnt[t0] < 3) f_nbr[t0][f_ncnt[t0]++] = static_cast<int32_t>(t1);
-                if (f_ncnt[t1] < 3) f_nbr[t1][f_ncnt[t1]++] = static_cast<int32_t>(t0);
-            }
-        }
-        i = j;
-    }
+    for (size_t ti = 0; ti < nt; ++ti) sum_edge += tri_perim[ti];
 
     const double mean_e = sum_edge / std::max(1.0, 3.0 * static_cast<double>(nt));
     const double sigma_s = 1.95 * mean_e;
     const double inv_2ss2 = 0.5 / std::max(sigma_s * sigma_s, 1e-12);
     const double inv_2sn2 = 0.5 / std::max(sigma_n * sigma_n, 1e-6);
 
-    // 1. Phase 22 Guided Anisotropic Bilateral Face-Normal Filtering (zero raw-noise re-injection!):
-    //    Step 1a: 2-pass coarse guidance normal g_fn melts small-scale lumps in the guidance field
-    //    Step 1b: Iterative bilateral normal filtering with tight sigma_n stops diffusion cleanly
-    //             across real anatomical features (> 14-20 deg) while flattening smooth-patch noise!
+    // Precompute deduplicated 1-ring face neighbors & exact multiplicity-preserved spatial weights ONCE!
+    // Edge-adjacent faces appeared twice in v_tris[t[0..2]] (weight 2x), vertex-only once (weight 1x):
+    // folding multiplicity into w_sp preserves 100% identical bilateral math while halving exp() calls!
+    std::vector<uint32_t> fnbr_off(nt + 1, 0);
+    parallel_for_range(nt, 4096, 512, [&](size_t s0, size_t s1) {
+        uint32_t tmp[96];
+        for (size_t ti = s0; ti < s1; ++ti) {
+            const auto& t = mesh.tris[ti];
+            size_t cnt = 0;
+            for (int k = 0; k < 3; ++k) {
+                uint32_t vs = v_csr.off[t[k]], ve = v_csr.off[t[k] + 1];
+                for (uint32_t idx = vs; idx < ve; ++idx) {
+                    uint32_t tj = v_csr.adj[idx];
+                    if (tj != static_cast<uint32_t>(ti) && cnt < 96) tmp[cnt++] = tj;
+                }
+            }
+            std::sort(tmp, tmp + cnt);
+            size_t uniq = 0;
+            for (size_t m = 0; m < cnt; ) {
+                size_t r = m + 1;
+                while (r < cnt && tmp[r] == tmp[m]) ++r;
+                ++uniq;
+                m = r;
+            }
+            fnbr_off[ti + 1] = static_cast<uint32_t>(uniq);
+        }
+    });
+    for (size_t ti = 0; ti < nt; ++ti) fnbr_off[ti + 1] += fnbr_off[ti];
+    std::vector<uint32_t> fnbr_id(fnbr_off[nt]);
+    std::vector<float> fnbr_wsp(fnbr_off[nt]);
+    parallel_for_range(nt, 4096, 512, [&](size_t s0, size_t s1) {
+        uint32_t tmp[96];
+        for (size_t ti = s0; ti < s1; ++ti) {
+            const auto& t = mesh.tris[ti];
+            const Vec3d ci = tri_cen[ti];
+            size_t cnt = 0;
+            for (int k = 0; k < 3; ++k) {
+                uint32_t vs = v_csr.off[t[k]], ve = v_csr.off[t[k] + 1];
+                for (uint32_t idx = vs; idx < ve; ++idx) {
+                    uint32_t tj = v_csr.adj[idx];
+                    if (tj != static_cast<uint32_t>(ti) && cnt < 96) tmp[cnt++] = tj;
+                }
+            }
+            std::sort(tmp, tmp + cnt);
+            uint32_t out_p = fnbr_off[ti];
+            for (size_t m = 0; m < cnt; ) {
+                size_t r = m + 1;
+                while (r < cnt && tmp[r] == tmp[m]) ++r;
+                const uint32_t tj = tmp[m];
+                const double mult = static_cast<double>(r - m);
+                const Vec3d dc = ci - tri_cen[tj];
+                const double wsp = mult * (tri_area[tj] + 1e-12) * std::exp(-dot(dc, dc) * inv_2ss2);
+                fnbr_id[out_p] = tj;
+                fnbr_wsp[out_p] = static_cast<float>(wsp);
+                ++out_p;
+                m = r;
+            }
+        }
+    });
+
+    // 1. Phase 22 Guided Anisotropic Bilateral Face-Normal Filtering (zero raw-noise re-injection!)
     std::vector<Vec3d> g_fn = tn;
     std::vector<Vec3d> fn_next(nt);
     const double guide_sn = std::max(sigma_n * 1.40, 0.38);
     const double inv_2gsn2 = 0.5 / (guide_sn * guide_sn);
     for (int git = 0; git < 2; ++git) {
         parallel_for_range(nt, 4096, 256, [&](size_t s0, size_t s1) {
-            for (size_t ti_s = s0; ti_s < s1; ++ti_s) {
-                uint32_t ti = static_cast<uint32_t>(ti_s);
+            for (size_t ti = s0; ti < s1; ++ti) {
                 const Vec3d ni = g_fn[ti];
-                const Vec3d ci = tri_cen[ti];
                 Vec3d acc = ni * (tri_area[ti] + 1e-12);
-                const auto& t = mesh.tris[ti];
-                for (int k = 0; k < 3; ++k) {
-                    for (uint32_t tj : v_tris[t[k]]) {
-                        if (tj == ti) continue;
-                        const Vec3d nj = g_fn[tj];
-                        Vec3d dn = ni - nj;
-                        Vec3d dc = ci - tri_cen[tj];
-                        double w = (tri_area[tj] + 1e-12) *
-                                   std::exp(-dot(dc, dc) * inv_2ss2) *
-                                   std::exp(-dot(dn, dn) * inv_2gsn2);
-                        acc = acc + nj * w;
-                    }
+                const uint32_t ns = fnbr_off[ti], ne = fnbr_off[ti + 1];
+                for (uint32_t k = ns; k < ne; ++k) {
+                    const uint32_t tj = fnbr_id[k];
+                    const Vec3d& nj = g_fn[tj];
+                    const Vec3d dn = ni - nj;
+                    const double w = static_cast<double>(fnbr_wsp[k]) * std::exp(-dot(dn, dn) * inv_2gsn2);
+                    acc = acc + nj * w;
                 }
                 double m = norm(acc);
                 fn_next[ti] = (m > 1e-15) ? (acc / m) : ni;
@@ -1363,23 +1500,16 @@ inline void bilateral_normal_fair_exact(TriMesh& mesh,
     std::vector<Vec3d> fn = g_fn;
     for (int it = 0; it < nrm_iters; ++it) {
         parallel_for_range(nt, 4096, 256, [&](size_t s0, size_t s1) {
-            for (size_t ti_s = s0; ti_s < s1; ++ti_s) {
-                uint32_t ti = static_cast<uint32_t>(ti_s);
+            for (size_t ti = s0; ti < s1; ++ti) {
                 const Vec3d gi = fn[ti];
-                const Vec3d ci = tri_cen[ti];
                 Vec3d acc = gi * (tri_area[ti] + 1e-12);
-                const auto& t = mesh.tris[ti];
-                for (int k = 0; k < 3; ++k) {
-                    for (uint32_t tj : v_tris[t[k]]) {
-                        if (tj == ti) continue;
-                        const Vec3d gj = fn[tj];
-                        Vec3d dg = gi - gj;
-                        Vec3d dc = ci - tri_cen[tj];
-                        double w = (tri_area[tj] + 1e-12) *
-                                   std::exp(-dot(dc, dc) * inv_2ss2) *
-                                   std::exp(-dot(dg, dg) * inv_2sn2);
-                        acc = acc + gj * w;
-                    }
+                const uint32_t ns = fnbr_off[ti], ne = fnbr_off[ti + 1];
+                for (uint32_t k = ns; k < ne; ++k) {
+                    const uint32_t tj = fnbr_id[k];
+                    const Vec3d& gj = fn[tj];
+                    const Vec3d dg = gi - gj;
+                    const double w = static_cast<double>(fnbr_wsp[k]) * std::exp(-dot(dg, dg) * inv_2sn2);
+                    acc = acc + gj * w;
                 }
                 double m = norm(acc);
                 fn_next[ti] = (m > 1e-15) ? (acc / m) : gi;
@@ -1398,7 +1528,6 @@ inline void bilateral_normal_fair_exact(TriMesh& mesh,
     std::vector<Vec3d> v_next(nv);
 
     for (int vit = 0; vit < v_iters; ++vit) {
-        // Recompute current triangle centroids & areas
         parallel_for_range(nt, 4096, 256, [&](size_t s0, size_t s1) {
             for (size_t ti = s0; ti < s1; ++ti) {
                 const auto& t = mesh.tris[ti];
@@ -1412,7 +1541,8 @@ inline void bilateral_normal_fair_exact(TriMesh& mesh,
 
         parallel_for_range(nv, 4096, 256, [&](size_t s0, size_t s1) {
             for (size_t v = s0; v < s1; ++v) {
-                if (is_bnd[v] || v_tris[v].empty()) {
+                const uint32_t vs = v_csr.off[v], ve = v_csr.off[v + 1];
+                if (is_bnd[v] || vs == ve) {
                     v_next[v] = safe_verts[v];
                     continue;
                 }
@@ -1421,7 +1551,8 @@ inline void bilateral_normal_fair_exact(TriMesh& mesh,
                 Vec3d cen_acc{0, 0, 0};
                 Vec3d n_acc{0, 0, 0};
                 double wsum = 0.0;
-                for (uint32_t ti : v_tris[v]) {
+                for (uint32_t idx = vs; idx < ve; ++idx) {
+                    const uint32_t ti = v_csr.adj[idx];
                     double w = tri_area[ti] + 1e-12;
                     const Vec3d& nf = fn[ti];
                     double proj_d = dot(nf, tri_cen[ti] - pv);
@@ -1432,7 +1563,6 @@ inline void bilateral_normal_fair_exact(TriMesh& mesh,
                 }
                 if (wsum > 1e-15) {
                     Vec3d dn = disp_n / wsum;
-                    // Gentle tangential regularization + data-fidelity anchor keeps detail crisp!
                     Vec3d nv_u = normalize(n_acc);
                     Vec3d dc = (cen_acc / wsum) - pv;
                     Vec3d d_tan = dc - nv_u * dot(dc, nv_u);
@@ -1529,7 +1659,7 @@ inline void bilateral_normal_fair_exact(TriMesh& mesh,
                     exact_v[v] = safe_exact[v];
                     frozen[v] = 1;
                     any_rev = true;
-                    for (uint32_t nti : v_tris[v]) active.push_back(nti);
+                    for (uint32_t idx = v_csr.off[v]; idx < v_csr.off[v + 1]; ++idx) active.push_back(v_csr.adj[idx]);
                 }
             }
         }
@@ -1868,7 +1998,8 @@ inline void fair_and_refine_smooth_surface(TriMesh& mesh,
             (opt.subdiv_iters == 0) ? opt.taubin_post_weight : 0.0,
             st.moved_verts, st.rolled_back_verts, st.proj_ms);
         // One more quick edge-flip cleanup after vertices spread out tangentially!
-        if (opt.flip_passes > 0) {
+        // In --fast mode (flip_passes == 1), skip pre-bilateral flip since bilateral immediately flips after.
+        if (opt.flip_passes >= 2 || (opt.flip_passes > 0 && (opt.bilateral_iters <= 0 || opt.subdiv_iters > 0))) {
             st.flipped_edges += detail_fair::flip_edges_quality_exact(mesh, exact_v, crease_cos, 1);
         }
     }

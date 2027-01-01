@@ -1401,8 +1401,14 @@ inline TriMesh extract_analytic_csg_mesh(
                 const size_t rnt = m.tris.size();
                 if (rnv < 4 || rnt < 4) return;
                 std::vector<int> v_prim(rnv, -2);  // -2=unset, >=0=single prim, -1=crease/pinned
-                std::vector<std::vector<uint32_t>> r_vtris(rnv);
-                std::vector<int> r_tprim(rnt, -1);
+                std::vector<uint32_t> rv_off(rnv + 1, 0);
+                for (uint32_t ti = 0; ti < static_cast<uint32_t>(rnt); ++ti) {
+                    const auto& t = m.tris[ti];
+                    ++rv_off[t[0] + 1]; ++rv_off[t[1] + 1]; ++rv_off[t[2] + 1];
+                }
+                for (size_t v = 0; v < rnv; ++v) rv_off[v + 1] += rv_off[v];
+                std::vector<uint32_t> rv_adj(rv_off[rnv]);
+                std::vector<uint32_t> rv_wp(rv_off.begin(), rv_off.begin() + static_cast<std::ptrdiff_t>(rnv));
                 for (uint32_t ti = 0; ti < static_cast<uint32_t>(rnt); ++ti) {
                     const auto& t = m.tris[ti];
                     const Vec3d& a = m.verts[t[0]];
@@ -1419,10 +1425,9 @@ inline TriMesh extract_analytic_csg_mesh(
                             best_p = pk;
                         }
                     }
-                    r_tprim[ti] = best_p;
                     for (int k = 0; k < 3; ++k) {
                         uint32_t v = t[k];
-                        r_vtris[v].push_back(ti);
+                        rv_adj[rv_wp[v]++] = ti;
                         if (best_p < 0) v_prim[v] = -1;
                         else if (v_prim[v] == -2) v_prim[v] = best_p;
                         else if (v_prim[v] != best_p) v_prim[v] = -1;
@@ -1430,58 +1435,60 @@ inline TriMesh extract_analytic_csg_mesh(
                 }
                 std::vector<Vec3d> v_next(rnv);
                 for (int it = 0; it < iters; ++it) {
-                    for (size_t v = 0; v < rnv; ++v) {
-                        const int pk = v_prim[v];
-                        if (pk < 0 || r_vtris[v].empty()) { v_next[v] = m.verts[v]; continue; }
-                        const Vec3d pv = m.verts[v];
-                        Vec3d acc{0, 0, 0};
-                        double wsum = 0.0;
-                        for (uint32_t ti : r_vtris[v]) {
-                            const auto& t = m.tris[ti];
-                            const Vec3d& a = m.verts[t[0]];
-                            const Vec3d& b = m.verts[t[1]];
-                            const Vec3d& c = m.verts[t[2]];
-                            double area = 0.5 * norm(cross(b - a, c - a)) + 1e-12;
-                            Vec3d opp_mid{0, 0, 0};
-                            for (int k = 0; k < 3; ++k) if (t[k] != v) opp_mid = opp_mid + m.verts[t[k]];
-                            acc = acc + (opp_mid * 0.5) * area;
-                            wsum += area;
+                    parallel_for_range(rnv, 512, 128, [&](size_t s0, size_t s1) {
+                        for (size_t v = s0; v < s1; ++v) {
+                            const int pk = v_prim[v];
+                            const uint32_t vs = rv_off[v], ve = rv_off[v + 1];
+                            if (pk < 0 || vs == ve) { v_next[v] = m.verts[v]; continue; }
+                            const Vec3d pv = m.verts[v];
+                            Vec3d acc{0, 0, 0};
+                            double wsum = 0.0;
+                            for (uint32_t idx = vs; idx < ve; ++idx) {
+                                const auto& t = m.tris[rv_adj[idx]];
+                                const Vec3d& a = m.verts[t[0]];
+                                const Vec3d& b = m.verts[t[1]];
+                                const Vec3d& c = m.verts[t[2]];
+                                double area = 0.5 * norm(cross(b - a, c - a)) + 1e-12;
+                                Vec3d opp_mid{0, 0, 0};
+                                for (int k = 0; k < 3; ++k) if (t[k] != v) opp_mid = opp_mid + m.verts[t[k]];
+                                acc = acc + (opp_mid * 0.5) * area;
+                                wsum += area;
+                            }
+                            if (wsum <= 1e-15) { v_next[v] = pv; continue; }
+                            Vec3d target = acc / wsum;
+                            const auto& P = avho.prims[pk];
+                            Vec3d g = P.grad(pv);
+                            Vec3d d = target - pv;
+                            Vec3d d_tan = d - g * dot(d, g);
+                            Vec3d cand = pv + d_tan * 0.60;
+                            for (int pj = 0; pj < 2; ++pj) {
+                                double f = P.sdf(cand);
+                                Vec3d gn = P.grad(cand);
+                                cand = cand - gn * f;
+                            }
+                            bool ok = true;
+                            for (uint32_t idx = vs; idx < ve; ++idx) {
+                                const auto& t = m.tris[rv_adj[idx]];
+                                Vec3d p0 = (t[0] == v) ? cand : m.verts[t[0]];
+                                Vec3d p1 = (t[1] == v) ? cand : m.verts[t[1]];
+                                Vec3d p2 = (t[2] == v) ? cand : m.verts[t[2]];
+                                Vec3d old_cr = cross(m.verts[t[1]] - m.verts[t[0]], m.verts[t[2]] - m.verts[t[0]]);
+                                Vec3d new_cr = cross(p1 - p0, p2 - p0);
+                                double na = norm(new_cr);
+                                if (na < 1e-12 || dot(new_cr, old_cr) <= 0.0) { ok = false; break; }
+                            }
+                            v_next[v] = ok ? cand : pv;
                         }
-                        if (wsum <= 1e-15) { v_next[v] = pv; continue; }
-                        Vec3d target = acc / wsum;
-                        const auto& P = avho.prims[pk];
-                        Vec3d g = P.grad(pv);
-                        Vec3d d = target - pv;
-                        Vec3d d_tan = d - g * dot(d, g);
-                        Vec3d cand = pv + d_tan * 0.60;
-                        for (int pj = 0; pj < 2; ++pj) {
-                            double f = P.sdf(cand);
-                            Vec3d gn = P.grad(cand);
-                            cand = cand - gn * f;
-                        }
-                        // Ensure every incident triangle preserves outward orientation and positive area
-                        bool ok = true;
-                        for (uint32_t ti : r_vtris[v]) {
-                            const auto& t = m.tris[ti];
-                            Vec3d p0 = (t[0] == v) ? cand : m.verts[t[0]];
-                            Vec3d p1 = (t[1] == v) ? cand : m.verts[t[1]];
-                            Vec3d p2 = (t[2] == v) ? cand : m.verts[t[2]];
-                            Vec3d old_cr = cross(m.verts[t[1]] - m.verts[t[0]], m.verts[t[2]] - m.verts[t[0]]);
-                            Vec3d new_cr = cross(p1 - p0, p2 - p0);
-                            double na = norm(new_cr);
-                            if (na < 1e-12 || dot(new_cr, old_cr) <= 0.0) { ok = false; break; }
-                        }
-                        v_next[v] = ok ? cand : pv;
-                    }
+                    });
                     m.verts.swap(v_next);
                 }
             };
             std::vector<HPointD> ex_q(col_snap_q.verts.size());
             for (size_t i = 0; i < col_snap_q.verts.size(); ++i) ex_q[i] = detail_fair::to_exact_hp(col_snap_q.verts[i]);
-            detail_fair::flip_edges_quality_exact(col_snap_q, ex_q, std::cos(25.0 * 3.14159265358979323846 / 180.0), 3);
+            detail_fair::flip_edges_quality_exact(col_snap_q, ex_q, std::cos(25.0 * 3.14159265358979323846 / 180.0), 2);
             relax_analytic_interior(col_snap_q, 6);
             for (size_t i = 0; i < col_snap_q.verts.size(); ++i) ex_q[i] = detail_fair::to_exact_hp(col_snap_q.verts[i]);
-            detail_fair::flip_edges_quality_exact(col_snap_q, ex_q, std::cos(25.0 * 3.14159265358979323846 / 180.0), 3);
+            detail_fair::flip_edges_quality_exact(col_snap_q, ex_q, std::cos(25.0 * 3.14159265358979323846 / 180.0), 2);
             relax_analytic_interior(col_snap_q, 4);
             flip_coplanar_caps_exact(col_snap_q);
         }

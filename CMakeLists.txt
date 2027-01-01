@@ -3,6 +3,7 @@ project(PointToMeshStudy LANGUAGES C CXX)
 
 option(ENABLE_CUDA "Build CUDA GPU Harmonic-DWG accelerator" OFF)
 option(ENABLE_PCL  "Build optional PCL external baseline runner (comparison only)" OFF)
+option(ENABLE_AVX2 "Enable AVX2 SIMD on x86_64 (strictly preserves -ffp-contract=off determinism)" ON)
 find_package(Threads REQUIRED)
 find_package(OpenMP QUIET)
 
@@ -19,10 +20,16 @@ endif()
 
 if(MSVC)
     target_compile_options(p2m_headers INTERFACE /W4 /fp:precise)
+    if(ENABLE_AVX2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64|x64")
+        target_compile_options(p2m_headers INTERFACE /arch:AVX2)
+    endif()
 else()
     target_compile_options(p2m_headers INTERFACE
         $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wpedantic -ffp-contract=off>
     )
+    if(ENABLE_AVX2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64|x64")
+        target_compile_options(p2m_headers INTERFACE $<$<COMPILE_LANGUAGE:CXX>:-mavx2>)
+    endif()
 endif()
 
 add_executable(p2m_phase1_bench src/p2m_phase1_bench.cpp)

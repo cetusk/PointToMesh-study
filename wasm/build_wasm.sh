@@ -4,7 +4,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="${1:-$ROOT/web/wasm}"
 mkdir -p "$OUT_DIR"
 
-em++ -O3 -std=c++20 -ffp-contract=off \
+em++ -O3 -std=c++20 -msimd128 -ffp-contract=off \
   -I"$ROOT/include" \
   "$ROOT/wasm/p2m_wasm.cpp" \
   -s MODULARIZE=1 \

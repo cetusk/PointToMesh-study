@@ -35,6 +35,7 @@ struct MeshUdfOptions {
     double grad_dot_thresh = -0.10; // Opposite-side gradient reversal threshold
     double mid_dist_mult = 1.15;  // Midpoint proximity guard (suppresses medial-axis ghosts)
     int narrow_band_pad = 2;      // Narrow-band Chebyshev cell radius around input points
+    bool fast_mode = false;       // Phase 51: Opt-in preview --fast preset (strict SI=0, NME=0, NMV=0)
 };
 
 struct MeshUdfStats {
@@ -166,9 +167,10 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
     Vec3d gorig{-1.0, -1.0, -1.0};
     if (is_flat_terrain) {
         const double nyquist_n = 0.90 * std::sqrt(static_cast<double>(npts));
+        const int n_flat_cap = opt.fast_mode ? 160 : 200;
         const int N_flat = std::clamp(
             static_cast<int>(std::lround(std::min(static_cast<double>(N) * 1.75, nyquist_n))),
-            N, 200);
+            N, n_flat_cap);
         h = (max_ext * 1.06) / static_cast<double>(N_flat);
         const double pad_w = 3.0 * h;
         gorig = bmin - Vec3d{pad_w, pad_w, pad_w};
@@ -255,15 +257,19 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
 
     std::vector<uint32_t> eval_list;
     eval_list.reserve(total_corners / 12 + 1024);
+    std::vector<int32_t> corner_dense(total_corners, -1);
     for (size_t id = 0; id < total_corners; ++id) {
-        if (corner_mark[id]) eval_list.push_back(static_cast<uint32_t>(id));
+        if (corner_mark[id]) {
+            corner_dense[id] = static_cast<int32_t>(eval_list.size());
+            eval_list.push_back(static_cast<uint32_t>(id));
+        }
     }
     st.evaluated_corners = eval_list.size();
 
     std::vector<double> U(total_corners, 1e9);
     std::vector<double> D_pt(total_corners, 1e9);
     std::vector<Vec3d> G(total_corners, {0.0, 0.0, 0.0});
-    const int k_mls = static_cast<int>(std::min<size_t>(10, npts));
+    const int k_mls = static_cast<int>(std::min<size_t>(opt.fast_mode ? 8 : 10, npts));
 
     parallel_for_range(eval_list.size(), 1024, 256, [&](size_t start, size_t end) {
         std::vector<std::pair<double, int32_t>> nn;
@@ -369,35 +375,47 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
     }
     st.active_cells = active_cells.size();
 
-    // Canonical edge cache: key -> vertex index (-1 if non-crossing).
-    // Phase 49 (P4): Collect unique O(1)-eligible candidate edges in strict lexicographic cell order,
-    // evaluate treecode nearest-point & dimensionless rim guard in deterministic parallel_for_range,
-    // then assign vertex IDs sequentially -> 100% bit-identical & 3x-4x faster on large LiDAR/range scans!
+    // Phase 51: Flat O(1) Direct-Indexed Canonical Kuhn-6 Edge Table (eval_list.size() * 7 slots)!
+    // Every Kuhn-6 edge has a unique canonical forward direction dir in 0..6 from its lower-index corner:
+    //   0: +x, 1: +y, 2: +z, 3: +x+y, 4: +x+z, 5: +y+z, 6: +x+y+z.
+    // Replaces huge std::unordered_map<uint64_t, int32_t> (zero hash collisions, ~1-4 MB L3-hot!).
     struct CandEdge {
-        uint64_t key;
+        size_t slot;
         size_t a, b;
         Vec3d pa, pb;
     };
-    std::unordered_map<uint64_t, int32_t> edge_vid;
-    edge_vid.reserve(active_cells.size() * 6 + 64);
+    // -2 = unseen, -1 = seen/non-crossing, >=0 = assigned vertex id
+    std::vector<int32_t> edge_vid(eval_list.size() * 7, -2);
     std::vector<CandEdge> cand_edges;
     cand_edges.reserve(active_cells.size() * 2 + 64);
 
-    auto make_edge_key = [](size_t a, size_t b) noexcept -> uint64_t {
-        const uint64_t lo = static_cast<uint64_t>(std::min(a, b));
-        const uint64_t hi = static_cast<uint64_t>(std::max(a, b));
-        return (lo << 32) | hi;
+    // Direction lookup for any unordered pair (ca, cb) of the 8 cube corners (0..7)
+    static constexpr int8_t CORNER_PAIR_DIR[8][8] = {
+        // 0=(000), 1=(100), 2=(010), 3=(110), 4=(001), 5=(101), 6=(011), 7=(111)
+        {-1,  0,  1,  3,  2,  4,  5,  6},
+        { 0, -1, -1,  1, -1,  2, -1,  5},
+        { 1, -1, -1,  0, -1, -1,  2,  4},
+        { 3,  1,  0, -1, -1, -1, -1,  2},
+        { 2, -1, -1, -1, -1,  0,  1,  3},
+        { 4,  2, -1, -1,  0, -1, -1,  1},
+        { 5, -1,  2, -1,  1, -1, -1,  0},
+        { 6,  5,  4,  2,  3,  1,  0, -1}
+    };
+    auto edge_slot_of = [&](size_t cid_a, size_t cid_b, int ca, int cb) noexcept -> size_t {
+        const size_t lo_cid = (ca < cb) ? cid_a : cid_b;
+        const int dir = CORNER_PAIR_DIR[ca][cb];
+        return static_cast<size_t>(corner_dense[lo_cid]) * 7 + static_cast<size_t>(dir);
     };
 
-    auto register_edge = [&](size_t a, size_t b, const Vec3d& pa, const Vec3d& pb) {
-        const uint64_t key = make_edge_key(a, b);
-        auto [it, ins] = edge_vid.emplace(key, -1);
-        if (!ins) return;
+    auto register_edge = [&](size_t a, size_t b, int ca, int cb, const Vec3d& pa, const Vec3d& pb) {
+        const size_t slot = edge_slot_of(a, b, ca, cb);
+        if (edge_vid[slot] != -2) return;
+        edge_vid[slot] = -1;
         const double ua = U[a], ub = U[b];
         if (std::min(ua, ub) <= u_band_max && (ua + ub) <= u_sum_max &&
             std::min(D_pt[a], D_pt[b]) <= d_pt_max &&
             dot(G[a], G[b]) < opt.grad_dot_thresh) {
-            cand_edges.push_back({key, a, b, pa, pb});
+            cand_edges.push_back({slot, a, b, pa, pb});
         }
     };
 
@@ -412,11 +430,11 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
         }
         for (int e = 0; e < 12; ++e) {
             const int a = CUBE_EDGES[e][0], b = CUBE_EDGES[e][1];
-            register_edge(cid[a], cid[b], cpos[a], cpos[b]);
+            register_edge(cid[a], cid[b], a, b, cpos[a], cpos[b]);
         }
         for (int d = 0; d < 7; ++d) {
             const int a = KUHN_DIAGS[d][0], b = KUHN_DIAGS[d][1];
-            register_edge(cid[a], cid[b], cpos[a], cpos[b]);
+            register_edge(cid[a], cid[b], a, b, cpos[a], cpos[b]);
         }
     }
 
@@ -480,7 +498,7 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
         if (!cand_ok[i]) continue;
         const int32_t vid = static_cast<int32_t>(mesh.verts.size());
         mesh.verts.push_back(cand_vp[i]);
-        edge_vid[cand_edges[i].key] = vid;
+        edge_vid[cand_edges[i].slot] = vid;
         ++st.crossing_edges;
     }
 
@@ -517,9 +535,8 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
             int cross_cnt = 0;
             for (int e = 0; e < 6; ++e) {
                 const int i = TET_EDGES[e][0], j = TET_EDGES[e][1];
-                const uint64_t key = make_edge_key(cid[tc[i]], cid[tc[j]]);
-                auto it = edge_vid.find(key);
-                const int32_t v = (it != edge_vid.end()) ? it->second : -1;
+                const int ci = tc[i], cj = tc[j];
+                const int32_t v = edge_vid[edge_slot_of(cid[ci], cid[cj], ci, cj)];
                 ev[i][j] = ev[j][i] = v;
                 if (v >= 0) {
                     ++deg_v[i];
@@ -741,47 +758,71 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
         }
 
         // 7. Deterministic Dual-Graph BFS Consistent-Orientation Pass!
-        //    Walks every manifold edge (valence == 2) in deterministic triangle-index order and
-        //    flips neighbors whose shared half-edge runs in the same direction (u->v == u->v).
-        //    On orientable open sheets (wavy_cloth) this yields NME = 0; on non-orientable surfaces
-        //    (Mobius strip) it concentrates all orientation reversals onto the single minimal twist cut!
+        //    Phase 51: O(nT) bucketed CSR edges & fixed-3-slot dual_adj (zero 900K sort, zero 293K heap vectors!)
         const size_t nT = mesh.tris.size();
+        const size_t nV_cur = mesh.verts.size();
         struct EdgeRef {
-            uint64_t key;
+            uint32_t hi;
             uint32_t tri;
             uint8_t fwd;  // 1 if directed u < v, 0 if u > v
         };
-        std::vector<EdgeRef> erefs;
-        erefs.reserve(nT * 3);
+        std::vector<uint32_t> e_off(nV_cur + 1, 0);
+        for (size_t ti = 0; ti < nT; ++ti) {
+            const auto& t = mesh.tris[ti];
+            ++e_off[std::min(t[0], t[1]) + 1];
+            ++e_off[std::min(t[1], t[2]) + 1];
+            ++e_off[std::min(t[2], t[0]) + 1];
+        }
+        for (size_t v = 0; v < nV_cur; ++v) e_off[v + 1] += e_off[v];
+        std::vector<EdgeRef> erefs(e_off[nV_cur]);
+        std::vector<uint32_t> e_wp(e_off.begin(), e_off.begin() + static_cast<std::ptrdiff_t>(nV_cur));
         for (uint32_t ti = 0; ti < static_cast<uint32_t>(nT); ++ti) {
             const auto& t = mesh.tris[ti];
             for (int e = 0; e < 3; ++e) {
                 const uint32_t u = t[static_cast<size_t>(e)];
                 const uint32_t v = t[static_cast<size_t>((e + 1) % 3)];
-                const uint64_t lo = std::min(u, v), hi = std::max(u, v);
-                erefs.push_back({(lo << 32) | hi, ti, static_cast<uint8_t>(u < v ? 1 : 0)});
+                const uint32_t lo = (u < v) ? u : v;
+                const uint32_t hi = (u < v) ? v : u;
+                erefs[e_wp[lo]++] = {hi, ti, static_cast<uint8_t>(u < v ? 1 : 0)};
             }
         }
-        std::sort(erefs.begin(), erefs.end(), [](const EdgeRef& a, const EdgeRef& b) {
-            if (a.key != b.key) return a.key < b.key;
-            return a.tri < b.tri;
+        parallel_for_range(nV_cur, 4096, 512, [&](size_t s0, size_t s1) {
+            for (size_t v = s0; v < s1; ++v) {
+                uint32_t s = e_off[v], e = e_off[v + 1];
+                for (uint32_t i = s + 1; i < e; ++i) {
+                    EdgeRef key = erefs[i];
+                    uint32_t j = i;
+                    while (j > s && (erefs[j - 1].hi > key.hi || (erefs[j - 1].hi == key.hi && erefs[j - 1].tri > key.tri))) {
+                        erefs[j] = erefs[j - 1];
+                        --j;
+                    }
+                    erefs[j] = key;
+                }
+            }
         });
 
         struct DualNbr {
             uint32_t tri;
             uint8_t same_dir;  // 1 if both original tris traversed edge in same direction -> flip needed!
         };
-        std::vector<std::vector<DualNbr>> dual_adj(nT);
-        for (size_t i = 0; i < erefs.size(); ) {
-            size_t j = i + 1;
-            while (j < erefs.size() && erefs[j].key == erefs[i].key) ++j;
-            if (j - i == 2) {
-                const uint32_t t0 = erefs[i].tri, t1 = erefs[i + 1].tri;
-                const uint8_t same = (erefs[i].fwd == erefs[i + 1].fwd) ? 1 : 0;
-                dual_adj[t0].push_back({t1, same});
-                dual_adj[t1].push_back({t0, same});
+        struct DualSlots {
+            DualNbr nbr[3];
+            uint8_t cnt = 0;
+        };
+        std::vector<DualSlots> dual_adj(nT);
+        for (size_t lo = 0; lo < nV_cur; ++lo) {
+            uint32_t s = e_off[lo], e = e_off[lo + 1];
+            for (uint32_t i = s; i < e; ) {
+                uint32_t j = i + 1;
+                while (j < e && erefs[j].hi == erefs[i].hi) ++j;
+                if (j - i == 2) {
+                    const uint32_t t0 = erefs[i].tri, t1 = erefs[i + 1].tri;
+                    const uint8_t same = (erefs[i].fwd == erefs[i + 1].fwd) ? 1 : 0;
+                    if (dual_adj[t0].cnt < 3) dual_adj[t0].nbr[dual_adj[t0].cnt++] = {t1, same};
+                    if (dual_adj[t1].cnt < 3) dual_adj[t1].nbr[dual_adj[t1].cnt++] = {t0, same};
+                }
+                i = j;
             }
-            i = j;
         }
 
         std::vector<int8_t> orient_state(nT, 0);  // 0=unvisited, +1=keep, -1=flip
@@ -796,7 +837,9 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
             while (head < bfs_q.size()) {
                 const uint32_t cur = bfs_q[head++];
                 const int8_t cur_s = orient_state[cur];
-                for (const DualNbr& nb : dual_adj[cur]) {
+                const auto& ds = dual_adj[cur];
+                for (uint8_t k = 0; k < ds.cnt; ++k) {
+                    const DualNbr& nb = ds.nbr[k];
                     if (orient_state[nb.tri] == 0) {
                         orient_state[nb.tri] = nb.same_dir ? static_cast<int8_t>(-cur_s) : cur_s;
                         bfs_q.push_back(nb.tri);
@@ -809,13 +852,13 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
                 std::swap(mesh.tris[ti][1], mesh.tris[ti][2]);
             }
         }
-        // Majority-vote local orientation polish: if a triangle disagrees with >= 2 of its 3
-        // manifold neighbors (isolated flip glitch), flipping it strictly reduces orientation conflicts!
         for (int pass = 0; pass < 3; ++pass) {
             size_t flipped_any = 0;
             for (uint32_t ti = 0; ti < static_cast<uint32_t>(nT); ++ti) {
                 int bad = 0, good = 0;
-                for (const DualNbr& nb : dual_adj[ti]) {
+                const auto& ds = dual_adj[ti];
+                for (uint8_t k = 0; k < ds.cnt; ++k) {
+                    const DualNbr& nb = ds.nbr[k];
                     const int8_t exp_s = nb.same_dir ? static_cast<int8_t>(-orient_state[ti]) : orient_state[ti];
                     if (orient_state[nb.tri] != exp_s) ++bad;
                     else ++good;
@@ -828,15 +871,14 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
             }
             if (flipped_any == 0) break;
         }
-        // Drop any isolated odd-parity / pinched-twist triangle that still leaves a local winding-conflict seam!
-        // Preserves intentional macro twist cuts on non-orientable surfaces (e.g. Mobius strip) while
-        // guaranteeing NME = 0 on real partial range scans with 1-2 pinched boundary glitches!
         {
             std::vector<uint8_t> drop_c(nT, 0);
             size_t dropped = 0;
             size_t conflict_edges = 0;
             for (uint32_t ti = 0; ti < static_cast<uint32_t>(nT); ++ti) {
-                for (const DualNbr& nb : dual_adj[ti]) {
+                const auto& ds = dual_adj[ti];
+                for (uint8_t k = 0; k < ds.cnt; ++k) {
+                    const DualNbr& nb = ds.nbr[k];
                     if (nb.tri <= ti) continue;
                     const int8_t exp_s = nb.same_dir ? static_cast<int8_t>(-orient_state[ti]) : orient_state[ti];
                     if (orient_state[nb.tri] != exp_s) ++conflict_edges;
@@ -846,7 +888,9 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
             for (uint32_t ti = 0; ti < static_cast<uint32_t>(nT); ++ti) {
                 if (drop_c[ti]) continue;
                 const bool is_c = (ti < tri_is_case_c.size() && tri_is_case_c[ti]);
-                for (const DualNbr& nb : dual_adj[ti]) {
+                const auto& ds = dual_adj[ti];
+                for (uint8_t k = 0; k < ds.cnt; ++k) {
+                    const DualNbr& nb = ds.nbr[k];
                     const int8_t exp_s = nb.same_dir ? static_cast<int8_t>(-orient_state[ti]) : orient_state[ti];
                     if (orient_state[nb.tri] != exp_s) {
                         if (is_c) {
@@ -900,12 +944,19 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
         for (int nmv_pass = 0; nmv_pass < 16 && !mesh.tris.empty(); ++nmv_pass) {
             const size_t nv_cur = mesh.verts.size();
             const size_t nt_cur = mesh.tris.size();
-            std::vector<std::vector<uint32_t>> vtris(nv_cur);
+            std::vector<uint32_t> vt_off(nv_cur + 1, 0);
+            for (size_t ti = 0; ti < nt_cur; ++ti) {
+                const auto& t = mesh.tris[ti];
+                ++vt_off[t[0] + 1]; ++vt_off[t[1] + 1]; ++vt_off[t[2] + 1];
+            }
+            for (size_t v = 0; v < nv_cur; ++v) vt_off[v + 1] += vt_off[v];
+            std::vector<uint32_t> vt_adj(vt_off[nv_cur]);
+            std::vector<uint32_t> vt_wp(vt_off.begin(), vt_off.begin() + static_cast<std::ptrdiff_t>(nv_cur));
             for (uint32_t ti = 0; ti < static_cast<uint32_t>(nt_cur); ++ti) {
                 const auto& t = mesh.tris[ti];
-                vtris[t[0]].push_back(ti);
-                vtris[t[1]].push_back(ti);
-                vtris[t[2]].push_back(ti);
+                vt_adj[vt_wp[t[0]]++] = ti;
+                vt_adj[vt_wp[t[1]]++] = ti;
+                vt_adj[vt_wp[t[2]]++] = ti;
             }
             std::vector<uint8_t> drop_t(nt_cur, 0u);
             bool any_pinch = false;
@@ -914,9 +965,10 @@ inline TriMesh reconstruct_mesh_udf_normalized(const std::vector<Vec3d>& norm_pt
             std::vector<std::vector<uint32_t>> fans;
 
             for (uint32_t v = 0; v < static_cast<uint32_t>(nv_cur); ++v) {
-                const auto& vt = vtris[v];
-                const size_t deg = vt.size();
+                const uint32_t vs = vt_off[v], ve = vt_off[v + 1];
+                const size_t deg = ve - vs;
                 if (deg < 2) continue;
+                const uint32_t* vt = vt_adj.data() + vs;
                 vis.assign(deg, 0u);
                 fans.clear();
                 for (size_t s = 0; s < deg; ++s) {

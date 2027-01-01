@@ -37,8 +37,8 @@
 \newtheorem{theorem}{Theorem}
 \newtheorem{proposition}{Proposition}
 
-\title{\bfseries SV-VER++: Fast, Deterministic, Formally Certified Zero-Defect\\
-Surface Reconstruction from Unoriented Point Clouds}
+\title{\bfseries SV-VER++: Fast, Deterministic, Formally Certified\\
+Zero-Defect Surface Reconstruction from Unoriented Point Clouds}
 \author{cetusk \\ \small Independent Research --- \texttt{github.com/cetusk/PointToMesh-study}}
 \date{January 2027}
 
@@ -100,7 +100,7 @@ uniformity $\mathrm{CV}=0.332$, Chamfer distance $2.661\times 10^{-3}$, RMSE
 $3.074\times 10^{-3}$, Hausdorff distance $22.90\times 10^{-3}$,
 $\mathrm{F1}@0.25\%=55.48\%$, $\mathrm{F1}@0.5\%=89.05\%$, normal consistency
 $0.9732$, and the \textbf{fastest median latency of all $7$ methods}
-(\textbf{0.71\,s} default; \textbf{0.58\,s} with opt-in \texttt{--fast};
+(\textbf{0.71\,s} default; \textbf{0.58\,s} with opt-in \texttt{-{}-fast};
 $2.4$--$2.5\times$ faster than Screened Poisson) with $2\times$ SHA-256 bit
 reproducibility.
 \end{abstract}
@@ -198,7 +198,7 @@ persistent thread pool, $128$-byte cache-aligned SoA FP32 treecode, exact
 leaf-shared kNN pooling, $O(1)$ $7$-direction Kuhn-6 edge indexing, $O(n_t)$
 vertex-bucketed fairing/auditing, and AVX2 / WASM SIMD128 vectorization yield a
 \textbf{0.71\,s} median runtime across $13$ diverse datasets (\#1 fastest of
-$7$ evaluated methods; \textbf{0.58\,s} with \texttt{--fast}) and $2\times$
+$7$ evaluated methods; \textbf{0.58\,s} with \texttt{-{}-fast}) and $2\times$
 SHA-256 bit-identical output.
 \end{enumerate}
 
@@ -232,7 +232,7 @@ relaxation. Finally, inspired by exact adaptive predicates~\cite{shewchuk} and
 proof-carrying checkers~\cite{pcc}, we mechanise our exact fixed-width integer
 and Kuhn-6~\cite{kuhn} safety kernel directly in Lean~4~\cite{lean4}.
 
-\section{Unified Reconstruction Method}\label{sec:method}
+\section{Unified SV-VER++ Method}\label{sec:method}
 
 Given an unoriented point cloud $P=\{\mathbf{p}_i\}_{i=1}^N \subset
 \mathbb{R}^3$, \texttt{SV-VER++} normalizes $P$ into $[-0.78,0.78]^3$ (leaving
@@ -419,7 +419,7 @@ separation planes ($\epsilon = \max(10^{-6}\|\mathbf{n}\|, 10^{-10} M^3)$)
 filtering $>98\%$ of exact \texttt{FixedInt<13>} checks with zero false
 negatives;
 (4)~a $1\,$MB buffered \texttt{std::to\_chars} OBJ writer; and
-(5)~an opt-in \texttt{--fast} preview preset (1 flip pass, $2$-iter clean
+(5)~an opt-in \texttt{-{}-fast} preview preset (1 flip pass, $2$-iter clean
 bilateral, slightly wider Barnes--Hut opening angles, capped open-terrain grid)
 retaining $100\%$ strict $2$-manifold and exact-\texttt{SI}=0 guarantees.
 
@@ -603,7 +603,7 @@ defects.
 
 \begin{table*}[t]\centering\scriptsize
 \caption{Per-dataset live results of \texttt{SV-VER++} across all $13$
-datasets (default mode; plus opt-in \texttt{--fast} wall time). All $13$ meshes
+datasets (default mode; plus opt-in \texttt{-{}-fast} wall time). All $13$ meshes
 satisfy $\mathrm{SI}=\mathrm{NME}=\mathrm{NMV}=\mathrm{Flip}=\mathrm{Deg}=0$
 (and $\mathrm{BndE}=0$ on all $9$ closed shapes).}
 \label{tab:per_ds}
@@ -611,7 +611,7 @@ satisfy $\mathrm{SI}=\mathrm{NME}=\mathrm{NMV}=\mathrm{Flip}=\mathrm{Deg}=0$
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{@{}l l r r r r | c c c | c c c c | c@{}}
 \toprule
-Track & Dataset & Input Pts & Tris & Time (ms) & \texttt{--fast} (ms) & $Q\uparrow$ & Sliv$\downarrow$ & CV$\downarrow$ & CD$\downarrow$ & HD$\downarrow$ & F1@.5$\uparrow$ & NC$\uparrow$ & $\chi$ (GT) \\
+Track & Dataset & Input Pts & Tris & Time (ms) & \texttt{-{}-fast} (ms) & $Q\uparrow$ & Sliv$\downarrow$ & CV$\downarrow$ & CD$\downarrow$ & HD$\downarrow$ & F1@.5$\uparrow$ & NC$\uparrow$ & $\chi$ (GT) \\
 \midrule
 Closed & Armadillo (50K) & 50{,}000 & 145{,}772 & 711.8 & 606.8 & 0.891 & 0.19\% & 0.272 & 1.825 & 8.99 & 99.37\% & 0.9756 & 2 (2) \\
 Closed & Bunny (35.9K) & 35{,}947 & 218{,}792 & 809.4 & 708.6 & 0.898 & 0.08\% & 0.254 & 2.330 & 34.70 & 97.49\% & 0.9854 & 2 (2) \\
@@ -635,7 +635,7 @@ Open/LiDAR & Open Hemisphere & 12{,}000 & 161{,}681 & 395.5 & 349.9 & 0.890 & 0.
 \end{tabular}}
 \end{table*}
 
-\subsection{Per-Dataset Behavior, \texttt{--fast} Trade-Off, and Determinism}
+\subsection{Per-Dataset Behavior, \texttt{-{}-fast} Trade-Off, and Determinism}
 
 Table~\ref{tab:per_ds} details per-dataset performance across all four regimes:
 \begin{itemize}\setlength{\itemsep}{1.5pt}
@@ -651,12 +651,12 @@ $554.8\,$ms; \texttt{Trefoil Knot} preserves its knotted genus-$1$ topology
 \item \textbf{Open range scans and urban LiDAR}: All four open/LiDAR datasets
 finish in $0.40$--$0.91\,$s with $\mathrm{SI}=\mathrm{NME}=\mathrm{NMV}=0$,
 including $293\text{K}$-triangle $300\times 300\,$m \texttt{AHN3} urban LiDAR
-in $909.8\,$ms ($524.3\,$ms with \texttt{--fast}) and exact disk topology
+in $909.8\,$ms ($524.3\,$ms with \texttt{-{}-fast}) and exact disk topology
 $\chi=1$ on \texttt{Open Hemisphere} in $395.5\,$ms.
 \end{itemize}
 
 \begin{table}[t]\centering\scriptsize
-\caption{Default vs.\ opt-in \texttt{--fast} preview preset across all $13$
+\caption{Default vs.\ opt-in \texttt{-{}-fast} preview preset across all $13$
 datasets (identical strict $2$-MF and exact topology guarantees).}
 \label{tab:fast}
 \setlength{\tabcolsep}{2.6pt}
@@ -666,13 +666,13 @@ datasets (identical strict $2$-MF and exact topology guarantees).}
 Preset & Med (ms) & Mean (ms) & SMF & Topo & $Q\uparrow$ & Sliv$\downarrow$ & CD$\downarrow$ \\
 \midrule
 \textbf{Default} & 707.0 & 676.5 & \textbf{13/13} & \textbf{10/10} & \textbf{0.877} & \textbf{0.74\%} & 2.661 \\
-\texttt{--fast} & \textbf{579.0} & \textbf{567.5} & \textbf{13/13} & \textbf{10/10} & 0.862 & 1.61\% & \textbf{2.660} \\
+\texttt{-{}-fast} & \textbf{579.0} & \textbf{567.5} & \textbf{13/13} & \textbf{10/10} & 0.862 & 1.61\% & \textbf{2.660} \\
 \bottomrule
 \end{tabular}}
 \end{table}
 
 \paragraph{Speed--quality preset, determinism, and WebAssembly SIMD128.}
-Table~\ref{tab:fast} compares default execution against \texttt{--fast}: median
+Table~\ref{tab:fast} compares default execution against \texttt{-{}-fast}: median
 latency drops $18\%$ to $579.0\,$ms (and \texttt{AHN3} drops $42\%$ to
 $524.3\,$ms) with identical $\mathrm{CD}$ ($2.660$), $13/13$ strict $2$-MF, and
 $10/10$ exact topology, trading only mild sliver increase on open sheets
@@ -708,7 +708,7 @@ C++20 / WebAssembly SIMD128 codebase, \texttt{SV-VER++} achieves $13/13$ strict
 $2$-manifold meshes ($0$ total defects), $10/10$ exact ground-truth
 homeomorphisms, $Q=0.877$ ($0.74\%$ slivers), $\mathrm{CD}=2.661$,
 $\mathrm{NC}=0.9732$, and $0.71\,$s median runtime ($0.58\,$s with
-\texttt{--fast}) with bit-exact reproducibility.
+\texttt{-{}-fast}) with bit-exact reproducibility.
 
 \begin{thebibliography}{14}\scriptsize
 \setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}

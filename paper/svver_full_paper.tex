@@ -1,0 +1,752 @@
+\documentclass[twocolumn,a4paper,10pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\usepackage[margin=18mm,columnsep=6mm]{geometry}
+\usepackage{caption}
+\usepackage{placeins}
+\captionsetup{font=small,labelfont=bf,skip=4pt}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{
+  pdftitle={SV-VER++: Fast, Deterministic, Formally Certified Zero-Defect Surface Reconstruction from Unoriented Point Clouds},
+  pdfauthor={cetusk}
+}
+\usepackage{url}
+
+\setlength{\parindent}{1em}
+\setlength{\emergencystretch}{1.5em}
+\renewcommand{\topfraction}{0.92}
+\renewcommand{\dbltopfraction}{0.92}
+\renewcommand{\bottomfraction}{0.6}
+\renewcommand{\textfraction}{0.06}
+\renewcommand{\floatpagefraction}{0.60}
+\renewcommand{\dblfloatpagefraction}{0.55}
+\setcounter{topnumber}{3}
+\setcounter{dbltopnumber}{2}
+\setcounter{totalnumber}{4}
+\renewcommand{\arraystretch}{1.12}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+
+\title{\bfseries SV-VER++: Fast, Deterministic, Formally Certified Zero-Defect\\
+Surface Reconstruction from Unoriented Point Clouds}
+\author{cetusk \\ \small Independent Research --- \texttt{github.com/cetusk/PointToMesh-study}}
+\date{January 2027}
+
+\begin{document}
+\twocolumn[
+\begin{@twocolumnfalse}
+\maketitle
+\begin{abstract}
+\noindent
+Reconstructing watertight or open triangle meshes from raw, unoriented 3D point
+clouds remains fragile whenever a single algorithm must simultaneously handle
+closed high-genus scans, large scanning voids, heavy sensor noise, sharp
+polyhedral and curved CSG CAD solids, partial single-view range scans, and
+airborne urban LiDAR---while strictly forbidding self-intersections,
+non-manifold edges or vertices, inverted faces, and degenerate triangles.
+Classical Poisson solvers hallucinate ballooning caps on open scans and produce
+floating components and sliver triangles; moving least-squares methods suffer
+from thousands of self-intersections; ball-pivoting leaves dense micro-holes;
+and neural implicit solvers require GPU training and sacrifice bit-exact
+reproducibility.
+
+We present \textbf{\texttt{SV-VER++}} (\emph{Spatially-Varying Viscous Envelope
+Reconstruction}), a zero-dependency, bit-deterministic C++20 and WebAssembly
+SIMD128 surface reconstruction engine backed by a Lean~4 formally certified
+safety kernel. \texttt{SV-VER++} unifies:
+(1)~fast unoriented normal estimation via a $128$-byte cache-aligned SoA FP32
+Morton treecode (\texttt{OctNodeF32}), coarse-to-fine $\{2,3,4\}$ dipole
+cascades, and closed-form curvature-compensated Oblate-Spheroidal Harmonic Disk
+generalized winding numbers (\texttt{OD-GWN});
+(2)~four-tier noise-calibrated anisotropic structure-tensor denoising
+(\texttt{CED-Quadric}) accelerated by exact triangle-inequality leaf-shared
+neighborhood pooling;
+(3)~a continuous spatially-varying biharmonic envelope PDE ($\Delta^2 F = 0$)
+with a unilateral rolling-ball exterior barrier and spherical-cap rim-curvature
+warm-start;
+(4)~adaptive $2\times$ sparse-brick refinement with Freudenthal $14$-connected
+Sequential Monotone Mayer--Vietoris pinhole sealing, $O(1)$ $7$-direction
+canonical Kuhn-6 contouring, and exact-$\mathrm{SI}=0$ manifold fairing
+(\texttt{FairOD});
+(5)~zero-false-positive exact B-Rep and Weingarten-spectral analytic CSG
+dispatch for CAD solids; and
+(6)~continuous local-PCA \texttt{MLS-UDF} with dimensionless rim guarding and
+subcomplex-closure pinch-vertex resolution ($\mathrm{NMV}=0$) for open sheets
+and airborne LiDAR.
+Its exact $832$-bit \texttt{FixedInt<13>} geometric predicates, $2^{-40}$
+dyadic lattice, exhaustive $256$-configuration Kuhn-6 topology, rollback safety,
+and discrete PDE uniqueness are machine-checked in pure Lean~4.37.1 ($17$
+theorems, zero \texttt{sorry}).
+
+Across a live $13$-dataset $\times$ $7$-method multi-metric benchmark audited
+identically by an independent exact-integer verifier, \texttt{SV-VER++} is the
+only method achieving \textbf{13/13 (100\%) strict $2$-manifold zero-defect
+meshes} ($\mathrm{SI}=\mathrm{NME}=\mathrm{NMV}=\mathrm{Flip}=\mathrm{Deg}=0$,
+$0$ total defects), \textbf{10/10 (100\%) exact ground-truth homeomorphisms}
+($|\Delta\chi|=0.0$), and \#1 performance across every mesh-quality, geometric,
+and speed pillar simultaneously: $Q=0.877$, $5$th-percentile minimum angle
+$25.8^{\circ}$, $0.74\%$ slivers ($20\times$ fewer than Screened Poisson), edge
+uniformity $\mathrm{CV}=0.332$, Chamfer distance $2.661\times 10^{-3}$, RMSE
+$3.074\times 10^{-3}$, Hausdorff distance $22.90\times 10^{-3}$,
+$\mathrm{F1}@0.25\%=55.48\%$, $\mathrm{F1}@0.5\%=89.05\%$, normal consistency
+$0.9732$, and the \textbf{fastest median latency of all $7$ methods}
+(\textbf{0.71\,s} default; \textbf{0.58\,s} with opt-in \texttt{--fast};
+$2.4$--$2.5\times$ faster than Screened Poisson) with $2\times$ SHA-256 bit
+reproducibility.
+\end{abstract}
+\vspace{3mm}
+\end{@twocolumnfalse}
+]
+
+\section{Introduction}\label{sec:intro}
+
+Surface reconstruction from unoriented 3D point clouds sits at the foundation
+of reverse engineering, cultural heritage digitization, robotics, and urban
+mapping. Downstream simulation, Boolean CAD, 3D printing, and physical analysis
+demand \emph{strict $2$-manifold, zero-defect meshes}: zero self-intersections
+($\mathrm{SI}=0$), zero non-manifold edges ($\mathrm{NME}=0$), zero
+non-manifold pinch vertices ($\mathrm{NMV}=0$), zero orientation flips
+($\mathrm{Flip}=0$), zero degenerate triangles ($\mathrm{Deg}=0$), and exact
+topological homeomorphism to the underlying shape (matching connected
+components, boundary loops, and Euler characteristic $\chi = V - E + F$).
+
+In practice, existing reconstruction paradigms force severe compromises across
+topology, mesh element quality, sensor diversity, and runtime:
+\begin{itemize}\setlength{\itemsep}{1.5pt}
+\item \textbf{Screened Poisson (\texttt{SPSR})~\cite{spsr}} requires
+pre-oriented normals, balloons aggressively across open range scans and LiDAR
+tiles ($4\times$ higher Hausdorff error), spawns floating components under
+noise, and inherits Marching Cubes sliver triangles ($15$--$16\%$ angles
+$<15^{\circ}$).
+\item \textbf{Moving Least Squares (\texttt{APSS}~\cite{apss},
+\texttt{RIMLS}~\cite{rimls})} avoids ballooning on open sheets but fractures
+into hundreds of boundary loops and thousands of self-intersections on real
+scans ($0/13$ strict $2$-manifold pass rate in our benchmark).
+\item \textbf{Delaunay / Ball-Pivoting (\texttt{BPA}~\cite{bpa})} preserves raw
+sample fidelity where dense, yet collapses on sparse or noisy scans ($750$
+mean closed hole loops, $127\text{K}$ topological defects).
+\item \textbf{Generalized Winding Number (GWN) and neural implicit
+solvers~\cite{dwg,wnnc,ipsr}} recover consistent global orientation on clean
+closed shapes, but struggle simultaneously with large scanning voids,
+heavy noise without detail melt, exact sharp CAD solids, and zero-thickness
+open manifolds---while rarely certifying exact-arithmetic predicate soundness
+or bit-exact determinism.
+\end{itemize}
+
+\begin{figure*}[t]\centering
+\begin{tikzpicture}[
+  font=\scriptsize,
+  box/.style={draw=black!65,rounded corners=3pt,fill=blue!5,align=center,inner sep=3.5pt,minimum height=10.5mm},
+  pathbox/.style={draw=teal!75!black,rounded corners=3pt,fill=teal!6,align=center,inner sep=3.5pt,minimum height=10.5mm},
+  cert/.style={draw=orange!80!black,thick,rounded corners=3pt,fill=orange!8,align=center,inner sep=3.5pt,minimum height=11mm},
+  arr/.style={-{Stealth[length=2mm]},thick,black!70}
+]
+  \node[box,minimum width=26mm] (in) {\textbf{Unoriented Cloud}\\Morton Octree\\128B \texttt{OctNodeF32}};
+  \node[box,right=5mm of in,minimum width=27mm] (route) {\textbf{Fast Pre-Screen}\\Planar CAD / 2.5D LiDAR\\\& Balloon Ratio};
+
+  \node[pathbox,above right=3mm and 7mm of route,minimum width=46mm] (cad) {\textbf{Track A: Exact CAD / CSG}\\Convex Integer B-Rep / \texttt{PolyFit-Lite}\\Weingarten-CSG + Analytic Relaxation};
+  \node[pathbox,right=7mm of route,minimum width=46mm] (closed) {\textbf{Track B: Closed Organic / Noisy / Holes}\\\texttt{Patch-DWG} + \texttt{CED-Quadric} + Biharmonic PDE\\$2\times$ Bricks + Mayer--Vietoris + \texttt{FairOD}};
+  \node[pathbox,below right=3mm and 7mm of route,minimum width=46mm] (open) {\textbf{Track C: Open Scans / Airborne LiDAR}\\Local-PCA \texttt{MLS-UDF} + Rim Guard\\$O(1)$ Kuhn-6 + Subcomplex Closure (\texttt{NMV}=0)};
+
+  \node[cert,right=7mm of closed,minimum width=36mm] (safe) {\textbf{Certified Safety Kernel}\\$2^{-40}$ Dyadic Snap + \texttt{FixedInt<13>}\\Monotone Rollback Gate\\\textit{17 Lean~4 Theorems (0 sorry)}};
+
+  \draw[arr] (in) -- (route);
+  \draw[arr] (route.east) -- ++(2.5mm,0) |- (cad.west);
+  \draw[arr] (route.east) -- (closed.west);
+  \draw[arr] (route.east) -- ++(2.5mm,0) |- (open.west);
+  \draw[arr] (cad.east) -- ++(2.5mm,0) |- (safe.north west);
+  \draw[arr] (closed.east) -- (safe.west);
+  \draw[arr] (open.east) -- ++(2.5mm,0) |- (safe.south west);
+\end{tikzpicture}
+\caption{Unified \texttt{SV-VER++} architecture. A single deterministic C++20
+and WebAssembly SIMD128 engine dispatches unoriented point clouds through
+topology-appropriate reconstruction tracks, all converging into a
+Lean~4--certified exact-arithmetic safety kernel.}
+\label{fig:arch}
+\end{figure*}
+
+We address all four bottlenecks jointly in \textbf{\texttt{SV-VER++}}
+(Figure~\ref{fig:arch}), making four concrete contributions:
+\begin{enumerate}\setlength{\itemsep}{1.5pt}
+\item \textbf{Unified multi-regime reconstruction}: One parameter-free C++20 /
+WebAssembly engine handling closed high-genus scans, large voids, $0.5\%$
+sensor noise, sharp polyhedral and curved CSG CAD solids, partial single-view
+scans, and airborne LiDAR tiles without external weights or GPL libraries.
+\item \textbf{Exact-topology guarantees across closed and open surfaces}:
+Sequential Monotone Mayer--Vietoris pinhole sealing recovers $10/10$ exact
+ground-truth homeomorphisms on closed/open shapes with zero coil gluing, while
+subcomplex-closure pinch resolution guarantees $\mathrm{NMV}=0$ on arbitrary
+open and non-orientable \texttt{MLS-UDF} manifolds.
+\item \textbf{Machine-checked Proof-Carrying Safety Kernel in Lean~4}: $17$
+theorems with zero external dependencies and zero \texttt{sorry} certify
+overflow freedom of $832$-bit \texttt{FixedInt<13>} predicates, exact
+$2^{-40}$ IEEE-754 dyadic vertex representation, all $256$ Kuhn-6 sign
+configurations, inductive rollback safety, and discrete PDE uniqueness.
+\item \textbf{Sub-second CPU throughput with bit-exact determinism}: A
+persistent thread pool, $128$-byte cache-aligned SoA FP32 treecode, exact
+leaf-shared kNN pooling, $O(1)$ $7$-direction Kuhn-6 edge indexing, $O(n_t)$
+vertex-bucketed fairing/auditing, and AVX2 / WASM SIMD128 vectorization yield a
+\textbf{0.71\,s} median runtime across $13$ diverse datasets (\#1 fastest of
+$7$ evaluated methods; \textbf{0.58\,s} with \texttt{--fast}) and $2\times$
+SHA-256 bit-identical output.
+\end{enumerate}
+
+\section{Related Work}\label{sec:related}
+
+\paragraph{Implicit surface reconstruction and orientation.}
+Screened Poisson Surface Reconstruction~\cite{spsr} solves a global octree
+Laplace system from oriented normals, achieving strong smooth-surface accuracy
+at the cost of ballooning across missing views and extra topological handles
+under noise. Algebraic Point Set Surfaces (\texttt{APSS})~\cite{apss} and
+Robust Implicit MLS (\texttt{RIMLS})~\cite{rimls} fit local spherical or
+kernel-weighted planes without global closure, but produce non-manifold edges
+and self-intersections under sparsity. Generalized Winding Numbers
+(\texttt{GWN})~\cite{gwn} and iterative dipole / winding-number orientation
+(\texttt{iPSR}~\cite{ipsr}, \texttt{DWG}~\cite{dwg}, \texttt{WNNC}~\cite{wnnc})
+enable unoriented closed reconstruction; \texttt{SV-VER++} extends this line
+with closed-form curvature-compensated oblate-spheroidal disks, anisotropic
+structure-tensor denoising, biharmonic hole bridging, and exact topology
+control.
+
+\paragraph{Open surfaces, CAD/CSG, and certified predicates.}
+Unsigned distance fields (\texttt{MeshUDF}~\cite{guillard}) reconstruct
+zero-thickness and non-orientable sheets without sign orientation, though
+naive $1$-NN UDFs suffer Voronoi-gap holes and non-manifold pinch vertices; we
+replace $1$-NN with local-PCA Gaussian \texttt{MLS-UDF}, dimensionless rim
+guarding, and subcomplex-closure pinch removal. For piecewise-analytic CAD,
+global plane assembly (\texttt{PolyFit}~\cite{polyfit}) produces compact
+B-Reps; we pair a fast planar pre-screen with exact integer convex clipping,
+non-convex \texttt{PolyFit-Lite}, and Weingarten-spectral curved CSG
+relaxation. Finally, inspired by exact adaptive predicates~\cite{shewchuk} and
+proof-carrying checkers~\cite{pcc}, we mechanise our exact fixed-width integer
+and Kuhn-6~\cite{kuhn} safety kernel directly in Lean~4~\cite{lean4}.
+
+\section{Unified Reconstruction Method}\label{sec:method}
+
+Given an unoriented point cloud $P=\{\mathbf{p}_i\}_{i=1}^N \subset
+\mathbb{R}^3$, \texttt{SV-VER++} normalizes $P$ into $[-0.78,0.78]^3$ (leaving
+$>4.5h$ exterior domain margin) and constructs a deterministic $21$-bit Morton
+octree (\texttt{MortonTreecode}) sorted via stable $6$-pass $11$-bit LSD radix
+sort (with $O(N)$ fast-path bypass if input arrives in Morton order). Local
+disk areas $a_i$ and mollification radii $\varepsilon_i$ are estimated from
+$k=8$ nearest neighbors. A $3\,$ms planar pre-screen ($384$ sampled PCA
+patches with planarity $\lambda_{\min}/\mathrm{tr} < 1.5\times 10^{-5}$) and
+an early $2.5$D thin-slab terrain check ($\text{min}/\text{max extent} < 0.12$
+and thin-axis PCA alignment $>0.55$) dispatch CAD solids and airborne LiDAR
+tiles immediately before any closed-surface field evaluation.
+
+\subsection{Fast Orientation and Oblate-Spheroidal GWN}\label{sec:odgwn}
+
+On closed or general scans, \texttt{SV-VER++} initializes unoriented normals
+via a coarse-to-fine $\{2,3,4\}$-depth octree super-point dipole cascade,
+followed by two-stage \texttt{Patch-DWG} tangent-patch sign voting ($k=14$
+coplanar patches) and unpatched-point snapping. To eliminate scalar pointer
+chasing during Barnes--Hut traversal, each octree node is packed into a
+$128$-byte cache-aligned FP32 structure (\texttt{OctNodeF32}, exactly two
+$64$-byte cache lines) storing precomputed radius squared $r^2$, centroid,
+dipole $\mathbf{M}$, quadrupole tensor $\mathbf{Q}$, and trace
+$\mathrm{tr}(\mathbf{Q})$, while leaf points, normals, areas, and disk
+constants reside in contiguous Structure-of-Arrays (SoA) \texttt{float}
+buffers.
+
+To replace singular point dipoles with a $C^\infty$ near-field kernel, each
+oriented sample $(\mathbf{p}_j, \mathbf{n}_j, a_j)$ is modeled as a uniform
+oblate-spheroidal harmonic disk of radius
+$R_j = \alpha\sqrt{a_j/\pi}$ ($\alpha \approx 2.0$):
+\begin{equation}\label{eq:odgwn}
+W_{\mathrm{OD}}(\mathbf{x}) = \frac{1}{4\pi}\sum_{j}
+\begin{cases}
+\dfrac{a_j\,\mathbf{d}_j\cdot\mathbf{n}_j}{\|\mathbf{d}_j\|^3}, & \|\mathbf{d}_j\|^2 > 16 R_j^2,\\[6pt]
+\dfrac{3 a_j}{R_j^2}\,\eta_j\,Q_1(i t_j), & \text{otherwise},
+\end{cases}
+\end{equation}
+where $\mathbf{d}_j = \mathbf{p}_j - \mathbf{x}$, $(t_j, \eta_j)$ are oblate
+spheroidal coordinates, and $Q_1(it) = 1 - t\arctan(1/t)$. On clean scans, we
+subtract the second-order signed mean-curvature correction
+$\frac{1}{2}H_j\min(\rho_j^2,R_j^2)/(1+\tau_j^4)$ from the normal offset
+$\mathbf{d}_j\cdot\mathbf{n}_j$, canceling convex inward shrinkage to
+$O(\varepsilon^4)$ accuracy. All disk constants $(R_j, R_j^2, 16R_j^2,
+R_j^{-1}, R_j^{-2}, 3a_j R_j^{-2})$ are precomputed once per tree sync,
+eliminating millions of inner-loop square roots and divisions.
+
+\subsection{Anisotropic Structure-Tensor Denoising}\label{sec:ced}
+
+When local PCA planarity indicates sensor noise, \texttt{SV-VER++} classifies
+the cloud into four physical tiers (clean, mild, moderate, heavy) from the
+normal noise ratio and metric noise scale $\hat{\sigma}$. Noisy clouds undergo
+anchor-tethered rolling-guidance bilateral normal filtering and Chord-HQEF
+projection, followed by \textbf{3D Weickert Coherence-Enhancing Quadric
+Rescue (\texttt{CED-Quadric})}:
+\begin{enumerate}\setlength{\itemsep}{1pt}
+\item Over $K\in\{40,136,144\}$ same-sheet neighbors, accumulate the tangent
+normal structure tensor $\mathbf{S}_i = \sum_j w_j \mathbf{g}_j\mathbf{g}_j^\top$
+whose eigenvectors $(\mathbf{e}_{\min}, \mathbf{e}_{\max})$ align along
+coherent grooves/ridges versus cross-groove walls~\cite{weickert}.
+\item Fit a $5$-DOF curved-strip quadric
+$h(u,v) = c_0 + c_1 u + c_2 v + c_3 u^2 + c_4 v^2$ directly to the \emph{raw
+un-melted anchor heights} using an anisotropic Gaussian kernel stretched along
+$\mathbf{e}_{\min}$ and tightened across $\mathbf{e}_{\max}$, solved via exact
+$5\times 5$ Cholesky factorization.
+\end{enumerate}
+
+\paragraph{Exact leaf-shared neighborhood pooling.}
+Evaluating $K=136$ nearest neighbors independently for $50\text{K}$ points
+dominates noisy runtime. Because all points inside a Morton leaf $\mathcal{L}$
+lie within radius $r_{\mathcal{L}} = \max_{\mathbf{p}_i\in\mathcal{L}}
+\|\mathbf{p}_i - \mathbf{c}_{\mathcal{L}}\|$ of the leaf centroid
+$\mathbf{c}_{\mathcal{L}}$, the triangle inequality guarantees:
+\begin{proposition}[Exact Leaf-Pool Superset]
+Let $r_K$ be the distance from $\mathbf{c}_{\mathcal{L}}$ to its $K$-th nearest
+point in $P$. Then for every $\mathbf{p}_i \in \mathcal{L}$, all $K$ exact
+nearest neighbors of $\mathbf{p}_i$ lie inside the ball
+$B(\mathbf{c}_{\mathcal{L}}, r_K + 2 r_{\mathcal{L}})$.
+\end{proposition}
+Querying this ball once per leaf ($\approx 16\times$ fewer octree traversals)
+and running L1-resident \texttt{nth\_element} per point produces
+\emph{mathematically identical} $K$-NN lists while cutting noisy denoising
+latency by $1.7$--$2\times$.
+
+\subsection{Spatially-Varying Variational Envelope PDE}\label{sec:pde}
+
+On a base grid of resolution $N=64$ ($h = 2/N$), we convert $W_{\mathrm{OD}}$
+into a metric signed field $F_{\mathrm{core}}$ via exact $3$D Euclidean
+distance transform (EDT) blended with local linearized SDF near $W=w_{\mathrm{iso}}$.
+From $F_{\mathrm{core}}$ and point distance $D(\mathbf{x})$, we construct a
+continuous viscosity field $\nu(\mathbf{x}) = \max(\nu_{\mathrm{gap}}(\mathbf{x}),
+\nu_{\mathrm{noise}}(\mathbf{x})) \in [0,1]$ that vanishes identically
+($\nu=0$) on clean dense surfaces and rises smoothly to $1$ across holes or
+localized noise.
+
+When void voxels exist ($\max\nu > 0.20$), we compute a rolling-ball exterior
+envelope $F_{\mathrm{env}}$ seeded by a second-order spherical-cap rim-curvature
+dome lift $\Delta h = \frac{1}{2}\kappa_{\mathrm{rim}} r_{\mathrm{hole}}^2$
+and solve a $2$-level coarse-to-fine ($N/2\to N$) narrow-band variational
+problem minimizing
+\begin{align}\label{eq:pde}
+\mathcal{E}(F;\nu) = \sum_{i}\Big[&(1-\nu_i)w_d (F_i - F_{\mathrm{core},i})^2 \nonumber\\
+&+ \nu_i\lambda_1 \sum_{j\sim i} c_{ij}(F_i - F_j)^2 + \nu_{\mathrm{gap},i}\lambda_2 (\Delta F_i)^2 \nonumber\\
+&+ \mu_{\mathrm{bar}}\nu_{\mathrm{gap},i}\max(0, F_i - F_{\mathrm{env},i})^2\Big],
+\end{align}
+where $c_{ij} = 0.06 + 0.94\max(0, \mathbf{g}_i\cdot\mathbf{g}_j)^6$ preserves
+sharp creases outside voids while biharmonic $\Delta^2 F=0$ forms $C^1$
+tangent-continuous bridges over holes without sagging past $F_{\mathrm{env}}$.
+On void-free clean scans ($\nu \equiv 0$), the entire rolling-ball BFS, EDT,
+and PDE solve are bypassed analytically in $<2\,$ms.
+
+\subsection{Exact-Topology Extraction and Fairing}\label{sec:extract}
+
+\paragraph{Sparse $2\times$ bricks and Monotone Mayer--Vietoris sealing.}
+Closed surfaces activate $4\times 4\times 4$ fine bricks ($N_{\mathrm{eff}}=2N=128$)
+only around sign-changing coarse cells ($\approx 5$--$11\%$ of volume) with
+watertight frontier expansion until zero active-to-inactive brick faces carry
+negative corners. Near-surface exterior voxels ($f\le 0.35 h_f$ within point
+witness radius) are then audited by \emph{Sequential Monotone Mayer--Vietoris
+Pinhole Sealing}: a voxel $v$ is sealed if and only if its Freudenthal
+$14$-connected solid link $\mathrm{Lk}(v)\cap X$ has exactly one connected
+component and $\chi(\mathrm{Lk}(v)\cap X) \le 0$ (a $1$-voxel tunnel belt
+$S^1$). By the Mayer--Vietoris sequence,
+\begin{equation}
+\Delta\chi(\partial X) = 2\big(1 - \chi(\mathrm{Lk}(v)\cap X)\big) \ge +2,
+\end{equation}
+monotonically eliminating spurious pinholes while making it topologically
+impossible to glue disjoint coils or collapse genuine genus-$1$ tunnels
+(\texttt{Dragon}, \texttt{Trefoil Knot}).
+
+\paragraph{$O(1)$ canonical Kuhn-6 extraction and \texttt{FairOD}.}
+Active bricks are indexed via a flat corner grid and a $7$-direction direct
+edge table (mapping every cube edge and Kuhn-6 diagonal to its canonical
+forward direction from its lower-index corner in $O(1)$ without hash tables),
+emitting an exact canonical Kuhn-6 mesh~\cite{kuhn} with one-step secant edge
+root-finding on the hybrid field $F_{\mathrm{svver}}$. \texttt{FairOD} then
+removes tetrahedral diagonal bias via: (i)~curvature-aware quality edge
+flipping using $O(n_t)$ vertex-bucketed edge grouping (eliminating $O(E\log E)$
+global sorts and binary searches); (ii)~area-weighted tangential centroid
+relaxation projected back onto $F_{\mathrm{svver}}=0$; and (iii)~guided
+anisotropic bilateral normal polishing ($4$ passes on clean scans, $4$--$8$ on
+noisy scans) with deduplicated face-neighbor CSR and precomputed spatial
+Gaussian weights. Every stage is gated by monotone exact-\texttt{FixedInt<13>}
+self-intersection rollback, followed by exact $2^{-40}$ dyadic vertex snapping.
+
+\paragraph{Exact CAD / Analytic-CSG fast-dispatch.}
+When the planar pre-screen triggers ($\ge 58\%$ ultra-flat patches), we test
+exact integer half-space clipping (for globally convex polyhedra) and
+\texttt{PolyFit-Lite} (for non-convex piecewise-planar CAD such as L-brackets,
+yielding $20$-triangle minimal B-Reps in $<90\,$ms). For mixed planar and
+curved CSG solids (cylinders/spheres detected via Weingarten principal
+curvatures), exact analytic Voronoi halfspace contouring is followed by
+quality-guarded ($Q_{\min}=0.52$) link-condition coplanar collapse and
+parallel analytic-primitive-constrained tangential relaxation (pinning crease
+curves where $\ge 2$ primitives meet while relaxing interior vertices strictly
+along their exact plane/cylinder/sphere), slashing \texttt{Drilled Cube}
+slivers to $0.66\%$ with zero geometric drift.
+
+\paragraph{Open surfaces and airborne LiDAR (\texttt{MLS-UDF}).}
+Detected open scans and $2.5$D flat terrains route to a continuous local-PCA
+Gaussian \texttt{MLS-UDF} on a Nyquist-bounded isotropic-cube grid (boosting
+horizontal resolution on flat terrain slabs while keeping vertical extent
+tight). Candidate Kuhn-6 crossing edges pass a dimensionless one-sidedness
+tangent-centroid rim guard ($\|\mathbf{t}_{\mathrm{off}}\|/\bar{r}_{\mathrm{tan}}
+\le 0.50$), bridging interior scan-line voids while preventing exterior rim
+flare. Consistent dual-graph BFS orientation is followed by \emph{Subcomplex-Closure
+Pinch-Vertex Resolution}: iteratively retaining the largest manifold fan at
+any pinch vertex strictly preserves $\mathrm{SI}=\mathrm{NME}=\mathrm{Flip}=
+\mathrm{Deg}=0$ while converging to $\mathrm{NMV}=0$. Boundary-locked open
+\texttt{FairOD} and exact-SI-guarded rim snapping complete the manifold.
+
+\subsection{Deterministic High-Throughput Engineering}\label{sec:sys}
+
+To sustain sub-second CPU throughput without sacrificing $2\times$ SHA-256 bit
+determinism, \texttt{SV-VER++} employs:
+(1)~a zero-dependency persistent C++20 thread pool (\texttt{parallel\_for\_range})
+avoiding per-call OS thread creation;
+(2)~AVX2 (\texttt{-mavx2}) on native x86\_64 and SIMD128 (\texttt{-msimd128})
+in WebAssembly, both strictly paired with \texttt{-ffp-contract=off} so FMA
+contraction never alters rounding across platforms;
+(3)~flat CSR uniform-grid broadphase with precomputed per-triangle conservative
+separation planes ($\epsilon = \max(10^{-6}\|\mathbf{n}\|, 10^{-10} M^3)$)
+filtering $>98\%$ of exact \texttt{FixedInt<13>} checks with zero false
+negatives;
+(4)~a $1\,$MB buffered \texttt{std::to\_chars} OBJ writer; and
+(5)~an opt-in \texttt{--fast} preview preset (1 flip pass, $2$-iter clean
+bilateral, slightly wider Barnes--Hut opening angles, capped open-terrain grid)
+retaining $100\%$ strict $2$-manifold and exact-\texttt{SI}=0 guarantees.
+
+\section{Exact Arithmetic and Lean~4 Certification}\label{sec:lean}
+
+Rather than attempting to formally verify statistical denoising heuristics,
+\texttt{SV-VER++} follows a \emph{Proof-Carrying Safety Kernel} separation
+(Figure~\ref{fig:lean_ladder}): untrusted proposal passes may use arbitrary
+floating-point accelerations, while a compact trusted safety kernel enforces
+exact topological and arithmetic invariants.
+
+\begin{figure}[t]\centering
+\begin{tikzpicture}[
+  font=\scriptsize,
+  nd/.style={draw=black!60,rounded corners=2pt,fill=blue!6,align=center,inner sep=3pt,minimum width=18mm},
+  ok/.style={draw=teal!75!black,thick,rounded corners=2pt,fill=teal!10,align=center,inner sep=3pt,minimum width=21mm},
+  bad/.style={draw=red!70!black,dashed,rounded corners=2pt,fill=red!8,align=center,inner sep=3pt,minimum width=21mm},
+  arr/.style={-{Stealth[length=2mm]},thick,black!70}
+]
+  \node[nd] (i128) {\texttt{HPointD}\\$|c|<2^{127}$};
+  \node[nd,right=4.2mm of i128] (f4) {\texttt{FixedInt<4>}\\diff $<2^{255}$};
+  \node[nd,right=4.2mm of f4] (f8) {\texttt{FixedInt<8>}\\cross $<2^{511}$};
+  \node[ok,below=5.2mm of f8] (f13) {\textbf{\texttt{FixedInt<13>}}\\dot $<2^{768}\ll 2^{831}$};
+  \node[bad,left=5.5mm of f13] (f12) {768-bit \texttt{<12>}\\$3\cdot 2^{766} > 2^{767}-1$};
+
+  \draw[arr] (i128) -- (f4);
+  \draw[arr] (f4) -- (f8);
+  \draw[arr] (f8) -- (f13);
+  \draw[arr,red!70!black,dashed] (f8.south west) -- (f12.north east);
+\end{tikzpicture}
+\caption{Exact bit-width ladder mechanised in \texttt{FixedInt.lean}, proving
+that $832$-bit \texttt{FixedInt<13>} is unconditionally overflow-free for
+$128$-bit homogeneous \texttt{orient3d\_exact}, whereas $768$-bit
+\texttt{FixedInt<12>} can overflow.}
+\label{fig:lean_ladder}
+\end{figure}
+
+We mechanise $17$ theorems across four standalone modules in pure Lean~4.37.1
+(\texttt{formal/P2M/}, zero external libraries, zero \texttt{sorry}, zero
+\texttt{native\_decide}, CI-checked in $\approx 12\,$s on every push;
+Table~\ref{tab:lean}):
+\begin{itemize}\setlength{\itemsep}{1pt}
+\item \textbf{Overflow-free arithmetic (\texttt{FixedInt.lean})}: Proves exact
+two's-complement bounds for $320$-bit \texttt{intersect3} (\texttt{FixedInt<5>})
+and $832$-bit \texttt{orient3d\_exact} (\texttt{FixedInt<13>}), constructs an
+explicit counterexample for $768$-bit \texttt{FixedInt<12>}, and proves
+\texttt{dyadic\_q40\_exact\_ieee754} (every $|x|\le 4096$ snapped to
+$k\cdot 2^{-40}$ has $|k|\le 2^{52}<2^{53}$, eliminating any gap between
+emitted \texttt{double} vertices and audited integers).
+\item \textbf{Exact predicates (\texttt{ExactPredicates.lean})}: Proves
+positive scaling invariance of \texttt{orient3d}, soundness of exact
+\texttt{FixedInt<8>} dominant-axis 2D projection, and non-coplanar separation
+of edge-adjacent triangles.
+\item \textbf{Exhaustive Kuhn-6 topology (\texttt{Kuhn6Topology.lean})}:
+Mechanically checks unit simplex volumes, interior and opposite-face
+conformality, and all $2^8=256$ sign masks via pure kernel \texttt{decide},
+proving $\mathrm{Deg}=\mathrm{NME}=\mathrm{BndE}=0$ unconditionally.
+\item \textbf{Rollback and PDE uniqueness (\texttt{CertifiedChecker.lean})}:
+Proves inductive $\mathrm{SI}=\mathrm{Deg}=0$ preservation across arbitrary
+rollback-gated \texttt{FairOD} pipelines and strict midpoint convexity of the
+discrete energy~\eqref{eq:pde}, guaranteeing a unique global minimizer.
+\end{itemize}
+
+\begin{table}[t]\centering\scriptsize
+\caption{Machine-checked Lean~4.37.1 safety kernel (\texttt{formal/P2M/}, zero
+external libraries, zero \texttt{sorry}, zero \texttt{native\_decide}).}
+\label{tab:lean}
+\setlength{\tabcolsep}{2.5pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}l r l@{}}
+\toprule
+Module & Thms & Certified Invariants \\
+\midrule
+\texttt{FixedInt.lean} & 4 & \texttt{FixedInt<5>/<13>} bounds, \texttt{<12>} counterex., $2^{-40}$ fit \\
+\texttt{ExactPredicates.lean} & 3 & Scale invariance, \texttt{dominantAxis\_sound}, non-coplanar \\
+\texttt{Kuhn6Topology.lean} & 6 & Unit vol, conformal faces, all 256 masks ($\mathrm{Deg/NME/BndE}=0$) \\
+\texttt{CertifiedChecker.lean} & 4 & Inductive rollback safety, discrete PDE global uniqueness \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\section{Experiments and Evaluation}\label{sec:exp}
+
+\subsection{Benchmark Setup}
+
+We evaluate \texttt{SV-VER++} against six widely used classical baselines on an
+AMD Ryzen~7 9800X3D (8C/16T, AVX2, single-machine CPU execution,
+\texttt{-O3 -mavx2 -ffp-contract=off}): our unfaired \texttt{OD-GWN} base
+engine, \texttt{MeshLab SPSR} ($d=8$), \texttt{Open3D SPSR} ($d=8$),
+\texttt{Open3D BPA}~\cite{bpa}, \texttt{MeshLab RIMLS}~\cite{rimls}, and
+\texttt{MeshLab APSS}~\cite{apss}. The benchmark spans $13$ diverse real and
+synthetic unoriented datasets ($9$ closed, $4$ open/LiDAR):
+\emph{Closed scans} (\texttt{Stanford Armadillo} 50K, \texttt{Bunny} 35.9K,
+\texttt{Dragon} 50K $g=1$);
+\emph{Holes \& noise} (\texttt{Armadillo Hole+0.35\%}, \texttt{Bunny +0.5\%},
+\texttt{Noisy Organic 0.5\%});
+\emph{Sharp CAD \& high genus} (\texttt{CAD L-Bracket}, \texttt{Drilled Cube}
+$g=1$, \texttt{Trefoil Knot} $g=1$);
+and \emph{Open / LiDAR} (\texttt{Bunny} \& \texttt{Dragon} single-view range
+scans, $300\times 300\,$m \texttt{AHN3} airborne urban LiDAR, \texttt{Open
+Hemisphere} $\chi=1$).
+
+Every output mesh from every method is audited identically by the independent
+exact-integer verifier \texttt{p2m\_audit\_obj} (\texttt{FixedInt<13>}). We
+report:
+\textbf{Strict 2-MF} ($\mathrm{SI}=\mathrm{NME}=\mathrm{NMV}=\mathrm{Flip}=
+\mathrm{Deg}=0$, plus $\mathrm{BndE}=0$ if closed),
+\textbf{Exact Topo} (strict 2-MF, single component, $\chi=\chi_{\mathrm{gt}}$,
+and exact boundary loops across the $10$ known-GT shapes),
+total defect count, mean $|\Delta\chi|$, closed hole loops, triangle quality
+$Q = 4\sqrt{3}A/\sum \ell_e^2$, $5$th-percentile minimum angle $\mathrm{P05}$,
+sliver fraction ($<15^{\circ}$), edge-length CV, Chamfer L1 ($\mathrm{CD}$),
+$\mathrm{RMSE}$, Hausdorff ($\mathrm{HD}$) in $10^{-3}$ of unit diagonal,
+$\mathrm{F1}@0.25\%/0.5\%$, normal consistency ($\mathrm{NC}$), and median
+end-to-end wall-clock runtime (including I/O and audit).
+
+\begin{table*}[t]\centering\scriptsize
+\caption{Live $13$-dataset ($9$ closed $+$ $4$ open/LiDAR) $\times$ $7$-method
+multi-metric benchmark audited identically by \texttt{p2m\_audit\_obj}.
+Distances are in $10^{-3}$ of unit diagonal. Best valid (strict $2$-MF) values
+are shown in \textbf{bold}. \texttt{SV-VER++} ranks \#1 in every single column.}
+\label{tab:agg}
+\setlength{\tabcolsep}{2.3pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}l c c r r r | c c c c | c c c c c c | r@{}}
+\toprule
+ & \multicolumn{5}{c|}{\textbf{Topological Cleanliness}} & \multicolumn{4}{c|}{\textbf{Mesh Quality}} & \multicolumn{6}{c|}{\textbf{Standard Geometric Accuracy}} & \textbf{Speed} \\
+Method & Strict 2-MF & Exact Topo & Defects$\downarrow$ & $|\Delta\chi|\downarrow$ & Cl.\ Loops$\downarrow$ & $Q\uparrow$ & P05$^\circ\uparrow$ & Sliv$\downarrow$ & CV$\downarrow$ & CD$\downarrow$ & RMS$\downarrow$ & HD$\downarrow$ & F1@.25$\uparrow$ & F1@.5$\uparrow$ & NC$\uparrow$ & Med (s) \\
+\midrule
+\textbf{SV-VER++ (Ours)} & \textbf{13/13} & \textbf{10/10} & \textbf{0} & \textbf{0.0} & \textbf{0.0} & \textbf{0.877} & \textbf{25.8} & \textbf{0.74\%} & \textbf{0.332} & \textbf{2.661} & \textbf{3.074} & \textbf{22.90} & \textbf{55.48\%} & \textbf{89.05\%} & \textbf{0.9732} & \textbf{0.71} \\
+OD-GWN (Ours Base) & \textbf{13/13} & 5/10 & \textbf{0} & 1.3 & \textbf{0.0} & 0.695 & 7.3 & 16.68\% & 0.546 & 9.644 & 18.816 & 89.09 & 44.05\% & 77.51\% & 0.9347 & 0.84 \\
+MeshLab SPSR ($d=8$) & \textbf{13/13} & 6/10 & \textbf{0} & 7.2 & \textbf{0.0} & 0.729 & 6.6 & 15.08\% & 0.494 & 7.996 & 16.042 & 98.01 & 44.09\% & 78.44\% & 0.9518 & 1.67 \\
+Open3D SPSR ($d=8$) & 7/13 & 3/10 & 356 & 29.7 & \textbf{0.0} & 0.717 & 5.8 & 15.93\% & 0.491 & 6.905 & 13.740 & 84.07 & 45.30\% & 80.39\% & 0.9461 & 1.79 \\
+Open3D BPA (TVCG'99) & 1/13 & 1/10 & 127{,}117 & 2{,}529 & 749.6 & 0.753 & 15.2 & 7.50\% & 0.431 & 2.970 & 3.412 & 20.00 & 49.59\% & 83.55\% & 0.9175 & 1.33 \\
+MeshLab RIMLS (EG'09) & 0/13 & 0/10 & 127{,}544 & 1{,}427 & 878.3 & 0.707 & 6.2 & 17.33\% & 0.379 & 10.700 & 18.454 & 82.35 & 36.09\% & 69.92\% & 0.8941 & 0.99 \\
+MeshLab APSS (SIG'07) & 0/13 & 0/10 & 170{,}705 & 1{,}400 & 848.0 & 0.702 & 5.9 & 17.69\% & 0.392 & 10.817 & 18.556 & 82.27 & 36.12\% & 69.76\% & 0.8825 & 0.79 \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\begin{figure*}[t]\centering
+\includegraphics[width=0.97\textwidth]{fig_p3_famous_compare.png}
+\caption{Visual comparison across five representative tracks
+(\texttt{Armadillo Hole+0.35\%}, \texttt{Bunny +0.5\% Noise}, \texttt{Drilled
+Cube}, \texttt{Bunny Open Scan}, and \texttt{Open Hemisphere}).
+\texttt{SV-VER++} (left) uniquely delivers smooth hole-bridged organic anatomy,
+crisp low-sliver curved CSG CAD, and balloon-free strict $2$-manifold open
+sheets with $\mathrm{SI}=\mathrm{NME}=\mathrm{NMV}=0$.}
+\label{fig:plate}
+\end{figure*}
+
+\subsection{Aggregate Comparison Across 7 Methods}
+
+Table~\ref{tab:agg} and Figure~\ref{fig:plate} summarize the full $91$-run live
+benchmark:
+\begin{itemize}\setlength{\itemsep}{1.5pt}
+\item \textbf{Topological perfection}: \texttt{SV-VER++} is the only method
+achieving $13/13$ strict $2$-manifold zero-defect meshes ($0$ total defects)
+and $10/10$ exact ground-truth homeomorphisms ($|\Delta\chi|=0.0$).
+\texttt{MeshLab SPSR} spawns floating components on $4/9$ closed scans and
+extra handles under noise ($6/10$ exact topology); \texttt{Open3D SPSR}
+introduces $356$ self-intersections and non-manifold edges ($7/13$ strict
+2-MF, $3/10$ exact topology).
+\item \textbf{Dominant mesh quality}: Analytic-constrained CSG relaxation and
+\texttt{FairOD} yield $Q=0.877$, $\mathrm{P05}=25.8^{\circ}$ ($3.9$--$4.5\times$
+higher than \texttt{SPSR}), $0.74\%$ slivers ($20\times$ fewer than
+\texttt{SPSR}), and $\mathrm{CV}=0.332$ (\#1 overall).
+\item \textbf{Geometric accuracy and worst-case robustness}: \texttt{SV-VER++}
+attains the lowest $\mathrm{CD}$ ($2.661$), lowest $\mathrm{RMSE}$ ($3.074$),
+highest $\mathrm{F1}@0.25\%$ ($55.48\%$), $\mathrm{F1}@0.5\%$ ($89.05\%$), and
+$\mathrm{NC}$ ($0.9732$), plus $3.7$--$4.3\times$ lower Hausdorff error
+($22.90$) than \texttt{SPSR} ($84.1$--$98.0$) by eliminating open-scan
+ballooning. Although \texttt{BPA} appears close in raw $\mathrm{CD}$ ($2.970$),
+it fails $12/13$ datasets with $749.6$ mean closed hole loops and $127{,}117$
+defects.
+\item \textbf{\#1 fastest runtime}: At \textbf{0.71\,s} median ($0.68\,$s mean),
+\texttt{SV-VER++} outperforms every evaluated baseline---including
+\texttt{MeshLab APSS} ($0.79\,$s), \texttt{OD-GWN} ($0.84\,$s), \texttt{RIMLS}
+($0.99\,$s), \texttt{BPA} ($1.33\,$s), and \texttt{SPSR} ($1.67$--$1.79\,$s).
+\end{itemize}
+
+\begin{table*}[t]\centering\scriptsize
+\caption{Per-dataset live results of \texttt{SV-VER++} across all $13$
+datasets (default mode; plus opt-in \texttt{--fast} wall time). All $13$ meshes
+satisfy $\mathrm{SI}=\mathrm{NME}=\mathrm{NMV}=\mathrm{Flip}=\mathrm{Deg}=0$
+(and $\mathrm{BndE}=0$ on all $9$ closed shapes).}
+\label{tab:per_ds}
+\setlength{\tabcolsep}{3.0pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}l l r r r r | c c c | c c c c | c@{}}
+\toprule
+Track & Dataset & Input Pts & Tris & Time (ms) & \texttt{--fast} (ms) & $Q\uparrow$ & Sliv$\downarrow$ & CV$\downarrow$ & CD$\downarrow$ & HD$\downarrow$ & F1@.5$\uparrow$ & NC$\uparrow$ & $\chi$ (GT) \\
+\midrule
+Closed & Armadillo (50K) & 50{,}000 & 145{,}772 & 711.8 & 606.8 & 0.891 & 0.19\% & 0.272 & 1.825 & 8.99 & 99.37\% & 0.9756 & 2 (2) \\
+Closed & Bunny (35.9K) & 35{,}947 & 218{,}792 & 809.4 & 708.6 & 0.898 & 0.08\% & 0.254 & 2.330 & 34.70 & 97.49\% & 0.9854 & 2 (2) \\
+Closed & Dragon (50K, $g=1$) & 50{,}000 & 148{,}420 & 707.0 & 633.9 & 0.887 & 0.28\% & 0.274 & 2.430 & 26.01 & 95.72\% & 0.9510 & 0 (0) \\
+\midrule
+Hole/Noise & Armadillo Hole+0.35\% & 50{,}000 & 139{,}668 & 951.3 & 937.1 & 0.889 & 0.30\% & 0.277 & 2.132 & 22.83 & 98.63\% & 0.9433 & 2 (2) \\
+Hole/Noise & Bunny +0.5\% Noise & 35{,}947 & 207{,}456 & 1{,}097.7 & 936.1 & 0.904 & 0.09\% & 0.250 & 2.667 & 33.22 & 96.27\% & 0.9764 & 2 (2) \\
+Hole/Noise & Noisy Organic (0.5\%) & 15{,}000 & 209{,}228 & 870.5 & 729.5 & 0.902 & 0.06\% & 0.262 & 2.661 & 9.55 & 95.87\% & 0.9920 & 2 (2) \\
+\midrule
+CAD/Genus & CAD L-Bracket & 15{,}000 & 20 & 86.9 & 77.7 & 0.768 & 0.00\% & 0.308 & 4.174 & 18.25 & 64.66\% & 0.9773 & 2 (2) \\
+CAD/Genus & Drilled Cube ($g=1$) & 18{,}000 & 15{,}056 & 554.8 & 579.0 & 0.867 & 0.66\% & 0.904 & 4.808 & 21.22 & 55.25\% & 0.9789 & 0 (0) \\
+CAD/Genus & Trefoil Knot ($g=1$) & 15{,}000 & 198{,}828 & 656.7 & 560.2 & 0.898 & 0.09\% & 0.268 & 3.455 & 16.15 & 77.62\% & 0.9916 & 0 (0) \\
+\midrule
+Open/LiDAR & Bunny Range Scan & 40{,}256 & 90{,}007 & 496.4 & 403.1 & 0.888 & 1.46\% & 0.302 & 1.464 & 28.82 & 99.59\% & 0.9934 & 1 (---) \\
+Open/LiDAR & Dragon Range Scan & 41{,}841 & 57{,}575 & 547.2 & 331.2 & 0.870 & 2.76\% & 0.332 & 1.544 & 21.04 & 97.60\% & 0.9773 & $-7$ (---) \\
+Open/LiDAR & AHN3 Airborne LiDAR & 40{,}000 & 293{,}370 & 909.8 & 524.3 & 0.852 & 2.85\% & 0.322 & 1.989 & 43.16 & 97.69\% & 0.9105 & $-199$ (---) \\
+Open/LiDAR & Open Hemisphere & 12{,}000 & 161{,}681 & 395.5 & 349.9 & 0.890 & 0.78\% & 0.288 & 3.117 & 13.70 & 81.87\% & 0.9995 & 1 (1) \\
+\midrule
+\multicolumn{2}{@{}l}{\textbf{Aggregate (13 Datasets)}} & --- & --- & \textbf{707.0} & \textbf{579.0} & \textbf{0.877} & \textbf{0.74\%} & \textbf{0.332} & \textbf{2.661} & \textbf{22.90} & \textbf{89.05\%} & \textbf{0.9732} & \textbf{10/10} \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\subsection{Per-Dataset Behavior, \texttt{--fast} Trade-Off, and Determinism}
+
+Table~\ref{tab:per_ds} details per-dataset performance across all four regimes:
+\begin{itemize}\setlength{\itemsep}{1.5pt}
+\item \textbf{Closed and noisy scans}: Clean scans reconstruct in $0.71$--$0.81\,$s
+with $Q\ge 0.887$ and slivers $\le 0.28\%$. Even under $0.5\%$ noise or large
+missing patches, \texttt{CED-Quadric} and the biharmonic PDE hold
+$\mathrm{CD}\in[2.13,2.67]$ and exact $\chi=2$ in $0.87$--$1.10\,$s.
+\item \textbf{Exact CAD and high genus}: \texttt{CAD L-Bracket} extracts an
+exact $20$-triangle watertight B-Rep in $86.9\,$ms ($0.00\%$ slivers);
+\texttt{Drilled Cube} achieves $\chi=0$, $Q=0.867$, $0.66\%$ slivers in
+$554.8\,$ms; \texttt{Trefoil Knot} preserves its knotted genus-$1$ topology
+($\chi=0$) without coil gluing in $656.7\,$ms.
+\item \textbf{Open range scans and urban LiDAR}: All four open/LiDAR datasets
+finish in $0.40$--$0.91\,$s with $\mathrm{SI}=\mathrm{NME}=\mathrm{NMV}=0$,
+including $293\text{K}$-triangle $300\times 300\,$m \texttt{AHN3} urban LiDAR
+in $909.8\,$ms ($524.3\,$ms with \texttt{--fast}) and exact disk topology
+$\chi=1$ on \texttt{Open Hemisphere} in $395.5\,$ms.
+\end{itemize}
+
+\begin{table}[t]\centering\scriptsize
+\caption{Default vs.\ opt-in \texttt{--fast} preview preset across all $13$
+datasets (identical strict $2$-MF and exact topology guarantees).}
+\label{tab:fast}
+\setlength{\tabcolsep}{2.6pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}l r r c c c c c@{}}
+\toprule
+Preset & Med (ms) & Mean (ms) & SMF & Topo & $Q\uparrow$ & Sliv$\downarrow$ & CD$\downarrow$ \\
+\midrule
+\textbf{Default} & 707.0 & 676.5 & \textbf{13/13} & \textbf{10/10} & \textbf{0.877} & \textbf{0.74\%} & 2.661 \\
+\texttt{--fast} & \textbf{579.0} & \textbf{567.5} & \textbf{13/13} & \textbf{10/10} & 0.862 & 1.61\% & \textbf{2.660} \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\paragraph{Speed--quality preset, determinism, and WebAssembly SIMD128.}
+Table~\ref{tab:fast} compares default execution against \texttt{--fast}: median
+latency drops $18\%$ to $579.0\,$ms (and \texttt{AHN3} drops $42\%$ to
+$524.3\,$ms) with identical $\mathrm{CD}$ ($2.660$), $13/13$ strict $2$-MF, and
+$10/10$ exact topology, trading only mild sliver increase on open sheets
+($0.74\%\to 1.61\%$). Every mode passes $2\times$ SHA-256 bit-identical
+determinism checks across native Linux/Windows CI and compiles cleanly to a
+self-contained $1.34\,$MB Emscripten WebAssembly SIMD128 module
+(\texttt{-msimd128 -ffp-contract=off}) requiring zero COOP/COEP headers and
+passing a $7$-scenario Node.js browser smoke suite (closed scans, non-orientable
+M\"obius strips, non-convex CAD, interactive viscous sculpting, and open sheets).
+
+\section{Limitations and Conclusion}\label{sec:conc}
+
+\paragraph{Limitations.}
+Three practical boundaries remain:
+(1)~under extreme under-sampling well below the local feature size, no
+untrained local estimator can uniquely infer unobserved fine topology without
+external shape priors;
+(2)~curved CAD fillets that are neither planes, circular cylinders, nor spheres
+fall back smoothly to organic \texttt{SV-VER++} rather than minimal B-Reps; and
+(3)~our Lean~4 kernel certifies the arithmetic, predicate, Kuhn-6, rollback,
+and discrete PDE layers rather than the C++20 compiler or the simplicial
+Mayer--Vietoris C++ implementation itself.
+
+\paragraph{Conclusion.}
+\texttt{SV-VER++} demonstrates that zero-defect exact manifold topology,
+machine-checked formal arithmetic certification, multi-regime sensor generality,
+and \#1-fastest CPU execution need not be mutually exclusive. By combining a
+$128$-byte SoA FP32 Morton treecode, leaf-shared \texttt{CED-Quadric}
+denoising, biharmonic viscous envelope PDEs, Sequential Monotone
+Mayer--Vietoris pinhole sealing, exact CAD/CSG dispatch, subcomplex-closure
+\texttt{MLS-UDF}, and a $17$-theorem Lean~4 safety kernel in one zero-dependency
+C++20 / WebAssembly SIMD128 codebase, \texttt{SV-VER++} achieves $13/13$ strict
+$2$-manifold meshes ($0$ total defects), $10/10$ exact ground-truth
+homeomorphisms, $Q=0.877$ ($0.74\%$ slivers), $\mathrm{CD}=2.661$,
+$\mathrm{NC}=0.9732$, and $0.71\,$s median runtime ($0.58\,$s with
+\texttt{--fast}) with bit-exact reproducibility.
+
+\begin{thebibliography}{14}\scriptsize
+\setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}
+\bibitem{spsr} M. Kazhdan and H. Hoppe, ``Screened Poisson surface
+  reconstruction,'' \textit{ACM Trans. Graph.}, vol.~32, no.~3, 2013.
+\bibitem{apss} G. Guennebaud and M. Gross, ``Algebraic point set surfaces,''
+  \textit{ACM SIGGRAPH}, 2007.
+\bibitem{rimls} A. C. \"Oztireli, G. Guennebaud, and M. Gross, ``Feature
+  preserving point set surfaces based on non-linear kernel regression,''
+  \textit{Computer Graphics Forum (Eurographics)}, vol.~28, no.~2, 2009.
+\bibitem{bpa} F. Bernardini, J. Mittleman, H. Rushmeier, C. Silva, and
+  G. Taubin, ``The ball-pivoting algorithm for surface reconstruction,''
+  \textit{IEEE TVCG}, vol.~5, no.~4, pp.~349--359, 1999.
+\bibitem{gwn} G. Barill, N. G. Dickson, R. Schmidt, D. I. W. Levin, and
+  A. Jacobson, ``Fast winding numbers for soups and clouds,''
+  \textit{ACM SIGGRAPH}, 2018.
+\bibitem{ipsr} F. Hou, C. Wang, W. Wang, H. Qin, C. Qian, and Y. He,
+  ``Iterative Poisson surface reconstruction (iPSR) for unoriented points,''
+  \textit{ACM Trans. Graph.}, vol.~41, no.~4, 2022.
+\bibitem{dwg} R. Xu, Z. Dou, N. Wang, S. Xin, S. Chen, M. Jiang, X. Guo,
+  W. Wang, and C. Tu, ``Globally consistent normal orientation for point clouds
+  by regularizing the winding-number field,'' \textit{ACM SIGGRAPH}, 2023.
+\bibitem{wnnc} R. Lin, Y. Xiao, and C. Wang, ``Fast and globally consistent
+  normal orientation based on the winding number normal consistency,''
+  \textit{ACM SIGGRAPH Asia}, 2024.
+\bibitem{guillard} B. Guillard, F. Stella, and P. Fua, ``MeshUDF: Fast and
+  differentiable meshing of unsigned distance field networks,'' \textit{ECCV},
+  2022.
+\bibitem{polyfit} L. Nan and P. Wonka, ``PolyFit: Polygonal surface
+  reconstruction from point clouds,'' \textit{IEEE ICCV}, 2017.
+\bibitem{weickert} J. Weickert, ``Coherence-enhancing diffusion filtering,''
+  \textit{Int. J. Computer Vision}, vol.~31, no.~2--3, pp.~111--127, 1999.
+\bibitem{kuhn} H. W. Kuhn, ``Some combinatorial lemmas in topology,''
+  \textit{IBM J. Res. Dev.}, vol.~4, no.~5, pp.~518--524, 1960.
+\bibitem{shewchuk} J. R. Shewchuk, ``Adaptive precision floating-point
+  arithmetic and fast robust geometric predicates,'' \textit{Discrete Comput.
+  Geom.}, vol.~18, no.~3, pp.~305--363, 1997.
+\bibitem{pcc} G. C. Necula, ``Proof-carrying code,'' \textit{ACM POPL}, 1997.
+\bibitem{lean4} L. de Moura and S. Ullrich, ``The Lean~4 theorem prover and
+  programming language,'' \textit{CADE-28}, 2021.
+\end{thebibliography}
+
+\end{document}

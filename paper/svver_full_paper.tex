@@ -144,6 +144,7 @@ or bit-exact determinism.
 \end{itemize}
 
 \begin{figure*}[t]\centering
+\resizebox{\textwidth}{!}{%
 \begin{tikzpicture}[
   font=\scriptsize,
   box/.style={draw=black!65,rounded corners=3pt,fill=blue!5,align=center,inner sep=3.5pt,minimum height=10.5mm},
@@ -167,7 +168,7 @@ or bit-exact determinism.
   \draw[arr] (cad.east) -- ++(2.5mm,0) |- (safe.north west);
   \draw[arr] (closed.east) -- (safe.west);
   \draw[arr] (open.east) -- ++(2.5mm,0) |- (safe.south west);
-\end{tikzpicture}
+\end{tikzpicture}}
 \caption{Unified \texttt{SV-VER++} architecture. A single deterministic C++20
 and WebAssembly SIMD128 engine dispatches unoriented point clouds through
 topology-appropriate reconstruction tracks, all converging into a
@@ -334,7 +335,8 @@ and solve a $2$-level coarse-to-fine ($N/2\to N$) narrow-band variational
 problem minimizing
 \begin{align}\label{eq:pde}
 \mathcal{E}(F;\nu) = \sum_{i}\Big[&(1-\nu_i)w_d (F_i - F_{\mathrm{core},i})^2 \nonumber\\
-&+ \nu_i\lambda_1 \sum_{j\sim i} c_{ij}(F_i - F_j)^2 + \nu_{\mathrm{gap},i}\lambda_2 (\Delta F_i)^2 \nonumber\\
+&+ \nu_i\lambda_1 \!\sum_{j\sim i} c_{ij}(F_i - F_j)^2 \nonumber\\
+&+ \nu_{\mathrm{gap},i}\lambda_2 (\Delta F_i)^2 \nonumber\\
 &+ \mu_{\mathrm{bar}}\nu_{\mathrm{gap},i}\max(0, F_i - F_{\mathrm{env},i})^2\Big],
 \end{align}
 where $c_{ij} = 0.06 + 0.94\max(0, \mathbf{g}_i\cdot\mathbf{g}_j)^6$ preserves
